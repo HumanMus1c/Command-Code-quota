@@ -13,8 +13,8 @@
 
 | 项 | 结论 | 依据 |
 | --- | --- | --- |
-| 包名 / 版本 | `@commandcode/desktop` 0.1.52，Electron 43.3.0 / Chrome 150 | `resources/app/package.json` \[实测 2026-10-12\] |
-| 自动更新 | `package.json` 带 `updateFeed`；`resources/app/**` 全部文件时间戳 = **2026-10-12 03:35**（本次排查当天），宿主号从 0.1.51 变 0.1.52 | \[实测\] ⇒ 任何写进安装目录的补丁**活不过一次更新**，除非按上游那样硬锁版本号 |
+| 包名 / 版本 | `@commandcode/desktop` **0.1.54**（10-12 记的 0.1.52 已被覆盖），Electron 43.3.0 / Chrome 150，内嵌 Node 24.18.1 | `resources/app/package.json` \[实测 2026-10-14\] |
+| 自动更新 | `package.json` 带 `updateFeed`；`resources/app/**` 时间戳 = **2026-10-14 04:09**，三天内走 0.1.51→0.1.52→0.1.54 | \[实测\] ⇒ 任何写进安装目录的补丁**活不过一次更新**，除非按上游那样硬锁版本号 |
 | 安装位置 | `D:\Program Files\Command Code\`，`resources/app` 为**未打包目录** | \[实测\] |
 | 目录权限 | `out/renderer/index.html` 的 ACL 为 `BUILTIN\Users:(I)(RX)`；当前会话不在管理员组 | `icacls` \[实测\] |
 | 单实例 | `app.on("second-instance", …)`（`out/main/index.js:32271`）⇒ 旧实例不退，带参数再启动只会聚焦旧窗口 | \[实测\] |
@@ -22,7 +22,12 @@
 | 页面 CSP | `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-zrvkeKAHvjk8g+o0GV59i098Rz4hc1p5vZJqJBHNJBU='; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'` | `out/renderer/index.html` \[实测\] |
 | Trusted Types | CSP **不含** `require-trusted-types-for` ⇒ 宿主未强制 Trusted Types | \[实测\] |
 | 官方扩展面 | **有，但都不是渲染层容器**：① `~/.commandcode/mcp.json` 与 `~/.commandcode/.mcp.json`（另有 project 作用域），键形如 `mcpServers.{名字}:{name, transport, command, args, url, env, enabled}`，`transport:"stdio"` 必须有 `command`、否则用 `url`，`enabled !== false` 即默认启用，宿主用 `{...process.env, ...entry.env}` 起子进程；② `~/.commandcode/skills`（`initialSkills`/`skillsCatalogCache`，提示词层）；③ `settings.json` / `settings.local.json` / `AGENTS.md`；④ CLI `config.json` 实测顶层仅 `featureModels/reasoningEffort/starredModels` | `out/main/index.js` 的 `isEnabledEntry`/`inferredTransport`/`spawn` 调用点 \[实测静态\] |
-| **否证的扩展点** | `contributes`=0、`extensionsDir`=0、`loadExtension`=0 ⇒ 无 VS Code 式扩展宿主；`statusLine` 的 5 处命中是宿主解析 `status:` 文本的**局部变量**（`/^status:\s*(\S+)[ \t]*$/m`），不是配置驱动的状态栏；`hooks` 命中是 husky 与 React hooks；`insertCSS`/`customCss`/`userCss`/`executeJavaScript` 全 0 ⇒ **宿主没有"用用户文件注入界面样式或脚本"的官方通道** | \[实测静态\] |
+| **否证的扩展点** | `contributes`=0、`extensionsDir`=0、`loadExtension`=0 ⇒ 无 VS Code 式扩展宿主；`statusLine` 的命中是宿主解析 `status:` 文本的**局部变量**（`/^status:\s*(\S+)[ \t]*$/m`），不是配置驱动的状态栏；`hooks` 命中是 husky 与 React hooks；`insertCSS`/`customCss`/`userCss` 全 0 ⇒ **没有"塞样式文件"的通道** | \[实测静态\] |
+| ~~"宿主没有用用户文件注入界面的官方通道"~~ | **该结论已于 2026-10-14 被实测推翻**（当时只查了 0.1.52 的 `out/main/index.js` 里 `executeJavaScript` 字样为 0，漏了随包捆绑的 `@commandcode/harness`）。真正的官方通道是 **Mods**，见下三行 | \[实测\] |
+| **Mods 宿主（0.1.54 起）** | 桌面应用捆绑 `@commandcode/harness` + `jiti`，主进程 `preloadMods`（`out/main/index.js:12881`）/ `loadPendingModHost`（`:12967`，注释 `:12980`：**无 project root 时用户目录照样加载**）/ 每个会话各建 host 并 `loadMods`（`:14137-14157`，装载失败 → `sendFeed` 一条 info 行进聊天，**不静默**）。装载位置 `~/.commandcode/mods/*.ts`（`harness/dist/index.js:74044` `modsDirectoryPath`，模式 `\.(ts\|js\|mts\|mjs)$`）⇒ **不在安装目录，自动更新抹不掉** | \[实测静态 + 真机\] |
+| **Mods = 完整注入面（真机结清）** | 探针 `tools/mods/ccq-probe.ts`，宿主**普通双击启动、零调试端口**，靠"开新聊天"触发加载。① `import("electron")` **失败**（jiti 把裸包名当工作区相对路径 → `ENOENT \<cwd>\electron`），但 **`createRequire(import.meta.url)("electron")` 成功** ⇒ `app/BrowserWindow/ipcMain/net/session/...` 全套；`process.type="browser"` ⇒ **mod 跑在 Electron 主进程**。② `BrowserWindow.getAllWindows()`=1 个 `type=window` 窗口，`executeJavaScript(expr,true)` **可用**：读到 `.cc-composer`=1，并真插入一个 24px 块（`x471 y693 w848 h24`）后**同帧移除**，`composerBefore.y===composerAfter.y===717`、`remaining:0` ⇒ **几何零位移、无残留**；`parentDisplay:"block"`（再次证实父链非 flex）。③ 经同一通道调 `window.electronAPI.accountOverview()` 回真数据（0.1.54 桥方法 **202** 个） | 探针日志 `%TEMP%\ccq-mod-probe.log` \[实测 2026-10-14\] |
+| **官方状态行（`cmd.ui.setStatus`）实测边界** | `cmd.ui.capabilities` 在桌面端 = `{"status":true}`；渲染层活跃 chunk `workspace-screen-kFWYEgxD.js` 有 `<div data-mod-status>`（`flex h-5 text-[12px] text-ink-subtle`，段间 `·`，`title` 汇总），主进程 `watchModStatus`（`out/main/index.js:13015`）经 IPC `cmd:push:mod-status` 推送、文本先过 `plainModText` **剥掉 ANSI** ⇒ 无颜色、无自定义样式。实测**约 1.5 s 后**才上屏（t=0 读到 0 行）；**一个 mod 名只占一段、后来者覆盖**（同进程 8 个实例，屏上仅 `CCQ inst=8` 一段，用户截图确认）⇒ 只能当"mod 活着"的单行兜底，**不能**当多指标读数条 | \[实测\] |
+| **Mods 的三条纪律性坑** | ① 新会话里 mod 工厂**先于 composer 挂载**执行（一次 `composer:0`、注入被 skip）⇒ 必须带等待/重试，不能假设锚点已在。② 每个会话一个实例 ⇒ 同进程 N 份工厂执行与 N 套定时器 ⇒ 运行时必须**选主/单飞**。③ `createRequire(import.meta.url)("electron")` **不在文档承诺的 `cmd.*` 契约内**（`ModApi` 自称 Experimental），属装载器实现细节：更新可能换掉 jiti 配置或加沙箱把它断掉，届时只剩官方面 | \[实测\] |
 | 数据桥 | `window.electronAPI`：`accountOverview(options)` / `sessionStats(sessionId)` / `sessionContextBreakdown(sessionId)` / `getAppState()`，通道名 `account-overview`/`session-stats`/`session-context-breakdown` | `out/preload/index.js`、`out/main/index.js` \[静态\]，方法均可调用 \[实测\] |
 | **接口信封** | 每次调用返回的是信封而不是裸对象：`accountOverview → {success, overview}`、`getAppState → {success, state}`、`sessionStats → {success, stats}`、失败为 `{success:false, error:string}`。**不剥壳就恒得 undefined** | `--probe` 真机回读 \[实测\] |
 | `overview` 字段 | `user{id,name,email,userName,org?}` · `identity{kind,name,login,image}` · `credits{monthlyCredits,purchasedCredits,freeCredits,belowThreshold,creditThreshold,availableCredits?}` · `subscription{planId,status,currentPeriodStart,currentPeriodEnd}` · `usage{totalCount,completedCount,failedCount,totalTokens,totalTokensIn,totalTokensOut,totalCredits,totalCost,averageCost,successRate,models[]}` · `windowLimits{limited,exceeded,fiveHour{used,cap,exceeded,resetAt:number(ms)},weekly{同}}` | \[实测\] |
@@ -326,9 +331,9 @@
 | --- | --- | --- |
 | `setMarkup()` 手写 createElement 模板编译器，拒 `on*`/`src`/`href`/`srcdoc` | **不照抄机制，照抄约束** | 上游宿主强制 Trusted Types；Command Code CSP 无 `require-trusted-types-for`（§1）。我们用 `innerHTML` 拼串，但必须守住 D-3 的值类型白名单并加回归测试 |
 | 只认稳定 ID + 语义控件识别输入区 | **照抄** | 同一理由：宿主双语、类名比文案稳（A-1） |
-| 生命周期外包给宿主插件容器 / 扩展宿主 | **部分照抄**（2026-10-12 复核）：`mcp.json` 的 `transport:"stdio"` 条目就是宿主托管的 sidecar，可替代我们的 HKCU Run 键 + 自研守护；但 `contributes`/扩展宿主确实没有，且**MCP 子进程拿不到渲染层** ⇒ 读数条 UI 仍走 CDP | 服务侧可外包，界面侧不可；见 `docs/MCP-SIDECAR.md` |
+| 生命周期外包给宿主插件容器 / 扩展宿主 | **成立，但要换容器**（2026-10-14 二次复核）：MCP `transport:"stdio"` 子进程确实拿不到渲染层；**Mods 不是子进程，它就在 Electron 主进程里** ⇒ 服务侧与界面侧**都可以**外包给宿主。见 §1「Mods = 完整注入面」 | 读数条不再必须依赖调试端口；`docs/MCP-SIDECAR.md` 只覆盖服务侧 |
 | aux pane 原生面板 | **不能** | 宿主无原生面板容器；也正因如此面板被废弃 |
-| 免端口 `statusLine` 通道（其 CLI 路线） | **不能** | Command Code 主进程无该扩展点（§1 否证） |
+| 免端口 `statusLine` 通道（其 CLI 路线） | 该通道名**没有**，但**免端口注入这件事成立** | `statusLine` 在 Command Code 主进程无扩展点（§1 否证）；**2026-10-14 实测改判**：Mods 在主进程内可直接 `executeJavaScript` ⇒ 不再需要 `--remote-debugging-port`，也不需要改快捷方式 |
 | 宿主内 RPC 需凭据 + 端口归属 + PID 谱系校验 | **不需要** | 我们走 preload 桥 `window.electronAPI`，读数条就在 renderer 内 |
 | 硬锁 `SUPPORTED_VERSIONS={'2.19.1'}` 的补丁适配器 | **不采用** | 见 N-2；改为"识别不了就不挂载"。**2026-10-12 复核澄清**：这个锁只存在于已退役的 `compat/patch-loader.py`（不匹配即 `raise`，`COMPATIBILITY.md:74` 限定为"仅为 Windows 2.19.1 历史迁移"）；上游主路线**不写宿主目录**（`cli/lifecycle.py:1` "No desktop mutation"），所以它能自由更新——与版本锁无关 |
 | 宿主插件容器免掉的是"自研守护"，**不是端口** | 澄清（此前本仓库表述有误） | `COMPATIBILITY.md:18`：「插件需通过 loopback renderer 端口挂载：完整退出后带 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 参数启动。**普通启动不会自动打开此端口**」⇒ 上游与我们的约束同构 |
