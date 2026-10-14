@@ -228,4 +228,6 @@
 
 ### 7.5 commit
 
-见本轮 `[feat]` / `[test]` 提交（hash 事后回填）。
+- `1c8a196` `[feat] Build the mod carrier the host loads itself, without a debug port`（M-0 + M-1 全部产物）。
+- 回滚点：`8dae513`（本轮开工前的干净树）。`git reset --hard 8dae513` 即回到方案已定、代码未动的状态。
+- 前置事实结清在 `f6eda8b`（探针 + `docs/DESIGN.md` §1 改判）。
