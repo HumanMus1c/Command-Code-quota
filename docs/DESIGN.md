@@ -455,6 +455,46 @@
   与新 id/全局名不在此列：磁盘上别人机器可能还是旧目录，删除迁移会让老安装直接空库）。
 - **commit**：`592a80d`（改名 + 兼容 + 根因修复 + 测试）。回滚点 `bb49763`。
 
+**"隐藏窗口"的启动为什么会弹出终端，以及后端控制搬进面板（2026-10-14）**
+- **根因分析**：`start-readout.ps1` 用 `Start-Process .venv\Scripts\pythonw.exe -WindowStyle Hidden`，
+  用户屏幕上仍出现一个控制台。原因是 **venv 的 `pythonw.exe` 是 PEP 733 重定向壳**：它按
+  `pyvenv.cfg` 里记录的 `executable` 重新执行 **`C:\Python\Python313\python.exe`——CONSOLE 子系统**
+  （实测 PE 头：venv `python.exe`=3/CONSOLE、venv `pythonw.exe`=2/GUI，但跑起来后进程表里是
+  `C:\Python\Python313\python.exe`，父进程才是那个 pythonw 壳）。`-WindowStyle Hidden` 只作用于
+  外层那一次 CreateProcess，**管不到子进程自己再执行一次**，于是控制台照样分配。
+- **修复计划**：
+  1. 启动端绕开重定向壳：读 `pyvenv.cfg` 的 `home` → 直接起**基座 `pythonw.exe`**（真 GUI），
+     把 `.venv\Lib\site-packages` 挂到 `PYTHONPATH` 上补依赖（脚本目录本身在 `sys.path[0]`，
+     所以 `app/` 照常导入）。基座找不到才退回 venv 壳，并在注释里写明那可能弹控制台。
+  2. 没有控制台可写 ⇒ `stdout/stderr` 重定向到数据目录的 `service.out.log` / `service.err.log`；
+     操作者要看的东西全部搬进面板：**`GET /api/backend`**（pid / mode / uptime / port / data_dir /
+     host_debug_port / injection{owner_pid,owner_mode,mine,attached,last_error} / log_tail）
+     + 抽屉里的"后端运行"段（状态徽章、六项读数、注入异常行、`watchdog.log` 末尾 40 行，抽屉打开才 5s 轮询）。
+     `run_foreground` / `chrome_mode` 现在把 injector 挂在 `service.injector` 上，`attached()` 与
+     `last_error` 才有来源。**面板上不做"重启"按钮**：重启要求旧进程先放掉 18927 与 `inject.lock`，
+     自己 spawn 自己正是历史上"两个注入器互相覆盖读数条"的形状；停止沿用已有的"退出"。
+- **效果验证**：
+  - 进程级：启动后 `python.exe=0、pythonw.exe=1`（此前是 `python.exe` 带控制台）⇒ 无控制台分配。
+  - `GET /api/backend` 实测：`{pid:12740, mode:live, port:18927, host_debug_port:9245,
+    injection:{mine:true, attached:1, last_error:""}, log_tail:40 行}`。
+  - 新增 `tests/test_backend_panel.py` **9 条**：端点形状与"不含账户数据"、`_log_tail` 有界且读尾部、
+    缺日志不是错误、**抽屉里每个 `$("id")` 在 HTML 中真实存在**、`/api/backend` 两端同名、
+    启动脚本必须解析 `pyvenv.cfg` 起基座 pythonw + 挂 PYTHONPATH + 重定向两个输出流 + 判据仍是 `inject_pid`。
+    红/绿：同一批用例打在 `git archive HEAD` 基线上 **8 条红**（第 9 条 `inject_pid/--serve/--inject`
+    在旧版就成立，属既有不变式，红不了才对）。工作树 `-W error::ResourceWarning` 也绿。
+  - 顺带被自家守卫抓到：`start-readout.ps1` 里读 `GOATGAUGE_DATA`（兼容窗口内必须认旧名）被改名扫描拦下，
+    加进 allowlist 而不是把代码改错——**这条守卫第一次运行就拦住了我**。
+  - 测试沙盒回收：`atexit` 单靠不住（解释器收尾时 sqlite 句柄可能还没关，Windows 上目录就删不掉），
+    改为**导入时扫 1 小时前的旧沙盒 + 退出时带重试删除**；连跑两次全量套件，`ccq-tests-*` 目录数 **1→1→1**，
+    真实数据目录零新增文件。
+- **本轮总结**：**"窗口没了"要按子系统证据验收，不能按"我传了 Hidden"验收**——重定向壳会替你换掉一个
+  不同子系统的解释器。而取消控制台不等于取消可观测性：终端原来承载的两件事（看状态、按 Ctrl+C）
+  必须各有去处，否则"安静"就变成"瞎"。
+- **自动化注意**：把 `start-readout.ps1` 接在**管道**后面（`… | tail`）会因为长驻子进程持有句柄而不返回；
+  用文件重定向调用即可（人双击/普通终端不受影响）。
+- **commit**：`72f6b88`（无窗口启动）、`4d87d61`（面板控制端）、`675cfd4`（三条守卫）、
+  `30a3263`（沙盒回收）。回滚点 `1b95af4`。
+
 **登录自启动此前从未生效（2026-10-12，`d515db5`）**
 〔**该注册已于 2026-10-13 整体撤除**（§10 A-9）：读数条只跟随 Command Code 启停。下面记的是当时那条
 `--watch`/`--follow` 不匹配的教训——**跨文件的标志名翻译必须有把两侧串起来的测试**，这个结论仍然有效。〕
