@@ -31,6 +31,29 @@ if (-not (Test-Path -LiteralPath $VenvPy) -or -not (Test-Path -LiteralPath $Entr
     exit 1
 }
 
+function Get-WindowlessPython {
+    # .venv\Scripts\pythonw.exe 是 PEP 733 重定向壳：它按 pyvenv.cfg 里记录的 executable
+    # 重新执行基座 **python.exe**（CONSOLE 子系统）——"隐藏窗口"就这么被一个控制台窗口打穿了。
+    # 所以直接起基座的 pythonw.exe，把 venv 的 site-packages 挂到 PYTHONPATH 上。
+    $cfg = Join-Path $Repo '.venv\pyvenv.cfg'
+    if (Test-Path -LiteralPath $cfg) {
+        $home_line = (Get-Content -LiteralPath $cfg | Where-Object { $_ -match '^\s*home\s*=' } | Select-Object -First 1)
+        if ($home_line) {
+            $base = (Join-Path ($home_line -replace '^\s*home\s*=\s*', '').Trim() 'pythonw.exe')
+            if (Test-Path -LiteralPath $base) { return $base }
+        }
+    }
+    return $VenvPyw   # 退路：可能仍会弹控制台，但服务起得来
+}
+
+function Get-ServiceLogDir {
+    foreach ($name in @('COMMANDCODE_QUOTA_DATA', 'GOATGAUGE_DATA')) {
+        $value = (Get-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue).Value
+        if ($value) { return $value }
+    }
+    return (Join-Path $env:LOCALAPPDATA 'CommandCodeQuota')
+}
+
 function Get-InjectPid {
     # 判据是 inject.lock 里那个活着的 PID，不是 HTTP 端口：端口只说明"谁在服务"，
     # 不说明"谁在注入"——历史上正是这一点让多个注入器互相覆盖读数条。
@@ -50,15 +73,29 @@ if ($owner -gt 0) {
 # 只跑 --watch 会让服务缺席，月份分母静默退成估算值（docs/DESIGN.md L-7）。
 $arguments = @("`"$EntryPy`"", '--serve', '--inject')
 if ($AutoLaunch) { $arguments += '--auto-launch' }
-Start-Process -FilePath $VenvPyw -ArgumentList $arguments `
-    -WorkingDirectory $Repo -WindowStyle Hidden
+
+$pythonw = Get-WindowlessPython
+$logDir = Get-ServiceLogDir
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+$sitePackages = Join-Path $Repo '.venv\Lib\site-packages'
+$previousPath = $env:PYTHONPATH
+try {
+    if (Test-Path -LiteralPath $sitePackages) { $env:PYTHONPATH = $sitePackages }
+    # 没有控制台可写，所以 stdout/stderr 落盘；面板上的"后端运行"读的是 watchdog.log。
+    Start-Process -FilePath $pythonw -ArgumentList $arguments `
+        -WorkingDirectory $Repo -WindowStyle Hidden `
+        -RedirectStandardOutput (Join-Path $logDir 'service.out.log') `
+        -RedirectStandardError (Join-Path $logDir 'service.err.log')
+} finally {
+    $env:PYTHONPATH = $previousPath
+}
 
 Start-Sleep -Milliseconds 1500
 $owner = Get-InjectPid
 if ($owner -gt 0) {
-    Write-Host "[OK] 读数条服务已静默启动（PID $owner）。看板挂载要求宿主带调试端口运行。" -ForegroundColor Green
+    Write-Host "[OK] 读数条服务已静默启动（PID $owner，无窗口）。看板挂载要求宿主带调试端口运行。" -ForegroundColor Green
     exit 0
 }
 
-Write-Host "[×] 启动后 --status 里 inject_pid 仍为 0。跑 entry.py --status 看 watchdog/gauge 字段，并确认 .venv 依赖完整。" -ForegroundColor Yellow
+Write-Host "[×] 启动后 --status 里 inject_pid 仍为 0。看 $logDir\service.err.log 与 watchdog.log，并确认 .venv 依赖完整。" -ForegroundColor Yellow
 exit 1
