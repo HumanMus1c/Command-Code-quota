@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 
-from app.server import GaugeService
+from app.server import QuotaService
 
 
 class CurrencySettingTestCase(unittest.TestCase):
@@ -14,7 +14,7 @@ class CurrencySettingTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._previous_data = os.environ.get("COMMANDCODE_QUOTA_DATA")
         os.environ["COMMANDCODE_QUOTA_DATA"] = self._tmp.name
-        self.service = GaugeService()
+        self.service = QuotaService()
 
     def tearDown(self) -> None:
         self.service.store.close()

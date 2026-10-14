@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .commandcode_api import CommandCodeAPIError
 from .credentials import CredentialError
-from .server import GaugeService, start_server, stop_server
+from .server import QuotaService, start_server, stop_server
 from .store import data_dir, setting, setting
 
 
@@ -182,7 +182,7 @@ def read_chrome_cookies() -> list[dict[str, object]] | None:
 
 
 def _cookie_watcher(
-    service: GaugeService,
+    service: QuotaService,
     stop_event: threading.Event,
 ) -> None:
     last_signature = ""
@@ -230,7 +230,7 @@ def main(
     open_browser: bool,
     inject: bool = False,
 ) -> None:
-    service = GaugeService(demo=demo)
+    service = QuotaService(demo=demo)
     bound_host, bound_port = start_server(
         host=host,
         port=port or 18927,
@@ -279,11 +279,11 @@ def main(
         stop_server()
         service.stop()
         # chrome_process is deliberately not terminated: it is the user's own
-        # browser window. Quitting the gauge must not close the session they are reading.
+        # browser window. Quitting the backend must not close the session they are reading.
         log("server stopped")
 
 
-def _open_login_if_needed(service: GaugeService) -> None:
+def _open_login_if_needed(service: QuotaService) -> None:
     """Wait briefly for an existing session before prompting for sign-in."""
     deadline = time.time() + 8
     while time.time() < deadline:

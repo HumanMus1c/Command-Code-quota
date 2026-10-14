@@ -366,7 +366,7 @@ def _projection(
     return out
 
 
-class GaugeService:
+class QuotaService:
     def __init__(self, *, demo: bool = False) -> None:
         self.demo = demo
         base_store = Store()
@@ -1129,9 +1129,9 @@ class GaugeService:
             self._stop_callback()
 
 
-class GaugeHTTPServer(ThreadingHTTPServer):
-    def __init__(self, address: tuple[str, int], service: GaugeService) -> None:
-        super().__init__(address, GaugeHandler)
+class QuotaHTTPServer(ThreadingHTTPServer):
+    def __init__(self, address: tuple[str, int], service: QuotaService) -> None:
+        super().__init__(address, QuotaHandler)
         self.service = service
 
 
@@ -1188,11 +1188,11 @@ def _read_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-class GaugeHandler(BaseHTTPRequestHandler):
+class QuotaHandler(BaseHTTPRequestHandler):
     server_version = "CommandCodeQuota/0.1"
 
     @property
-    def service(self) -> GaugeService:
+    def service(self) -> QuotaService:
         return self.server.service  # type: ignore[attr-defined]
 
     def log_message(self, fmt: str, *args: Any) -> None:
@@ -1376,7 +1376,7 @@ class GaugeHandler(BaseHTTPRequestHandler):
         _json_response(self, {"ok": False, "error": "not found"}, status=404)
 
 
-_server: GaugeHTTPServer | None = None
+_server: QuotaHTTPServer | None = None
 _server_thread: threading.Thread | None = None
 
 
@@ -1384,10 +1384,10 @@ def start_server(
     *,
     host: str = "127.0.0.1",
     port: int = 0,
-    service: GaugeService,
+    service: QuotaService,
 ) -> tuple[str, int]:
     global _server, _server_thread
-    _server = GaugeHTTPServer((host, port), service)
+    _server = QuotaHTTPServer((host, port), service)
     _server_thread = threading.Thread(
         target=_server.serve_forever,
         daemon=True,
@@ -1411,7 +1411,7 @@ def stop_server() -> None:
 
 def run_foreground(*, host: str, port: int, demo: bool, inject: bool = False,
                    auto_launch: bool = False) -> None:
-    service = GaugeService(demo=demo)
+    service = QuotaService(demo=demo)
     bound_host, bound_port = start_server(host=host, port=port, service=service)
     service.start_background()
     if auto_launch:

@@ -34,7 +34,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     "start-readout.ps1": ("GOATGAUGE_",),                   # the log dir must honour the alias too
 }
 CODE_ROOTS = ("app", "tools")
-CODE_FILES = ("entry.py", "install.ps1", "uninstall.ps1", "start-readout.ps1", "gauge-launch.cmd")
+CODE_FILES = ("entry.py", "install.ps1", "uninstall.ps1", "start-readout.ps1", "quota-launch.cmd")
 
 
 class RetiredNameSweepTests(unittest.TestCase):

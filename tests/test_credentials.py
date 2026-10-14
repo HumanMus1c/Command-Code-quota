@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from app.credentials import BrowserSessionStore, CredentialStore, _read_cc_switch_key
-from app.server import GaugeService
+from app.server import QuotaService
 
 
 def _write_cc_switch_db(path: Path, providers: list[dict[str, object]]) -> None:
@@ -152,7 +152,7 @@ class BrowserSessionRestoreTestCase(unittest.TestCase):
         store = BrowserSessionStore(Path(self._tmp.name))
         store.save("session=abc; other=1", "Mozilla/5.0 Test")
 
-        service = GaugeService()
+        service = QuotaService()
         try:
             self.assertTrue(service.configured())
             meta = service.state()["meta"]
@@ -165,7 +165,7 @@ class BrowserSessionRestoreTestCase(unittest.TestCase):
         store = BrowserSessionStore(Path(self._tmp.name))
         store.save("session=abc; other=1", "Mozilla/5.0 Test")
 
-        service = GaugeService()
+        service = QuotaService()
         try:
             service.clear_key()
             self.assertFalse(service.configured())

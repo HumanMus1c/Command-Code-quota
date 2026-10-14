@@ -37,7 +37,9 @@ if (-not $Chrome) {
     exit 1
 }
 $ChromeProxy = Join-Path (Split-Path -Parent $Chrome) 'chrome_proxy.exe'
-$PwaMarker = Join-Path $ProfileDir "Default\Web Applications\_crx_$PwaAppId\Command Code Quota.ico"
+# 判据是 _crx_<appid> 这个目录本身。图标文件名跟着安装时的显示名走，
+# 项目改名之后拿它当判据会让 PWA 分支静默退化成普通窗口。
+$PwaMarker = Join-Path $ProfileDir "Default\Web Applications\_crx_$PwaAppId"
 
 function Get-GaugeState {
     try {

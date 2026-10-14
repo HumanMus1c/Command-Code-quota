@@ -606,7 +606,7 @@ class OneClickReadoutTests(unittest.TestCase):
         return path.read_text(encoding="utf-8-sig")
 
     def test_launcher_starts_the_service_after_launching_the_host(self) -> None:
-        cmd = self._text("gauge-launch.cmd")
+        cmd = self._text("quota-launch.cmd")
         self.assertIn("--launch", cmd)
         self.assertIn("start-readout.ps1", cmd)
         # The host is never restarted by this path, so its refusal code must survive.

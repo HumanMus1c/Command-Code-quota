@@ -20,6 +20,8 @@ ENV_PREFIX = "COMMANDCODE_QUOTA_"
 LEGACY_ENV_PREFIX = "GOATGAUGE_"
 DATA_DIRNAME = "CommandCodeQuota"
 LEGACY_DATA_DIRNAME = "GOATGauge"
+DATABASE_NAME = "quota.db"
+LEGACY_DATABASE_NAME = "gauge.db"
 _warned_legacy: set[str] = set()
 
 
@@ -65,6 +67,50 @@ def migrate_legacy_data_dir(base: Path | None = None) -> tuple[str, str]:
     return ("moved", str(current))
 
 
+def migrate_legacy_database(directory: Path | None = None) -> str:
+    """Rename the store's own file once: ``quota.db`` takes over from ``gauge.db``.
+
+    The WAL sidecars have to travel with the main file - a journal left pointing at
+    a name that no longer exists is a corrupt database, not a cosmetic mismatch -
+    and a partial move is rolled back rather than left half-renamed.
+    """
+    root = directory or data_dir()
+    legacy, current = root / LEGACY_DATABASE_NAME, root / DATABASE_NAME
+    if not legacy.exists() or current.exists():
+        return "none"
+    for suffix in ("-wal", "-shm", ""):
+        side = root / f"{LEGACY_DATABASE_NAME}{suffix}"
+        if side.exists():
+            try:
+                os.replace(side, root / f"{DATABASE_NAME}{suffix}")
+            except OSError:
+                for back in ("-wal", "-shm", ""):
+                    moved = root / f"{DATABASE_NAME}{back}"
+                    if moved.exists() and not (root / f"{LEGACY_DATABASE_NAME}{back}").exists():
+                        try:
+                            os.replace(moved, root / f"{LEGACY_DATABASE_NAME}{back}")
+                        except OSError:
+                            pass
+                return "failed"
+    return "moved"
+
+
+def default_database_path() -> Path:
+    """The file to open: the new name, unless the old one still holds the history.
+
+    The rename can lose a race - the previous process may still hold the file open
+    while it shuts down, and Windows refuses to move a locked database. Falling back
+    to the legacy file is the difference between "the rename will happen next time"
+    and silently starting on a brand new empty database, which looks exactly like the
+    user lost their history.
+    """
+    root = data_dir()
+    current = root / DATABASE_NAME
+    if current.exists() or not (root / LEGACY_DATABASE_NAME).exists():
+        return current
+    return root / LEGACY_DATABASE_NAME
+
+
 def data_dir() -> Path:
     configured = setting("COMMANDCODE_QUOTA_DATA")
     if configured:
@@ -87,7 +133,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 class Store:
     def __init__(self, path: Path | None = None) -> None:
         self.data_dir = data_dir()
-        self.path = Path(path) if path else self.data_dir / "gauge.db"
+        self.path = Path(path) if path else default_database_path()
         # Only the directory that actually holds this database is created. Creating
         # the ambient data directory here planted an empty CommandCodeQuota beside the
         # user's live one during 2026-10-14 test runs, which then made the brand

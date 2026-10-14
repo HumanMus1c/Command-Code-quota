@@ -454,7 +454,7 @@ def follow_startup_launch(
         # Saying nothing here is how "why is there no board" turns into an hour of
         # guessing: the chance is spent, on purpose.
         log("宿主在跑但没有调试端口；不会重启它，也不再自动拉起。"
-            "带端口启动请用 gauge-launch.cmd 或改过参数的快捷方式。")
+            "带端口启动请用 quota-launch.cmd 或改过参数的快捷方式。")
         return False
     result = (launcher or launch_host)()
     log(
@@ -590,7 +590,7 @@ def release_inject_lock(claim: tuple[Path, str] | None) -> None:
         release_lock(claim[0], token=claim[1])
 
 
-def gauge_report(port: int = 18927, *, timeout: float = 2.0) -> dict[str, Any]:
+def backend_report(port: int = 18927, *, timeout: float = 2.0) -> dict[str, Any]:
     """Ask the port owner which mode it is serving, instead of inferring it.
 
     Guessing from a PID list is what let a synthetic 70-credit pool be read as
@@ -628,7 +628,7 @@ def status(*, profile: Path | None = None, capture: Callable[[list[str]], str] =
         "watchdog_pid": int(lock.get("pid") or 0) if pid_alive(int(lock.get("pid") or -1), capture=capture) else 0,
         "inject_mode": str(inject_lock.get("mode") or ""),
         "inject_pid": int(inject_lock.get("pid") or 0) if pid_alive(int(inject_lock.get("pid") or -1), capture=capture) else 0,
-        "gauge": gauge_report(),
+        "backend": backend_report(),
         "widget_source": str(Path(__file__).resolve().parent / "web" / "widget.js"),
     }
     if with_shortcut:

@@ -46,14 +46,14 @@ def detach_widget() -> None:
         print(
             "未能完成移除："
             f"{result.get('reason') or result.get('errors')}；"
-            "Command Code 需要正以环回调试端口运行（gauge-launch.cmd）。",
+            "Command Code 需要正以环回调试端口运行（quota-launch.cmd）。",
             flush=True,
         )
 
 
 def main() -> None:
     args = parse_args()
-    from app.store import migrate_legacy_data_dir
+    from app.store import migrate_legacy_data_dir, migrate_legacy_database
 
     # That directory holds the history database, the encrypted credential and the
     # byte-for-byte .lnk backups the uninstaller restores, so it moves before
@@ -61,6 +61,11 @@ def main() -> None:
     action, detail = migrate_legacy_data_dir()
     if action != "none":
         print(f"数据目录迁移 {action}: {detail or '-'}", file=sys.stderr, flush=True)
+    # Same rule for the store's own file name; it must run after the directory move
+    # or it would rename a gauge.db that no longer sits where we look.
+    database = migrate_legacy_database()
+    if database != "none":
+        print(f"数据库改名 {database}", file=sys.stderr, flush=True)
 
     if args.install_shortcut or args.uninstall_shortcut:
         from app.launch_shortcut import apply as apply_shortcut

@@ -2,7 +2,7 @@
 读数条服务启动器（一键；不动宿主、不注册任何东西）
 
 只做一件事：确认「本地服务 + 注入」这一份进程在跑，没在跑就用 pythonw 静默起一份
-（entry.py --serve --inject）。宿主带调试端口是 gauge-launch.cmd 里 `--launch` 的职责，
+（entry.py --serve --inject）。宿主带调试端口是 quota-launch.cmd 里 `--launch` 的职责，
 本脚本绝不关闭、不重启 Command Code——你正在用的会话不该被工具打断。
 
 为什么需要它：登录自启已按「只跟随 Command Code 启停」撤除，所以重启之后没有任何东西

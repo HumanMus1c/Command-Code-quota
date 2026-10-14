@@ -170,7 +170,7 @@
   宿主没有 Antigravity 那样的官方插件容器（`sidecar` + `restart_policy`）可以外包生命周期，所以只能自持。
 - **L-2 状态机跟随宿主**：`等待宿主` → `等待端口文件` → `已 attach` → `宿主退出/端口消失 → detach 回等待`。
   宿主缺席时禁止做任何 CDP 请求。无端口时**静默等待**，不重启宿主、不弹通知；带端口启动是一条显式的
-  `gauge-launch.cmd`（照抄上游 `ide/manage.py:37-47`：detached spawn + `CREATE_NO_WINDOW`）。
+  `quota-launch.cmd`（照抄上游 `ide/manage.py:37-47`：detached spawn + `CREATE_NO_WINDOW`）。
 - **L-3 单实例**：用户数据目录持 `watchdog.lock`（PID + 端口 + 启动时间）。抢不到锁的新实例**立刻退出**，
   绝不杀无关进程。两个守护并存会各自注册一次预加载脚本，表现为读数条重复或互相覆盖。
 - **L-4 判活禁止依赖 HTTP 端点**：主判据是锁文件 + 端口归属 + 进程名。`/api/state` 与 `/api/quit`
@@ -382,7 +382,7 @@
    需要真机时把重启那一步交给用户点的脚本。
 
 **缺陷已修复并现场回归通过（2026-10-11 深夜）**：`/api/quit` 曾答应退出却不退出。
-`GaugeService.request_stop()` 只调用 `self._stop_callback()`，而 `run_foreground` **从未安装该回调**
+`QuotaService.request_stop()` 只调用 `self._stop_callback()`，而 `run_foreground` **从未安装该回调**
 ⇒ 整条 quit 路径是空操作。我先前把它归因于等待循环（`b5a5f97` 改成检查 `stop_event`）——必要但
 **不充分**，绿测仍失败；也猜过 `request_stop` 不存在——错（`server.py:1070` 就在）。正确修法：
 在 `run_foreground` 里把回调接上（让它设置 `_stop_event`，注入线程与等待循环随之退出、锁随之释放），
@@ -494,6 +494,36 @@
   用文件重定向调用即可（人双击/普通终端不受影响）。
 - **commit**：`72f6b88`（无窗口启动）、`4d87d61`（面板控制端）、`675cfd4`（三条守卫）、
   `30a3263`（沙盒回收）。回滚点 `1b95af4`。
+
+**第二轮清理：gauge 派生的类/函数/键/文件名 + 独立面板窗口入口（2026-10-14）**
+- **改名清单**：`GaugeService`→`QuotaService`、`GaugeHTTPServer`→`QuotaHTTPServer`、
+  `GaugeHandler`→`QuotaHandler`、`gauge_report()`→`backend_report()`、`--status` 的 `gauge` 键→`backend`、
+  默认库文件 `gauge.db`→`quota.db`、入口文件 `gauge-launch.cmd`→`quota-launch.cmd`（8 处引用全改，
+  含两条测试的 `CODE_FILES`）。**没改**的：宿主套餐档位 `individual-goat`/`("GOAT", 70)`（上游数据）、
+  `GOATGaugeWatchdog`（卸载锚）、`GOATGAUGE_*` 兼容读、扫旧的旧前缀。
+- **新增入口**：`open-panel.ps1` + `panel-window.cmd`（双击）。它调用 `start-readout.ps1` 确保后端，
+  再用 `--app=` / PWA `--app-id` 开独立窗口，**不带调试端口、不带 `--remote-allow-origins`**。
+  `launch.ps1` 保持原职（Chrome 凭据模式的窗口是 Cookie Watcher 的读取源），没有改造成面板入口——
+  读完整份才发现这层依赖，改造会静默断掉凭据路径。
+- **这一轮我自己制造又修掉的两个问题（都写进代码注释与测试）**：
+  1. **上一轮盲改的隐形破坏**：`launch.ps1` 的 PWA 判据原本是 `…\_crx_<id>\Command Code Quota.ico`，
+     那个文件名由品牌改名从 `GOAT Gauge.ico` 顺带改掉 ⇒ 在装过 PWA 的机器上会**静默退化**成普通窗口。
+     本机实测没有 `_crx_` 目录（PWA 从未安装），影响为零，但判据本身错了：改为判 `_crx_<id>` **目录**。
+  2. **数据安全隐患（比第 1 条严重）**：`gauge.db`→`quota.db` 的改名与"上一个进程还没放掉文件锁"抢跑。
+     Windows 上 `os.replace` 对被占用文件失败 ⇒ 我的回滚把文件放回原位，但**紧接着 Store 又新建了一个空
+     `quota.db`** ⇒ 服务跑在空库上，1542 行真实历史留在 `gauge.db` 里，表现就是"历史被改名改没了"。
+     修法不是重试，而是**让失败无害**：`default_database_path()` 在新名不存在而旧名存在时**继续用旧库**
+     （改名下次再收敛），并补三条测试锁住这个优先级。现场修复：停服 → 把空壳里 12 行并回真实库
+     （`gauge.db` 1542→1554）→ 删空壳 → 无人占用时完成改名 → 服务在 `quota.db` 上读到 1563 行。
+     修复脚本本身也错过两次：`DETACH` 被占用抛错导致**未 commit 而回滚**，以及
+     `Where-Object CommandLine -match 'entry.py --serve'` **匹配到执行该命令的 powershell 自己**把它杀掉。
+- **效果验证**：**199 项**（新增 19 条：面板/入口/迁移/回退），仅 `test_credentials` 既有基线失败；
+  三个 `.ps1` 过 PS 解析器 0 错、BOM 齐；`panel-window.cmd` 端到端 **8.5s 返回 exit 0**，
+  面板窗口 `1` 个、`attached=1`、`quota.db snapshots=1563`；改名后 `grep gauge-launch` 命中 **0**。
+- **本轮总结**：**改名要按"这个标识符对外部世界意味着什么"分类，而失败路径必须"无害"而不是"重试"**——
+  凡是"新名字不存在就用旧名字"的回退，都比"改名失败然后当无事发生"安全。
+  另外两条自动化教训：跨进程判据别用会被自己匹配的字符串；改文件名的脚本一定要 `commit` 在关键位置。
+- **commit**：本轮 `[refactor]`/`[feat]`/`[test]`/`[docs]` 若干笔，见 `git log`。
 
 **登录自启动此前从未生效（2026-10-12，`d515db5`）**
 〔**该注册已于 2026-10-13 整体撤除**（§10 A-9）：读数条只跟随 Command Code 启停。下面记的是当时那条

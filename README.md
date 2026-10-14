@@ -308,7 +308,7 @@ python entry.py --serve --port 18927 --demo
 预览页里的读数来自模拟的宿主接口与真实计算出的 `/api/live` 派生指标；它只用于看效果，
 不是注入通道。
 
-日常一键（推荐）：**双击 `gauge-launch.cmd`**。它做两件事——带调试端口确保 Command Code 在跑（已在跑就
+日常一键（推荐）：**双击 `quota-launch.cmd`**。它做两件事——带调试端口确保 Command Code 在跑（已在跑就
 只聚焦旧窗口，绝不重启你的会话），然后确保本地服务与注入这一份进程在跑。**后端不占任何终端窗口**
 （`pythonw` 静默启动，stdout/stderr 落到数据目录的 `service.*.log`），它的"控制台"搬到了面板里：
 **设置 → 后端运行**，那里能看到 PID、模式、本地端口、宿主调试端口、已挂载页面数、最近一次注入异常，
@@ -321,6 +321,15 @@ powershell -ExecutionPolicy Bypass -File .\start-readout.ps1
 
 它先读 `entry.py --status` 里的 `inject_pid`（判据是注入锁的持有者，不是 HTTP 端口——端口只说明谁在服务，
 不说明谁在注入），已有实例就原样退出，不会起第二份互相覆盖。`install.ps1` 走的是同一个脚本，不是第二份实现。
+
+**要独立的面板窗口：双击 `panel-window.cmd`**（或 `powershell -File .\open-panel.ps1`）。它先调用
+`start-readout.ps1` 确保后端在跑，再用应用窗口打开仪表盘：装过 PWA 就走 `--app-id`（独立图标与窗口归属），
+否则用 Chrome/Edge 的 `--app=` 开一个无地址栏窗口。这个窗口**不带** `--remote-debugging-port`，也**不带**
+`--remote-allow-origins`——面板只是看数据，不该给本机任何页面驱动它的入口。关掉面板窗口**不会**停后端
+（读数条还挂在 Command Code 上），要停后端用面板里的 设置 → 退出。
+
+`launch.ps1` 是另一件事：它服务的是 Chrome 凭据模式（那个窗口同时是 Cookie Watcher 的读取来源，
+所以带 9333 调试端口），日常看面板请用 `panel-window.cmd`。
 
 下面这条是另一条路：它会**关闭并重启宿主**（所以会打断你正在用的会话），只在宿主没带端口启动、而你又
 不想手动重启时使用：

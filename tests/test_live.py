@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 
-from app.server import GaugeService, _now_ms
+from app.server import QuotaService, _now_ms
 
 
 def _snapshot(
@@ -52,7 +52,7 @@ class LiveTestCaseBase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self._previous_data = os.environ.get("COMMANDCODE_QUOTA_DATA")
         os.environ["COMMANDCODE_QUOTA_DATA"] = self._tmp.name
-        self.service = GaugeService()
+        self.service = QuotaService()
         # A key detected from this machine would make the freshness states
         # depend on whoever runs the suite, so start every test unconfigured.
         self.service.clear_key()
@@ -176,7 +176,7 @@ class ActivityRateTestCase(LiveTestCaseBase):
     def test_live_payload_declares_its_mode(self) -> None:
         # Distinguishing synthetic from real must be machine-readable, not inferred.
         self.assertEqual(self.service.live()["mode"], "live")
-        demo = GaugeService(demo=True)
+        demo = QuotaService(demo=True)
         try:
             self.assertEqual(demo.live()["mode"], "demo")
         finally:
@@ -339,7 +339,7 @@ class StopSignalTestCase(unittest.TestCase):
     def test_request_stop_works_without_a_host_callback(self) -> None:
         # The --serve path never installs a callback; quit must still stop the
         # service, or it silently keeps holding the port and the injection lock.
-        service = GaugeService(demo=True)
+        service = QuotaService(demo=True)
         try:
             self.assertFalse(service.stop_event.is_set())
             service.request_stop()
