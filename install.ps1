@@ -36,7 +36,6 @@ $ErrorActionPreference = 'Stop'
 $Repo     = $PSScriptRoot
 $Venv     = Join-Path $Repo '.venv'
 $VenvPy   = Join-Path $Venv 'Scripts\python.exe'
-$VenvPyw  = Join-Path $Venv 'Scripts\pythonw.exe'
 $EntryPy  = Join-Path $Repo 'entry.py'
 # 只为体检保留：本安装器不再写这两处，读出来是为了告诉用户旧版本还留着什么（清除走 uninstall.ps1）。
 $RunKey   = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -136,15 +135,6 @@ function Test-Dependencies {
     return ($LASTEXITCODE -eq 0)
 }
 
-function Get-ServiceArguments {
-    # 一个进程同时干三件事：本地服务、注入读数条、（可选）带端口拉起宿主。
-    # 只跑 --watch 会让服务缺席：月份分母退成估算值、gen/rate 这类只由服务供给的
-    # 指标永远不出现 —— 这是 2026-10-12 真机上实际踩到的残缺形态（docs/DESIGN.md L-7）。
-    $arguments = @("`"$EntryPy`"", '--serve', '--inject')
-    if ($AutoLaunch) { $arguments += '--auto-launch' }
-    return $arguments
-}
-
 function Set-LaunchShortcut {
     $ErrorActionPreference = 'Continue'
     $report = & $VenvPy $EntryPy --install-shortcut 2>&1 | Out-String
@@ -163,13 +153,19 @@ function Set-LaunchShortcut {
 
 function Start-Watchdog {
     $ErrorActionPreference = 'Continue'
-    $diagnosis = & $VenvPy $EntryPy --status 2>$null | Out-String
-    if ($diagnosis -match '"inject_pid":\s*([1-9]\d*)') {
-        Write-Ok "本地服务与注入已在运行（PID $($Matches[1])）。"
+    # 「确保服务在跑」这段判定只有一个实现：start-readout.ps1。
+    # 一键入口（gauge-launch.cmd）走同一条，两处措辞与两条实现漂移是上一轮 --watch/--follow
+    # 那个静默死亡事故的形状，所以这里刻意不复制逻辑。
+    $script = Join-Path $Repo 'start-readout.ps1'
+    if (-not (Test-Path -LiteralPath $script)) {
+        Write-Bad "缺少 start-readout.ps1，服务未启动。请检查仓库是否完整。"
         return
     }
-    Start-Process -FilePath $VenvPyw -ArgumentList (Get-ServiceArguments) -WorkingDirectory $Repo -WindowStyle Hidden
-    Write-Ok "本地服务与注入已静默启动（无窗口）。"
+    if ($AutoLaunch) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $script -AutoLaunch
+    } else {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $script
+    }
 }
 
 Write-Step "定位 Python 3.10+"
