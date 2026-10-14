@@ -308,7 +308,19 @@ python entry.py --serve --port 18927 --demo
 预览页里的读数来自模拟的宿主接口与真实计算出的 `/api/live` 派生指标；它只用于看效果，
 不是注入通道。
 
-启用与卸载：
+日常一键（推荐）：**双击 `gauge-launch.cmd`**。它做两件事——带调试端口确保 Command Code 在跑（已在跑就
+只聚焦旧窗口，绝不重启你的会话），然后确保本地服务与注入这一份进程在跑。登录自启已按"只跟随 Command Code
+启停"撤除，所以**每次开机后点这一次**就是全部的仪式。单独起服务用：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\start-readout.ps1
+```
+
+它先读 `entry.py --status` 里的 `inject_pid`（判据是注入锁的持有者，不是 HTTP 端口——端口只说明谁在服务，
+不说明谁在注入），已有实例就原样退出，不会起第二份互相覆盖。`install.ps1` 走的是同一个脚本，不是第二份实现。
+
+下面这条是另一条路：它会**关闭并重启宿主**（所以会打断你正在用的会话），只在宿主没带端口启动、而你又
+不想手动重启时使用：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tools\start-widget.ps1
