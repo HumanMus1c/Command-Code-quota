@@ -1,0 +1,173 @@
+# Mod 化注入通路落地方案（M 系列）
+
+状态：**待评审，产品代码一行未动**。本方案不推翻任何已真机验证的东西，而是把注入的**投递方式**从
+"外部 Python 进程连 CDP（Chrome DevTools Protocol，Chrome 调试协议）端口"换成"宿主自己加载的 mod
+（官方插件机制，一个 TypeScript 文件）在 Electron 主进程内直接求值"。
+
+依据的事实基线在 `docs/DESIGN.md` §1「Mods 宿主 / Mods = 完整注入面 / 官方状态行实测边界 / 三条纪律性坑」
+四行，全部为 2026-10-14 真机结清（探针 `tools/mods/ccq-probe.ts`，提交 `f6eda8b`）。
+
+---
+
+## 0. 为什么现在能做，之前判定做不了
+
+`docs/DESIGN.md` 与项目记忆里"直接双击启动就有看板 = 不可能"这条结论，前提是
+**"能进渲染层的只有两条路：① CDP 注入（要求启动时带端口）② 改宿主文件（当天被更新重写）"**。
+0.1.54 出现了第三条路，且它不属于上面任何一条：**mod 由宿主自己加载进主进程**，
+我们在主进程里调 `webContents.executeJavaScript` ⇒ 既不需要端口，也不需要碰安装目录。
+
+| 老结论 | 现在 |
+| --- | --- |
+| 能进渲染层只有 CDP / 改宿主文件两条路 | **推翻**：mod 在主进程内可直接 `executeJavaScript`（实测插拔 24px 块，宿主几何零位移、`remaining:0`） |
+| `usage_records` 没有任何东西写入 | **修正**：有写入方（`server.py:727 sync_usage_records`），但真凭据分支在缺浏览器 Cookie 时直接返回 `usage-records-requires-browser-session`（`server.py:742-743`）⇒ api-key 模式下确实零写入，`rates.basis` 恒为 `"none"`（`server.py:307`） |
+| 官方扩展面只有 MCP，拿不到 DOM | **推翻**：MCP 子进程确实拿不到，但 mod 不是子进程 |
+| 读数条只调 `window.electronAPI.*`（D2 纯宿主自给） | **保留且更强**：mod 在页面里执行我们自己的表达式，等于 D2 的自给能力 + 服务侧推送能力同时具备 |
+
+## 1. 目标与硬不变量
+
+- **I-1 一份 payload，两条投递**。`app/web/widget.js` 与 `__ccqUpdate/__ccqProbe/__ccqLayout/__ccqDispose`
+  协议**不分叉**。mod 与 CDP 是同一个包的两条腿，任何一条断了另一条照常工作。这是本方案最重要的一条约束。
+- **I-2 不写宿主安装目录**（N-2：`resources/app/**` 三天内 0.1.51→0.1.52→0.1.54 整体重写）。
+  mod 只落在 `~/.commandcode/mods/`。
+- **I-3 不擅自重启/操控用户正在用的宿主**；真机验收一律"我准备 + 用户操作 + 用户截图"。
+- **I-4 工装资源零增长**（谁起谁收、句柄离开函数、临时产物有界）。mod 跑在**用户的宿主进程里**，
+  泄漏直接算在宿主头上，纪律比 Python 侧更硬。
+- **I-5 无假数据**（D-2/D-11/D-12）：拿不到就 `—`，不许折算成 0，不许凭空造分母。
+- **I-6 卸载必须清干净**：`uninstall.ps1` 新增"只删我们那一个目录"的守卫，且**绝不碰**
+  `~/.commandcode/mods/` 下任何其它文件（那是用户的 mod 目录）。
+
+## 2. 架构改动
+
+```
+现状：pythonw entry.py --serve --inject ──CDP──► 宿主 renderer ──► widget.js
+                                                   ▲
+                          宿主必须带 --remote-debugging-port 启动（快捷方式补丁 / 端口归属判定）
+
+目标：宿主自己加载 ~/.commandcode/mods/ccq-gauge/index.ts
+          │
+          ├─ 读同目录 payload.js（= widget.js 的构建产物）→ executeJavaScript 注入
+          ├─ 读 %LOCALAPPDATA%\CommandCodeQuota\server.port → loopback fetch /api/live → __ccqUpdate 推
+          ├─ hooks.onTurnEnd{usage} → POST /api/usage/local（补上 usage_records 的写入方）
+          └─ 取不到 electron / 服务不在 → 退化为 setStatus 单行兜底 + 纯宿主自给
+      外部 CDP 注入器：保留，作为 mod 不可用时的备用投递腿
+```
+
+**mod 不需要等 composer 挂载**：实测 mod 工厂先于 `.cc-composer` 存在（一次 `composer:0`），
+但 `widget.js` 自带 `setInterval(tick,1000)` + `MutationObserver` 的永久重试（`widget.js:1850-1870`）
+⇒ 早注入正是它设计支持的场景，**这条坑由现成管线自己吃掉**。
+
+## 3. 分阶段步骤
+
+排序原则：改动小、先复用现成管线、每阶段可独立验收与独立回滚。
+
+### M-0 夹具页验证 payload 在"非 CDP 投递"下行为一致（零宿主风险）
+
+- 改：`tests/fixtures/` 夹具页加一条"用 `<script>` 直载 payload.js"的入口；`tools/check_widget.py` 不变。
+- 验收：夹具判据全绿 —— `version` / `ownsNode=true` / 成员序列 `=== order-hidden` / `.chip.dot===1` /
+  写前比较（属性变更 0 次）/ 块流几何 `overlaps=false`。
+- 回滚：纯新增，删文件即可。
+
+### M-1 构建产物 + 安装器
+
+- 新：`tools/build-mod.mjs`（或 `.py`）把 `app/web/widget.js` 原样拷成 `build/mod/payload.js`，
+  旁挂 `manifest.json`（`{widget_version, built_at, source_sha256}`）。
+- 新：`app/mod_install.py` + `entry.py --install-mod / --uninstall-mod / --mod-status`。
+  安装 = 建 `~/.commandcode/mods/ccq-gauge/`（**无 `package.json`**，走 loader 的 `mods/` 约定目录 →
+  `index.ts`，见 `harness/dist/index.js:74039-74050`）并写 `mods/index.ts` + `payload.js`。
+  首次安装前把已有的同名目录**改名备份**（`ccq-gauge.bak-<时间戳>`），不覆盖不删除。
+- 改：`install.ps1` 加 `-WithMod`（默认关，与 `-WithShortcut` 对称）；`uninstall.ps1` 加 I-6 守卫。
+- 验收：`--mod-status` 报 `installed=true / path / widget_version / sha256 匹配`；
+  用户开一个新聊天 → 屏上出现 `CCQ …` 状态行（官方兜底面，实测约 1.5 s 上屏）。
+- 回滚：`--uninstall-mod` 删目录 + 还原备份；`uninstall.ps1` 同路径。
+
+### M-2 mod 注入腿打通（本方案的主交付）
+
+- 新：`mods/index.ts` 源件（本仓库内维护，安装时拷过去）。要点：
+  1. `createRequire(import.meta.url)("electron")`，**四条取法依次尝试**（探针已验证第 2 条通）；
+  2. `BrowserWindow.getAllWindows()` 里挑 `type==="window"` 且未销毁的，**只挑一个**；
+  3. `readFileSync(payload.js)` → `executeJavaScript(guardedSource, true)`；`guardedSource` 复用
+     `inject.py:201` 的守卫语义（所有权判据 N-4/L-5：先 `__ccqDispose()` 再建，只画自己 `build()` 的节点）；
+  4. `webContents.on("did-navigate"/"did-finish-load")` 重注入 —— 这是 CDP
+     `Page.addScriptToEvaluateOnNewDocument` 的等价物，**宿主刷新后看板自己回来**；
+  5. 全程 `try/catch` + 落盘日志（`%LOCALAPPDATA%\CommandCodeQuota\mod.log`）。mod 在用户宿主内运行，
+     没有控制台，**不落盘的失败等于不可见**。
+- 端口发现：`server.py` 绑定成功后写 `%LOCALAPPDATA%\CommandCodeQuota\server.port`（含 pid），
+  退出时删除；mod 只在 `port_owner` 校验通过时用它（沿用现网"端口归属"纪律，不信任文件存在本身）。
+- 推送：mod 侧 loopback `fetch` `/api/live?since=` → `executeJavaScript("window.__ccqUpdate(…)")`。
+  **必须在 mod 侧发**：渲染层 CSP 是 `connect-src 'self'`（`out/renderer/index.html`），页面自己 fetch
+  本地服务会被拦 —— 这也正是今天服务侧要靠 CDP 反向推进页面的原因。
+- 验收（真机，用户操作）：普通双击启动、**不加任何参数** → 看板出现；
+  `__ccqProbe()` 回读 `mounted=true / version=与安装戳一致 / ownsNode=true / src=push:live`；
+  宿主内刷新（`Ctrl+R`）后看板自动回来；`--status` 报 `inject_mode=mod`。
+- 回滚：`--uninstall-mod` ⇒ 立刻退回今天的 CDP 通路，一行产品代码都不用回退。
+
+### M-3 选主与资源纪律
+
+- 实测**同一 pid 内 8 个实例**（每会话一个 host）⇒ 选主分两层：
+  ① 进程内用 `globalThis` 认领（第一个实例当选，其余只做 `setStatus` 或不作为）；
+  ② 跨进程用 `%LOCALAPPDATA%\CommandCodeQuota\mod.lock`（`O_EXCL` + pid + 心跳 mtime + 超时接管）。
+  宿主有 `requestSingleInstanceLock` ⇒ ② 只在"服务与宿主不同 pid"这类边界场景起作用，但必须有。
+- 判据（I-4）：开 5 个新聊天后 —— 注入的定时器数量不随会话数增长、`mod.log` 行数有界、
+  `__ccqProbe()` 仍 `ownsNode=true` 且屏上无重复胶囊。
+- 回滚：关掉选主开关 ⇒ 退回"每会话一实例各自注入"，表现为重复胶囊与 N 套定时器（**不可交付态**，
+  所以 M-3 是 M-2 的上线前置，不是可选项）。
+
+### M-4 补上 `usage_records` 的写入方
+
+- 新：mod 挂 `cmd.hooks.onTurnEnd({usage})` 与 `cmd.on("model_request_end")`，把本轮
+  `{model, tokens_in, tokens_out, cost_total, created_ms, trace_id, mode}` 批量 POST 到
+  **新端点** `POST /api/usage/local`（`server.py` 侧新增，走 `Store.insert_usage_records`，
+  `entry_type` 标 `mod`、`mode` 沿用 live/demo 判据）。
+- 这直接解掉 `rates.basis:"none"` 的结构性缺席：不再需要浏览器 Cookie，`cr/h`、`requests_per_min`
+  与 `tokens_per_sec` 第一次有真差分源（D-12 的"只允许来自会动的计数器"由此满足）。
+- 验收：连续两轮对话后 `/api/live` 的 `rates.basis` 从 `none` 变 `active_span`，
+  且 `requests>=2`；`usage_records` 行数增长与轮次一致，`prune()` 后回落。
+- 回滚：mod 侧一个开关（不注册该 hook）；服务侧新端点无人调用即无影响。
+
+### M-5 判据达成后，把 mod 设为默认、CDP 转备用
+
+- 改：`watchdog.follow()` 先看 mod 是否已上报心跳（`mod.lock` 持有者 + `mod.log` 新鲜度），
+  在则**不再 attach CDP**；不在才走现路。`--install-shortcut` 从推荐降级为可选。
+- 验收：`--status` 的 `inject_mode` 区分 `mod|cdp|none`，三条路径各有回归用例。
+- 回滚：一个开关回到"CDP 优先"。
+
+### M-6（**本轮明确不做**，需另行批准）拆除 CDP 通路
+
+`app/inject.py`、`app/launch_shortcut.py`、`DEBUG_ARGS`/`LAUNCH_ARGS` 及
+`tests/test_inject.py`、`tests/test_watchdog.py:344`、`tests/test_launch_shortcut.py` 的端口断言 ——
+**只要 M-6 没做，这些全部原样保留**。它们是 I-1 的另一条腿，也是 mod 断供（宿主换 jiti 配置 / 加沙箱）
+时唯一的退路。删它们要等 mod 通路稳定运行且用户明确点头。
+
+## 4. 风险与失败模式
+
+| 风险 | 触发 | 后果 | 缓解 |
+| --- | --- | --- | --- |
+| `createRequire("electron")` 断供 | 宿主更新换 jiti 配置或加沙箱（`ModApi` 自称 Experimental，三天三版） | mod 注入腿失效 | I-1 双通道 ⇒ 自动退回 CDP；官方 `setStatus` 单行仍可用（`capabilities.status=true` 实测） |
+| mod 抛错拖慢宿主 | 工厂里未捕获异常 | 宿主 `reportModProblem` 往聊天里塞一条 info 行（`out/main/index.js:14140`） | 全量 `try/catch` + 落盘日志；工厂内不做同步重活 |
+| 每会话一实例 ⇒ N 套定时器 | M-3 未做就上 M-2 | 宿主进程内定时器泄漏，正是本项目纪律禁止的那类事故 | **M-3 是 M-2 的上线前置** |
+| 状态行只有一段、后写覆盖 | 多实例各自 `setStatus` | 兜底读数被自己盖掉 | 兜底文本由 leader 单点写；非 leader 不写 |
+| `payload.js` 与仓库源漂移 | 改了 `widget.js` 忘了重装 mod | 屏上跑旧版，且 `WIDGET_VERSION` 与 `inject.WIDGET_VERSION` 的既有坑同形（`inject.py:26` ↔ `widget.js:12`） | 安装戳 `sha256` + `--mod-status` 报漂移；`--status` 增 `mod_version` 字段 |
+| 端口文件被复用/残留 | 服务异常退出没删 `server.port` | mod 连到别人的端口 | 沿用现网"端口归属校验"，不信任文件存在本身 |
+| 卸载残留 | `uninstall.ps1` 忘加守卫 | 用户宿主里永久留一个我们写的 mod | I-6 守卫 + 回归用例（断言只删 `ccq-gauge/`，且不动同目录其它文件） |
+| 官方面被误当读数条 | 一名一段 + ANSI 被剥 + 1.5 s 延迟 | 多指标塞不进去 | 明确定位：`setStatus` 只做"mod 活着"一行 |
+
+## 5. 验证矩阵
+
+| 阶段 | 无人值守可验 | 必须用户真机 |
+| --- | --- | --- |
+| M-0 | 夹具页 `check_widget.py` 全绿 | — |
+| M-1 | `--mod-status`、`test_mod_install.py`（新，含"不覆盖已有目录""卸载只删自己"） | 开一个新聊天看到状态行 |
+| M-2 | `--status` 的 `inject_mode=mod`、`mod.log` 心跳 | **普通双击启动即有看板** + `__ccqProbe()` 回读 + `Ctrl+R` 后自恢复（截图） |
+| M-3 | 连开 5 会话后定时器计数零增长、无重复胶囊 | 屏上无重影（用户对瞬态瑕疵敏感，必须截图确认） |
+| M-4 | `/api/live` 的 `rates.basis` 由 `none`→`active_span`；`usage_records` 增量 | 两轮真实对话后读数条上 `rate`/`requests` 出值 |
+| M-5 | `--status` 三态 + 全量回归（Python 161 项 + 夹具 + 垫片） | 日常使用一周无退化 |
+
+## 6. 未决问题（评审时要拍）
+
+1. **mod 的可见性**：`cmd mods list` 会把 `ccq-gauge` 列成一条用户 mod。要不要顺带提供 `/quota`
+   （`cmd.addCommand`，桌面端 `runModCommand` 已实测可用，但要求先开一个聊天）？
+2. **凭证边界**：mod 只 loopback 取服务，**不读** `~/.commandcode/auth.json`。若将来要 mod 直连
+   `api.commandcode.ai`，那是新的权限决定，须单独批准。
+3. **面板（Web dashboard）**：记忆里"面板对齐"这个未开工大项与本方案的关系 —— 面板走不走同一条 mod
+   投递（多窗口）？默认**不扩**，M-2 只认 `type==="window"` 的第一个窗口。
+4. **M-6 的时间点**：多久无退化才算"可以把 CDP 降级为纯应急"。
