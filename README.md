@@ -1,6 +1,6 @@
-# GOAT Gauge
+# Command Code Quota
 
-GOAT Gauge is a local-first usage dashboard for Command Code GOAT.
+Command Code Quota is a local-first usage dashboard for Command Code GOAT.
 
 ## Screenshots
 
@@ -40,7 +40,7 @@ python entry.py --chrome
 ```
 
 The first run opens a dedicated Chrome profile at the Command Code sign-in
-page. Sign in once in that window. GOAT Gauge then captures the authenticated
+page. Sign in once in that window. Command Code Quota then captures the authenticated
 browser session through Chrome DevTools, saves it encrypted on disk, and starts
 refreshing the dashboard automatically. The dashboard opens in the same Chrome
 profile.
@@ -69,8 +69,8 @@ python entry.py --chrome --demo
 powershell -ExecutionPolicy Bypass -File .\tools\make-shortcut.ps1
 ```
 
-This creates a **GOAT Gauge (Chrome)** shortcut on the desktop together with
-`assets/goat-gauge.ico`. It registers nothing that runs at login — the readout
+This creates a **Command Code Quota (Chrome)** shortcut on the desktop together with
+`assets/command-code-quota.ico`. It registers nothing that runs at login — the readout
 follows Command Code, so starting the local server stays a deliberate action.
 
 The shortcut targets a hidden `powershell.exe` running `launch.ps1` rather than
@@ -98,11 +98,11 @@ To pin it: right-click the desktop shortcut, then **Pin to taskbar**
 ### Why the Chrome window pins as "Google Chrome"
 
 Chrome's `--app=` windows inherit Chrome's own taskbar identity, so pinning a
-running window produces a **Google Chrome** entry. GOAT Gauge therefore ships a
+running window produces a **Google Chrome** entry. Command Code Quota therefore ships a
 web app manifest and service worker, which lets Chrome install it as a real
 standalone app with its own name and icon.
 
-In the dashboard, open **设置 → 安装为桌面应用**. Once installed, GOAT Gauge
+In the dashboard, open **设置 → 安装为桌面应用**. Once installed, Command Code Quota
 appears in the Start menu and can be pinned to the taskbar with the purple icon
 and its own window identity.
 
@@ -113,12 +113,12 @@ the readout — it then follows Command Code for as long as that process lives.
 
 ## Credential lookup
 
-GOAT Gauge uses either a signed-in Chrome session or an API key. For a browser
+Command Code Quota uses either a signed-in Chrome session or an API key. For a browser
 session, the key is never handled manually. For API-key mode, it checks:
 
 1. `COMMAND_CODE_API_KEY`
 2. `COMMANDCODE_API_KEY`
-3. The encrypted key saved by GOAT Gauge
+3. The encrypted key saved by Command Code Quota
 4. Known values in `%USERPROFILE%\.commandcode\auth.json` or
    `%USERPROFILE%\.commandcode\config.json`
 5. The Command Code provider stored by
@@ -134,7 +134,7 @@ It is validated before being saved. The key is never returned to the browser.
 ### Staying signed in
 
 Auto-login used to depend on Chrome handing over a live cookie on every launch,
-so an expired or renamed cookie silently logged the dashboard out. GOAT Gauge
+so an expired or renamed cookie silently logged the dashboard out. Command Code Quota
 now:
 
 - reuses a Command Code API key from CC Switch when one exists, which never
@@ -167,9 +167,9 @@ note with a **登录 Chrome** button.
 
 ## Data
 
-Runtime data defaults to `%LOCALAPPDATA%\GOATGauge`.
+Runtime data defaults to `%LOCALAPPDATA%\CommandCodeQuota`.
 
-Set `GOATGAUGE_DATA` to use a portable data directory.
+Set `COMMANDCODE_QUOTA_DATA` to use a portable data directory.
 
 ### Currency
 
@@ -188,7 +188,7 @@ not dollars, and are never converted.
 
 Upstream requests follow the `*_proxy` environment variables and the Windows
 system proxy. The opener is rebuilt on every request, so a proxy client such as
-Clash or mihomo may start, stop, or change ports while GOAT Gauge keeps
+Clash or mihomo may start, stop, or change ports while Command Code Quota keeps
 running; the dashboard picks the change up without a restart. When a proxy is
 configured but unreachable, the request is retried once over a direct
 connection, and loopback traffic to the DevTools port always bypasses the
@@ -202,7 +202,7 @@ was restarted.
 ### Upstream limits
 
 Command Code's usage endpoint only exposes the newest bounded window
-(currently 1 day / 100 entries) and ignores range query parameters. GOAT Gauge
+(currently 1 day / 100 entries) and ignores range query parameters. Command Code Quota
 therefore keeps every record it has seen in local SQLite, and the
 7-day / 30-day / all views are assembled from that local history. Those wider
 ranges fill in as the app runs.
@@ -220,7 +220,7 @@ so period totals are never mistaken for the selected range.
 
 Cache tokens come from `/internal/usage/charts`, which accepts an explicit
 `from`/`to` window (roughly one day) and reports `cacheReadInputTokens` /
-`cacheCreationInputTokens` per model and time bucket. GOAT Gauge stores those
+`cacheCreationInputTokens` per model and time bucket. Command Code Quota stores those
 buckets locally and computes:
 
 - hit rate = cache read tokens / input tokens
@@ -230,13 +230,13 @@ Aggregate KPIs prefer these upstream buckets because they cover the full
 upstream window; the record table is a narrower sample (the newest ~100
 entries), and the dashboard labels the difference.
 
-GOAT Gauge uses Chrome DevTools port `9333` by default, so it can run
+Command Code Quota uses Chrome DevTools port `9333` by default, so it can run
 alongside other local tools that use port `9222`. Override it with
-`GOATGAUGE_CHROME_CDP_PORT` if needed.
+`COMMANDCODE_QUOTA_CHROME_CDP_PORT` if needed.
 
 ### 注入到 Command Code 的读数条
 
-除了本地面板，GOAT Gauge 还能把一行紧凑读数注入 Command Code 桌面应用，贴在对话
+除了本地面板，Command Code Quota 还能把一行紧凑读数注入 Command Code 桌面应用，贴在对话
 输入框上方：5 小时 / 本周 / 本月的余量（`已用/上限` + 简单进度条 + 重置或账期倒计时）、
 生成速度（tok/s）、credits 燃烧率（cr/h）、请求吞吐、缓存命中率，以及本期请求数、
 TOKEN、费用与均价。末端的
@@ -256,7 +256,7 @@ TOKEN、费用与均价。末端的
 
 - **添加**：下拉列出所有已隐藏的指标，点一下即放回板上；
 - **取消**：丢弃本次草稿（进入编辑时快照的 `order`/`hidden`），不写存储；
-- **保存**：写入 `localStorage` 的 `goat-gauge-layout-v2` 并退出，按新布局重排。
+- **保存**：写入 `localStorage` 的 `command-code-quota-layout-v2` 并退出，按新布局重排。
 
 鼠标左键按住胶囊左右拖动即可排序；落点由"指针在哪个胶囊中线左侧"决定，提交时只重写
 **当前有数据、真的在板上渲染出来的**那些指标所占的槽位，暂时没数据的指标保持原位——
@@ -287,7 +287,7 @@ Command Code 是 Electron 应用，页面 CSP 为 `script-src 'self' …`，注�
 
 - 额度与用量走宿主自己的 IPC 桥 `window.electronAPI.accountOverview()`，即应用正在
   显示的那份数据，不额外产生上游请求；
-- 生成速度、吞吐、燃烧率与命中率由本机服务算好后经 `window.__goatUpdate(payload)`
+- 生成速度、吞吐、燃烧率与命中率由本机服务算好后经 `window.__ccqUpdate(payload)`
   推入；生成速度按请求实际流式时长（`Σ duration_ms`）归一，而不是按首末记录
   的墙钟跨度——后者会把空闲间隙算进分母，把速度低估一个量级；
 - 读数条挂在 `.cc-composer` 的同一 flex 列里、位于其前一个兄弟位置，是真实布局节点

@@ -1,4 +1,4 @@
-# GOAT Gauge × Command Code 宿主适配设计规范
+# Command Code Quota × Command Code 宿主适配设计规范
 
 本规范只覆盖**注入到 Command Code 桌面应用的读数条**这一种形态。独立 Web 面板（`app/web/index.html`、
 `app.js`、`manifest.webmanifest`、`sw.js`、`app/chrome_mode.py`）已按 2026-10-11 的决定废弃，
@@ -56,9 +56,9 @@
   样式走 `style.textContent`（`style-src` 已允许 `'unsafe-inline'`），不注入宿主 `<head>`。
   **"一份"的判据是闭包所有权，不是节点存在性**：每个闭包只允许绘制自己 `build()` 出来的那个节点
   （`state.node`），`render()`/`refit()`/`tick()` 遇到"id 应答的节点不是我的"就一律不改写；
-  接管时必须先调用上一任的 `__goatDispose()`（同版本也一样），否则宿主 React 摘掉节点的瞬间，
+  接管时必须先调用上一任的 `__ccqDispose()`（同版本也一样），否则宿主 React 摘掉节点的瞬间，
   旧闭包的心跳与轮询会**领养新节点**并按自己内存里的 layout 复画——真机实测后果是同一颗指标画两次、
-  邻居被挤掉、状态点被指标覆盖，且 `__goatProbe()`（属于最后一任闭包）看着完全正常。
+  邻居被挤掉、状态点被指标覆盖，且 `__ccqProbe()`（属于最后一任闭包）看着完全正常。
   `dispose` 必须撤销它挂上的**每一种**监听：`resize`、`MutationObserver`、`ResizeObserver`、定时器，
   以及 `visibilitychange`（漏掉这一条时，"已卸载"的闭包会在下一次切回前台重新开机）。
   回归用例：`check_widget.py` 的 `painter: the row stays exactly the layout across every poll`。
@@ -77,7 +77,7 @@
   （随机端口 + 显式环回）。实际端口**只能**从 `%APPDATA%\Command Code\DevToolsActivePort` 首行读取
   （`inject.py:87-97`），禁止在脚本里写死端口号。发现与请求必须绕过系统代理，且拒绝任何非环回的
   `webSocketDebuggerUrl`（`inject.py:120`）。
-- **N-7 卸载即无痕**：`__goatDispose()` 移除节点、观察器与定时器；`Page.removeScriptToEvaluateOnNewDocument`
+- **N-7 卸载即无痕**：`__ccqDispose()` 移除节点、观察器与定时器；`Page.removeScriptToEvaluateOnNewDocument`
   注销预加载。注册归属发起它的 socket，故守护进程退出后不会在后续导航中复活。
 - **N-8 DevTools 握手必须不带 Origin**：Chromium 150 对携带 Origin 的 WebSocket 升级回 403。
   解法是 `websocket.create_connection(..., suppress_origin=True)`（`inject.py:148`），
@@ -99,7 +99,7 @@
   而宿主可在等待期间换 thread）。规则：
   - 每次**导航 / 切换 thread / 重新挂载**递增一个代次，并同时重置该会话的刷新预算，立即调度首次拉取；
   - 回调只有「代次仍是当前值 **且** 返回数据所属会话标识与请求时一致」才允许写状态；
-  - 晚到的响应、异常分支、`finally` 一律不得改动新会话的状态；卸载与 `__goatDispose()` 必须先失效化所有
+  - 晚到的响应、异常分支、`finally` 一律不得改动新会话的状态；卸载与 `__ccqDispose()` 必须先失效化所有
     in-flight 请求再拆节点。
   `sessionStats(sessionId)` / `sessionContextBreakdown(sessionId)` 必须回读比对请求时用的那个 `sessionId`，
   **不接受"最近一个会话"**；`sessionId` 取自 `getAppState()` 的 `appState.activeThreadId`，且只认当前输入框
@@ -129,7 +129,7 @@
 - **D-4 零网络**：读数条不发 `fetch`、不建 WebSocket、不引外部字体/图标（图标只用 `⚙ × ▾` 字符）。
   宿主 CSP 的 `connect-src 'self'` 也决定了这条路不该走。
 - **D-5 PII 不出门**：宿主数据只在内存里渲染，不落盘、不进日志、不进 Git。诊断自述（探针）**只允许记录键名与类型**，
-  且写入用户数据目录 `%LOCALAPPDATA%\GOATGauge\`，永不写进仓库。
+  且写入用户数据目录 `%LOCALAPPDATA%\CommandCodeQuota\`，永不写进仓库。
 - **D-6 单位符号不进语言表**（`cr/h`、`tok/s`、`h`/`m`/`d`），两种语言下一致；标签不得与宿主已有标签撞名。
 - **D-7 吞吐归一口径**：生成速度按请求实际流式时长（`Σ duration_ms`）归一，**不是**首末记录墙钟跨度
   ——后者把空闲间隙算进分母，会低估一个量级。
@@ -137,7 +137,7 @@
   `planId/status/currentPeriodStart/currentPeriodEnd`，`credits` 只有余量与阈值，而
   `listPlans/getLatestPlan/readPlan` 是 **agent 计划文件**（`{path,title,content,mtime}`），不是套餐。
   取序为：① 本地服务从计费接口拿到的套餐上限；② 本计费周期内实测到的最大余量（以
-  `currentPeriodStart` 为界存 `localStorage` 的 `goat-gauge-period-v1`，跨期即重置）；③ 两者都没有时
+  `currentPeriodStart` 为界存 `localStorage` 的 `command-code-quota-period-v1`，跨期即重置）；③ 两者都没有时
   退回"只显示余量、不画条"。月份胶囊的文本形态必须与 5h/周一致（`已用/上限` + 进度条 + 倒计时），
   不得再出现"7.16 cr 剩余"这种另一种口径。
 - **D-11 演示与真实必须可机读区分**：`--demo` 的合成池与真实计费池曾在同一个 18927 端口上
@@ -157,7 +157,7 @@
   `ctx` 与其余计量胶囊同形态（数值 + `role=progressbar`），数值走 `compact()`，
   且**不带倒计时装饰**（上下文窗口没有重置时刻）。
 - **D-8 诊断自述按账号隔离且不猜测**：`probe.json` 一类自述写入
-  `%LOCALAPPDATA%\GOATGauge\<accountHash>\`，哈希 = `sha256(userId)` 前 12 位。哈希隔离
+  `%LOCALAPPDATA%\CommandCodeQuota\<accountHash>\`，哈希 = `sha256(userId)` 前 12 位。哈希隔离
   **不等于匿名化**（同哈希可跨文件关联，不许在 README 里写成隐私声明）；确认不了当前账号时**不猜、不写、
   不读别的账号目录**，离线启动也无法确认就整段跳过（上游同一立场：`docs/ROBUSTNESS.md:125,127`）。
   **键名本身可能就是标识符**——实测 `getAppState().state.deletedThreads` 是以线程 ID 为键的 map，
@@ -179,19 +179,19 @@
   ⇒ "注入是否活着"只能看 `inject.lock` 持有者的日志里有没有后续 `attached`，不得拿 `reachable` 顶替。
 - **L-8 后台线程不得因单次传输异常终止**：`WidgetInjector.serve()` 的每一轮与 `attach()` 本身都要
   兜住任意异常（不只是 `InjectError`），转成 `last_error` + 一条日志后继续下一轮；
-  注入线程的 `log` 必须与守护进程写同一个文件（`%LOCALAPPDATA%\GOATGauge\watchdog.log`），
+  注入线程的 `log` 必须与守护进程写同一个文件（`%LOCALAPPDATA%\CommandCodeQuota\watchdog.log`），
   因为 `pythonw` 没有控制台——**无控制台 + 无落盘 = 失败不可见**。
   回归用例：`test_serve_keeps_looping_after_a_failing_cycle`、
   `test_attach_swallows_a_transport_error_instead_of_dying`（红/绿在 `git archive` 基线副本上做过）。
 - **L-5 幂等**：同一份源码重复注入不得产生第二个节点；源码指纹变化时才清理并替换（`WIDGET_VERSION`
   `inject.py:24` 与 `widget.js` 内部版本必须同步，不一致的 payload 直接丢弃）。
-  幂等**不等于"什么都不做"**：`window.__goatWidgetVersion` 与版本一致但节点已被宿主摘掉时，
+  幂等**不等于"什么都不做"**：`window.__ccqWidgetVersion` 与版本一致但节点已被宿主摘掉时，
   重注入必须走 N-4 的接管路径（先 dispose 再建），而不是"再挂一个闭包"或"领养别人的节点"。
 - **L-6 写用户数据目录必须原子且不越界**（当前代码**尚未**满足：`watchdog.py` 与 `install.ps1` 尚未落地，
   现有 `credentials.py` 的 DPAPI 写入同样要按本条复核）：
   - 一律"**同目录 temp 文件写完 → `os.replace`**"，禁止就地截断重写（上游同一做法：`manage.py:36-40`）；
     同目录才保证同卷，rename 才是原子的。
-  - 落盘路径必须先 `resolve()` 再校验仍在 `%LOCALAPPDATA%\GOATGauge\` 之内；**拒绝符号链接与越界目录**
+  - 落盘路径必须先 `resolve()` 再校验仍在 `%LOCALAPPDATA%\CommandCodeQuota\` 之内；**拒绝符号链接与越界目录**
     （上游：`manage.py:42-46,155-159`）。
   - 读侧对损坏 JSON / 半写文件按"忽略该文件"处理并继续运行，**实时显示不得因持久化失败而中断**，
     但要注明"未保存"（上游：`docs/ROBUSTNESS.md:29` 那一行故障矩阵）。
@@ -211,7 +211,7 @@
   默认跟随宿主。宿主切 `data-theme` 由心跳感知并就地重绘，不需要重新注入。
 - **P-4 文案跟随宿主 `<html lang>`**：`zh-*` 中文，其余任意语言（含 `en`、`fr`）回落英文；语言切换心跳重绘。
 - **P-5 状态只以颜色点表达**，数据年龄经 `title` 悬停呈现——文本增减会推动布局。
-- **P-6 布局编辑**存 `localStorage` 的 `goat-gauge-layout-v2`；提交时只重写**当前真的在板上**的那些槽位，
+- **P-6 布局编辑**存 `localStorage` 的 `command-code-quota-layout-v2`；提交时只重写**当前真的在板上**的那些槽位，
   被用户**隐藏**的指标保持原位（成员恒定后，"暂时没数据"不再是离开板面的理由，见 D-2 补充），
   否则一次偶发空窗会永久打乱用户布局。所有事件在 Shadow DOM 内委托并
   `stopPropagation`，不漏给宿主输入框。
@@ -221,7 +221,7 @@
   `week` 画了两遍并挤掉 `cache`，不去重的提交会把这份脏 DOM 固化成用户的布局，指标就**永久**少一个。
   回归用例：`storage: a duplicated order entry is read once`、
   `commit: a duplicated or missing metric in the row is never baked in`。
-- **P-7 呈现状态必须可量化自证**（当前代码**尚未**满足：`__goatProbe()` 现只回读
+- **P-7 呈现状态必须可量化自证**（当前代码**尚未**满足：`__ccqProbe()` 现只回读
   `mounted / version / host / hostError / pushed / layout / editing / metrics`，见 `widget.js:1004-1012`）。
   把它扩成一段**布局指纹**，至少含：`dataset.state`、`dataset.layout`、`dataset.edit`、当前语言标签、主题签名、
   在场指标的 `data-metric` 序列、`#row` 的 `scrollWidth` 与 `clientHeight`、与宿主可点击控件的相交数。
@@ -257,7 +257,7 @@
 - **P-10 板面几何必须自己留证**：抖动无法在夹具复现（夹具数据恒定），空闲窗口的真机采样也常常错过，
     所以读数条自己记录**每次高度或成员变化**（`boardLog`：时间戳、`clientHeight`、胶囊数、层级、档位、指标序列，
     环形 24 条 + 无界总数）。同理，编辑态动作行的可见性有三种候选成因（自身裁剪 / 祖先裁剪 / 宿主控件盖在上面），
-    `__goatProbe().editor` 用 `elementFromPoint` 报告动作行中心"归谁所有"以及祖先溢出裁剪链，一次读取即可定性。
+    `__ccqProbe().editor` 用 `elementFromPoint` 报告动作行中心"归谁所有"以及祖先溢出裁剪链，一次读取即可定性。
 
 - **P-11 拖动重排是"移动元素"，不是"重画这一行"**（`paint()` 的 `movable` 分支）：成员与键集不变、
   只有顺序变时，必须用 `insertBefore` 把**现有元素**挪到位，并只挪真正不在位的那几个。三条硬要求：
@@ -301,7 +301,7 @@
 | 脚本早于 `.cc-composer` 执行 | 心跳重试挂载 | 预览页 `?late=1` 夹具 |
 | 拖动被浏览器当成文本选择，整块板面涂成选区色 | 编辑态 `user-select:none`，`:host{cursor:default}` 归一光标（见 P-12） | 夹具两条真鼠标输入断言（CDP `Input.dispatchMouseEvent`，v18 上红） |
 | 宿主重渲染拆掉节点 | MutationObserver + 1 秒心跳重新锚定；重挂前按 N-4 领养校验，只认自己建的节点 | `test_widget.py`、`check_widget.py` |
-| 上一任闭包没死，两个绘制者写同一行 | 接管一律先 `__goatDispose()`（含 `visibilitychange`），`render()` 只写 `state.node` | `painter: the row stays exactly the layout across every poll`（基线红） |
+| 上一任闭包没死，两个绘制者写同一行 | 接管一律先 `__ccqDispose()`（含 `visibilitychange`），`render()` 只写 `state.node` | `painter: the row stays exactly the layout across every poll`（基线红） |
 | 拖动一次只能挪一格、没有反馈 | 顺序变化用 `insertBefore` 移动现有元素；`dragging` 列为不可撤销类；邻位 WAAPI 让位 | `drag: one press crosses several chips…`、`drag: the held chip is visibly lifted…`（基线红） |
 | 在板面外松手，之后光划过就重排 | `pointermove/up/cancel` 挂 `window` + `setPointerCapture`；`buttons===0` 即收尾 | `drag: releasing outside the row ends it…`（基线红） |
 | 脏 DOM 被固化成用户布局 | 提交前按可见集合校验（重复/缺项即作废），读存储去重 | `commit: a duplicated or missing metric…`、`storage: a duplicated order entry…` |
@@ -316,7 +316,7 @@
 | 数据缺失 | 不渲染胶囊（禁止折算成 0） | `test_live.py` + D-2 |
 | 两个守护并存 | 锁文件抢占，失败方立即退出 | 手动并发 + 锁文件单测 |
 | 宿主自动更新改了 DOM | 识别不了就不挂载，并留自述，不猜锚点 | 真机回归清单 |
-| 卸载 | `__goatDispose()` + `removeScriptToEvaluateOnNewDocument` + 删 Run 键 | dispose 前后宿主样式一致 |
+| 卸载 | `__ccqDispose()` + `removeScriptToEvaluateOnNewDocument` + 删 Run 键 | dispose 前后宿主样式一致 |
 
 | 验证工装跑完留下 headless 浏览器（吃满内存与磁盘） | `shutdown_browser()`：CDP `Browser.close` → 等它自己退出 → 只在不退时 `taskkill /T /F` 杀整棵进程树 → 带重试删 profile；启动加 `--disable-session-crashed-bubble`/`--hide-crash-restore-bubble` 断掉崩溃自重启；`prune_stale_profiles()` 每次运行前清自家 6 小时无写入且端口无人应答的残留（SIGKILL 到不了 `finally`） | 修复前后各跑一次并计数：基线 `git archive` 副本 +1 profile/+7 进程，工作树 +0/+0（异常路径同验）；清扫后 C 盘回收 25.4GB |
 
@@ -341,7 +341,7 @@
 1. ~~Electron 43.3.0 是否接受 `--remote-debugging-port`~~ —— **已验证（2026-10-11 真机）**：接受，
    `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 启动后 1.5 秒生成 `DevToolsActivePort`，
    实测随机端口 5980，且 `netstat` 归属校验判定为 `Command Code.exe`。握手另需 N-8 的免 Origin 规则。
-2. 线上 DOM 的锚点与挂载 —— **已验证（真机注入 + `__goatProbe()` 回读，2026-10-11）**：
+2. 线上 DOM 的锚点与挂载 —— **已验证（真机注入 + `__ccqProbe()` 回读，2026-10-11）**：
    `mounted=true`、`host=true`、`layout=full`、`state=live`；块流兄弟插入成立
    （读数条 848×28 位于 `top=689`，`.cc-composer` 起于 `top=717`，`overlaps=false`）；
    额度三窗、请求数、TOKEN、费用、均价共 7 项按真值渲染（实测上限 5h=3、周=6）。
@@ -376,7 +376,7 @@
    或 `stats` 拉取时机。**未定性之前不得声称命中率已跑通**，下一步用 `probe.statsAt` 区分这两者。
    ~~`gen`/`rate` 两个胶囊按 D-7 属意保持"仅本地服务供给"~~ —— **已被 D-12 取代**：`gen` 删除，
    `rate` 仍属服务供给，但服务的窗口里没有 usage_records 时它按 D-2 正确缺席（实测 `basis:"none"`）。
-4. 任何"注入成功"的结论必须先有真机 `__goatProbe()`（`widget.js:1004`）回读 `mounted` 为真。
+4. 任何"注入成功"的结论必须先有真机 `__ccqProbe()`（`widget.js:1004`）回读 `mounted` 为真。
 5. **默认验证路径是免重启的同源夹具** `app/web/widget-preview.html`：复刻宿主 composer 的 DOM 与主题变量、
    mock `electronAPI`，加载**同一份** `app/web/widget.js`。绝不为验证而重启用户正在使用的 Command Code；
    需要真机时把重启那一步交给用户点的脚本。
@@ -421,6 +421,40 @@
   ② `tok/s` 换成上下文占用 **已完成**（D-12，`ctx` 胶囊，真机工装 11/11 断言其来自 `sessionStats`）；
   ③ 面板对齐 仍未开始。
 
+**品牌改名 GOAT Gauge → Command Code Quota（2026-10-14，`592a80d`）**
+- **根因分析（这次改名自己踩出来的两条，比改名本身更重要）**：
+  1. **`Store.__init__` 无条件 `mkdir` 环境数据目录**，即使调用方传了显式路径。于是**任何**建 Store 的测试
+     都会在 `%LOCALAPPDATA%` 里种一个空的 `CommandCodeQuota`。真机后果不是"难看"：它让目录迁移判定为
+     `conflict`（新旧并存 ⇒ 按设计拒绝动手），**结果读数条去读那个空目录，1342 行历史与凭据看起来全没了**。
+  2. **"GOAT" 有两种语义**：我们的品牌，和**宿主自己的套餐档位名**。`KNOWN_PLANS["individual-goat"] = ("GOAT", 70)`、
+     `server.py` 的 `"name": "GOAT"`、测试夹具里的 `"GOAT Demo"` 全是上游数据 ⇒ 盲替换会直接把额度上限解析改坏。
+- **修复计划（按"这个标识符对外部世界意味着什么"分四类，而不是一次正则）**：
+  | 类别 | 处理 | 为什么 |
+  | --- | --- | --- |
+  | 窗口全局名 `__goat*`→`__ccq*`、元素 id、CSS 变量、线程名、图标文件 | 直接改 | 纯内部；但**先在活页面把旧实例 detach 掉**，否则新代码找不到旧 `__goatDispose` 就不会接管 ⇒ 两个绘制者写同一行（P-11 那一类） |
+  | `localStorage` 键（布局、周期水位、主题） | **先认旧键，迁到新键再用自己的** | 里面是用户手工拖出来的胶囊顺序；裸改名表现为"我的设置莫名其妙重置了" |
+  | 环境变量 `GOATGAUGE_*` → `COMMANDCODE_QUOTA_*` | `store.setting()` **双读一个大版本**，命中旧名时往 stderr 提示一次 | 变量名是对外契约：设过旧值的人若静默落到默认目录，会以为历史与凭据被删了 |
+  | `%LOCALAPPDATA%\GOATGauge` → `CommandCodeQuota` | `migrate_legacy_data_dir()`：**开任何东西之前**移一次；有显式 env 覆盖就**不动**；新旧并存 ⇒ `conflict` 交给人判 | 那目录里是历史库、加密凭据、日志，还有 `.lnk` 字节备份（卸载器逐字还原快捷方式全靠它） |
+  另加两条**故意保留旧名**的：`check_widget` 的扫旧同时匹配 `goat-widget-harness-*`/`goat-height-trace-*`（否则改名等于给守卫缴械，老残留永远扫不到）；`uninstall.ps1` 的 `GOATGaugeWatchdog` 一字不改（那是清除旧 Run 值的锚，改了卸载器就找不到它）。
+- **效果验证**：
+  - 180 项单测（新增 9 条 `tests/test_brand_rename.py`：env 双读三态、目录迁移 moved/conflict/none/skip、
+    以及**"退役名只准出现在会干活的地方"**的静态扫描）。仅 `test_credentials` 既有基线失败。
+  - 静态扫描的红绿不是嘴上说的：allowlist 用相对路径写 POSIX 风格时它**先红了一次**（Windows 给反斜杠），
+    归一化 `as_posix()` 后才绿——说明它真的在比对。
+  - 真机：`mounted=True version=19`，新 id 节点 **1** 个、旧 id 节点 **0** 个、`__goatWidgetVersion` 已空
+    ⇒ 无第二绘制者；`command-code-quota-layout-v2` 与旧键内容**逐字一致** ⇒ 用户顺序保住了。
+  - 扫旧守卫：种下"旧前缀 + 新前缀"各一个陈旧目录（端口均无人应答）⇒ 一次运行 `pruned 2`，本次运行自身留 **0**。
+  - 目录合并后与备份**逐字节比对**：`gauge.db`(2.74MB / 1342 行快照)、`demo.db`、`4fc9d81e342b`（凭据）、
+    `chrome-profile`、两个 `.lnk.bak` 全部一致；本次唯一的损失是测试自己造的 3 个空桩文件。
+  - 顺带修掉一条既有隐患：`tools/start-widget.ps1` 含中文却没有 UTF-8 BOM（PS 5.1 会按 GBK 解析成乱码），已补。
+- **本轮总结**：**改名不是字符串替换，是"外部状态迁移"。** 判断每一项的标准是"用户或别的程序能不能观察到它"——
+  能观察到的（localStorage、env、磁盘目录、正在跑的页面里的全局名）都必须有 adopting 的一侧；
+  而且**守卫类代码（扫旧、卸载清除）里的旧名是资产不是债**，把它"顺手改干净"等于自废。
+- **到期要拆的兼容层（别让它永久化）**：`store.setting()` 的 `GOATGAUGE_` 回退、
+  `widget.js`/`app.js` 的旧键 adopt、`LEGACY_HARNESS_PREFIXES`——**下一个大版本删除**（`migrate_legacy_data_dir`
+  与新 id/全局名不在此列：磁盘上别人机器可能还是旧目录，删除迁移会让老安装直接空库）。
+- **commit**：`592a80d`（改名 + 兼容 + 根因修复 + 测试）。回滚点 `bb49763`。
+
 **登录自启动此前从未生效（2026-10-12，`d515db5`）**
 〔**该注册已于 2026-10-13 整体撤除**（§10 A-9）：读数条只跟随 Command Code 启停。下面记的是当时那条
 `--watch`/`--follow` 不匹配的教训——**跨文件的标志名翻译必须有把两侧串起来的测试**，这个结论仍然有效。〕
@@ -447,7 +481,7 @@
   - 临界宽度 + 每秒断档：v13 行高 `51↔54` 共 9 次；v14 **恒定 54，0 次**。
   - 夹具 `tools/check_widget.py` **10/10**；Python 136 项仅 `test_credentials` 既有基线失败。
   - 顺带卫生修复：`patchNode` 不再为"生成串里没有 style"的节点写空 `style=""`（每次重建少 12 次属性写入）。
-- **待做（不记为已跑通）**：① 真机复测需用户重开 Command Code，之后**只读** `__goatProbe().boardLog`
+- **待做（不记为已跑通）**：① 真机复测需用户重开 Command Code，之后**只读** `__ccqProbe().boardLog`
   与 `.editor`，不许为验证动宿主；② 编辑态按钮不可见的**宿主侧成因仍未定性**——夹具里动作行
   `owner=ours`、祖先裁剪链为空，说明差异在宿主自己的 DOM，必须拿真机那一次读数来判。
 
@@ -468,7 +502,7 @@
 - **根因分析（两组缺陷叠加，不是一条）**：
   1. **两个绘制者写同一行**。重入守卫只问"这个 id 的节点在不在"，于是宿主 React 摘掉节点之后的一次再注入
      会**再起一个闭包**，而上一任的心跳/轮询/`visibilitychange` 还活着，两边都按 `getElementById` 找节点画。
-     真机留证（只读一次 `__goatProbe()`）：内存里 `layout.order` 干净、`hidden=[avg,requests]`，
+     真机留证（只读一次 `__ccqProbe()`）：内存里 `layout.order` 干净、`hidden=[avg,requests]`，
      屏上却是 `week` 两颗、`requests` 在板、`cache` 消失、状态点被指标覆盖，
      且 `boardLog` **同一秒记到两种不同成员**（`t=1791865064` 两条）。
      这正是 `blocked↔wrapped` 每秒翻转（"退出编辑后整条看不见，几秒后自己回来"）的成因：
@@ -480,7 +514,7 @@
   3. **脏 DOM 会被固化成用户布局**：拖动结束用 `commitDomOrder()` 从 DOM 反读顺序，既不去重也不校验集合，
      于是 (1) 造成的重复 `week` 被写进 `layout.order` 并挤掉 `cache`；`loadLayout()` 读存储同样不去重 ⇒ 永久。
 - **修复计划（对应条款 N-4 / L-5 / P-6 / P-11）**：闭包只画自己 `build()` 的节点（`state.node` 身份判定，
-  `render/refit/tick/mount` 全部按所有权拒绝领养）；接管一律先 `__goatDispose()`，dispose 补齐
+  `render/refit/tick/mount` 全部按所有权拒绝领养）；接管一律先 `__ccqDispose()`，dispose 补齐
   `visibilitychange` 的撤销；纯重排改为 `insertBefore` 移动现有元素（`paint` 的 `movable` 分支），
   `patchNode` 把 `dragging` 与 `shed` 同样列为不可撤销；邻位用 WAAPI 做 FLIP 让位、被拖者抬起描边+阴影，
   `prefers-reduced-motion` 不播；`pointermove/up/cancel` 挂 `window` + `setPointerCapture`，
@@ -500,8 +534,8 @@
   - 夹具截图：`goat-edit-mid-drag.png` 中 `月 0/7.20` 呈强调色实线描边 + 阴影，位于 `5h` 与 `周` 之间。
   - **待做（不记为已跑通）**：真机生效需要**重启本机 gauge 服务**让新 `WIDGET_VERSION` 进内存——
     现在跑着的进程仍带 17 的常量，而 `widget_source()` 每次从磁盘读 18 的源码，
-    这个组合会导致每轮 attach 都 dispose+重建（看板反复重挂）且 `__goatUpdate` 因版本不符而丢弃推送。
-    重启后按 N-4 只读回读 `__goatProbe()`：期望 `version=18`、`ownsNode=true`、
+    这个组合会导致每轮 attach 都 dispose+重建（看板反复重挂）且 `__ccqUpdate` 因版本不符而丢弃推送。
+    重启后按 N-4 只读回读 `__ccqProbe()`：期望 `version=18`、`ownsNode=true`、
     DOM 成员序列 === `metrics.order` 去掉 `metrics.hidden`、`.chip.dot` 恰好 1 颗、`boardLog` 不再出现
     同一秒两种成员。**这一步需要用户点头或自行执行，绝不为验证重启 Command Code。**
 - **本轮总结**：用户报的三件事（拖动丢数据 / 退出后整颗不可见 / 无反馈不让位）里，前两件是
@@ -545,7 +579,7 @@
      机制加上去的：内存压力 ⇒ 浏览器崩 ⇒ 带旧 profile 自重启 ⇒ 更缺内存 ⇒ 重启更勤。
   4. **profile 从不删**：58 个残留目录共 **25GB**，单个最大 490MB（Edge 把缓存写进临时 profile）。
 - **归因修正（这条链原先被记在开机自启头上，实测不成立）**：`install.ps1` 当时确实默认写
-  `HKCU\...\Run\GOATGaugeWatchdog`（值为 `entry.py --serve --inject`，可用 `-NoAutostart` 跳过，
+  `HKCU\...\Run\ CommandCodeQuotaWatchdog `（值为 `entry.py --serve --inject`，可用 `-NoAutostart` 跳过，
   `--auto-launch` 才是要开关），但它拉起的运行时路径**创建不了 headless Edge**：`tools/` 从不被 `app/`、
   `entry.py` 导入；`app/watchdog.py` 里浏览器引用 0 处（它只负责带调试端口拉起 Command Code 宿主）。
   重启登录那一刻（10-12 22:4x）**新建 `goat-*` 目录 = 0 个**。
@@ -582,13 +616,13 @@
     用 `/json/version` 探活，返回里必须有 `Browser` 字段才算活着）——这条探活正是"另一个运行还在跑"与
     "被 SIGKILL 打死的残留"之间的判据，所以可以安全地放在启动路径上。两个工装 `main()` 各调一次。
     **验证（六条，沙盒 Temp，不碰真残留）**：陈旧+端口死 ⇒ 删；陈旧但端口有人应答 ⇒ 留；目录年轻 ⇒ 留；
-    `goat-watchdog-*` 等别的前缀 ⇒ 不碰；散落的 `goat-*.json` ⇒ 不碰；上报的删除条数与实际一致。
+    `ccq-watchdog-*` 等别的前缀 ⇒ 不碰；散落的 `goat-*.json` ⇒ 不碰；上报的删除条数与实际一致。
   - **C 一次性清扫已漏残留**：清扫前硬门槛——CIM 枚举 `msedge/chrome` 命令行，命中 harness 前缀的进程
     必须为 **0** 才动手（非 0 直接 `ABORT` 并打印 PID）。实清 **58 个浏览器 profile + 1325 个测试目录**，
     **回收 25448MB（约 25.4GB）**，C 盘可用从 ~70GB 涨到 95GB；清扫后 harness 进程 **0**、
     `goat-*` 条目 1410→25（剩下的全是 `goat-*.json/.png/.txt` 报表工件与 `goat-red-*`/`goat-baseline-web`
     这类基线副本，按授权范围**保留**）。
-  - **收尾复跑**：`check_widget.py` **18/18** 全绿，跑完 `goat-widget-harness-*`/`goat-height-trace-*`
+  - **收尾复跑**：`check_widget.py` **18/18** 全绿，跑完 `ccq-widget-harness-*`/`ccq-height-trace-*`
     目录 **0 个**、命令行命中 harness 前缀的浏览器进程 **0 个**。
   - **第三轮：全仓"起点 → 回收者"审计（`1172e7f` `1330b24`）**。把 `Thread(`/`.start()`/`Popen(`/`mkdtemp`
     全部列出逐条对号，结论：**10 个起点里 9 个已有回收者或去重**——HTTP 线程 `stop_server()`
@@ -610,7 +644,7 @@
   的清除路径**（删功能必须给它留下的东西一条退路），两者都先核对指向、同名别处的原样保留。
   契约由 `NoLoginAutostartTests` 读脚本文本锁住（注册发生在 PowerShell 里，Python 单测碰不到执行路径，
   只能把脚本当被测对象）。**代价已写进 §10 A-9**：重启后读数条不会自己回来。
-  本机核对：Run 键无该值，「启动」文件夹里没有 `GOAT Gauge Server.lnk`（这台机器没用过 `-Startup`）。
+  本机核对：Run 键无该值，「启动」文件夹里没有 `Command Code Quota Server.lnk`（这台机器没用过 `-Startup`）。
 - **commit**：`17e6f18`（工装收尾）、`7b82dbb`（测试目录）、`eeee82b`（扫旧守卫）、`e2db3d9`（撤自启）、
   `2d3894e`（契约断言）。回滚点 `0031774`。
 
@@ -621,8 +655,8 @@
   **绝不关闭 TLS 校验**）→ **不注册任何登录自启** → 立即拉起一次（`entry.py --serve --inject`，
   一个进程同时干服务与注入）→ 打印状态。**幂等**，重复执行只补齐。
 - `uninstall.ps1`：清掉**旧版本**留下的两处登录自启（HKCU Run 键值 + 「启动」文件夹里指向本仓库的
-  `GOAT Gauge Server.lnk`）→ 停服务与守护 → `__goatDispose()` → 删 `.venv`。两处都先核对指向，
-  同名但属于别处的值/链接原样保留。`%LOCALAPPDATA%\GOATGauge\` 默认保留，`-Purge` 才删。
+  `Command Code Quota Server.lnk`）→ 停服务与守护 → `__ccqDispose()` → 删 `.venv`。两处都先核对指向，
+  同名但属于别处的值/链接原样保留。`%LOCALAPPDATA%\CommandCodeQuota\` 默认保留，`-Purge` 才删。
   不碰宿主安装目录、不碰宿主 CSP。
 - **A-9 读数条只跟随宿主，不跟随登录**：安装器不得写 Run 键、`tools/make-shortcut.ps1` 不得放「启动」
   条目。这条由 `tests/test_watchdog.py::NoLoginAutostartTests` 用**读脚本文本**的方式锁住——注册发生在
@@ -643,7 +677,7 @@
 - **S1（可选，默认关）：`install.ps1 -WithShortcut` 允许改"当前用户自己账户下"的那一个 `.lnk`。**
   这是上游文档给所有用户的同款做法（`README.zh-CN.md:63`「将参数加到快捷方式目标末尾」）。硬约束：
   ① 只写 `Arguments` 一个字段，且**只追加缺失的开关**（幂等，重复执行不叠加）；
-  ② 首次改动前把原值写进 `%LOCALAPPDATA%\GOATGauge\launch-shortcut.json`，并**再存一份 `.lnk` 字节副本**
+  ② 首次改动前把原值写进 `%LOCALAPPDATA%\CommandCodeQuota\launch-shortcut.json`，并**再存一份 `.lnk` 字节副本**
   （`launch-shortcut.lnk.bak`）——WScript 的 `Save()` 会重写整个链接文件，只靠 JSON 不足以兜底；
   ③ `uninstall.ps1` 逐字还原并回读校验，还原成功才删备份；`-Purge` 之前必须先还原；
   ④ `--status` 报 `launch_shortcut.state = ready|partially-ready|missing-args|absent|unreadable`，

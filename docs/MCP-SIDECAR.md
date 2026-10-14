@@ -43,15 +43,15 @@ MCP（Model Context Protocol，模型上下文协议）stdio sidecar**；界面�
   否则宿主侧解析会被我们的输出打断（M-6）。握手要快（`initialize` 立即返回，服务线程后台起）。
 - **4.2 `install.ps1` 写 `mcp.json`**：读-改-写，保留其它条目；写入复用"临时文件 + `os.replace`"的原子写规范，
   但目标在用户配置目录而非 runtime dir ⇒ `write_json_atomic` 需要显式接受一个允许路径，不能开后门式绕过 §5。
-  条目形如：`"goat-gauge": {"transport":"stdio","command":"<repo>\\.venv\\Scripts\\python.exe",
-  "args":["<repo>\\entry.py","--mcp"],"env":{"GOATGAUGE_DATA":"..."},"enabled":true}`。
+  条目形如：`"command-code-quota": {"transport":"stdio","command":"<repo>\\.venv\\Scripts\\python.exe",
+  "args":["<repo>\\entry.py","--mcp"],"env":{"COMMANDCODE_QUOTA_DATA":"..."},"enabled":true}`。
   键名 `transport` vs `type` 由 M-1 定，**写错等于静默不加载**。
 - **4.3 `uninstall.ps1`**：摘除该条目（含"文件里只有我们一条时删文件"的分支），数据目录仍默认保留。
 - **4.4 过渡开关**：`install.ps1 -NoMcp` 保留旧 `Run` 键路线。两条同时开时由 `inject.lock` 决胜负（已实现），
   但必须真机验一次（M-5）。
 - **4.5 `entry.py --mcp`**：新标志必须被真正的解析方接受——上一轮 `--watch`/`--follow` 不匹配导致登录自启动
   从来没生效过（`d515db5`），补 `EntryCLITests` 同款跨文件契约测试。
-- **4.6 可选加值**：暴露一个 `goat_gauge_status` 工具（只回白名单数值/布尔，PII 不出），让 agent 也能查额度。
+- **4.6 可选加值**：暴露一个 `ccq_status` 工具（只回白名单数值/布尔，PII 不出），让 agent 也能查额度。
   这是 MCP 路线独有的能力，与注入无关，可单独砍掉。
 
 ## 5. 开工前必须实测的前置问题
@@ -83,7 +83,7 @@ MCP（Model Context Protocol，模型上下文协议）stdio sidecar**；界面�
 理由不是"改不动"，而是宿主把 MCP 子进程绑在**会话**上：那样得到的不是"随宿主常驻"，而是"随会话起停 +
 崩溃后要等下一次工具调用"，比今天手动起服务更容易出现"看板不见了"。宿主**没有**应用级的用户可写钩子
 （§1 的否证仍然成立：没有用户级默认命令行文件，渲染层钩子 0 命中）。
-仍然值得单独做的是 §4.6（`goat_gauge_status` 工具，会话内给 agent 查额度）——它与常驻无关，可独立评审。
+仍然值得单独做的是 §4.6（`ccq_status` 工具，会话内给 agent 查额度）——它与常驻无关，可独立评审。
 
 
 
