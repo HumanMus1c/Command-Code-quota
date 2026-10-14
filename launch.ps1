@@ -1,5 +1,5 @@
 ﻿<#
-GOAT Gauge 启动器
+Command Code Quota 启动器
 
 桌面快捷方式 / 任务栏固定项都指向这个脚本, 它做两件事:
   1. 本地服务没跑 -> 用 pythonw 静默拉起 (不弹控制台)
@@ -21,7 +21,7 @@ Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
 $ProjectDir = $PSScriptRoot
 $Port       = 18927
 $DevTools   = 9333
-$DataDir    = Join-Path $env:LOCALAPPDATA 'GOATGauge'
+$DataDir    = Join-Path $env:LOCALAPPDATA 'CommandCodeQuota'
 $ProfileDir = Join-Path $DataDir 'chrome-profile'
 $EntryPy    = Join-Path $ProjectDir 'entry.py'
 $PwaAppId   = 'bbdcaiplkiaanemdcpjjbnndfalddhag'
@@ -33,11 +33,11 @@ $ChromeCandidates = @(
 )
 $Chrome = $ChromeCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 if (-not $Chrome) {
-    [System.Windows.Forms.MessageBox]::Show('找不到 Google Chrome。', 'GOAT Gauge') | Out-Null
+    [System.Windows.Forms.MessageBox]::Show('找不到 Google Chrome。', 'Command Code Quota') | Out-Null
     exit 1
 }
 $ChromeProxy = Join-Path (Split-Path -Parent $Chrome) 'chrome_proxy.exe'
-$PwaMarker = Join-Path $ProfileDir "Default\Web Applications\_crx_$PwaAppId\GOAT Gauge.ico"
+$PwaMarker = Join-Path $ProfileDir "Default\Web Applications\_crx_$PwaAppId\Command Code Quota.ico"
 
 function Get-GaugeState {
     try {
@@ -130,7 +130,7 @@ $pythonw = Resolve-Pythonw
 if (-not $pythonw) {
     [System.Windows.Forms.MessageBox]::Show(
         '找不到 pythonw.exe，请先安装 Python 3。',
-        'GOAT Gauge'
+        'Command Code Quota'
     ) | Out-Null
     exit 1
 }

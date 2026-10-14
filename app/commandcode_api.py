@@ -269,7 +269,7 @@ def _read_response(request: urllib.request.Request, timeout: float) -> bytes:
 
     ``urllib.request.urlopen`` caches its default opener on first use, which
     freezes proxy settings for the life of the process. A proxy client that
-    started after GOAT Gauge (or that changed port) would then be ignored
+    started after Command Code Quota (or that changed port) would then be ignored
     forever, so every call rebuilds the opener and retries on the other route
     when the network layer fails.
     """
@@ -293,7 +293,7 @@ def _request_json(
     *,
     api_key: str = "",
     cookie_header: str = "",
-    user_agent: str = "GOATGauge/0.1",
+    user_agent: str = "CommandCodeQuota/0.1",
     timeout: float = 12.0,
 ) -> dict[str, Any]:
     headers = {

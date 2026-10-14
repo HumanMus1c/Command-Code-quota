@@ -1,5 +1,5 @@
-<#
-GOAT Gauge 读数条启动器 (注入 Command Code 桌面应用)
+﻿<#
+Command Code Quota 读数条启动器 (注入 Command Code 桌面应用)
 
 读数条是注入到 Command Code 渲染进程里的一行紧凑读数, 贴在对话输入框上方。
 Command Code 是 Electron 应用且启用了单实例锁, 页面 CSP 又禁止注入 <script>,

@@ -1,9 +1,10 @@
-"""GOAT Gauge launcher."""
+"""Command Code Quota launcher."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 
 
 def parse_args() -> argparse.Namespace:
@@ -52,6 +53,15 @@ def detach_widget() -> None:
 
 def main() -> None:
     args = parse_args()
+    from app.store import migrate_legacy_data_dir
+
+    # That directory holds the history database, the encrypted credential and the
+    # byte-for-byte .lnk backups the uninstaller restores, so it moves before
+    # anything opens it - and never when the user pointed us somewhere explicit.
+    action, detail = migrate_legacy_data_dir()
+    if action != "none":
+        print(f"数据目录迁移 {action}: {detail or '-'}", file=sys.stderr, flush=True)
+
     if args.install_shortcut or args.uninstall_shortcut:
         from app.launch_shortcut import apply as apply_shortcut
         from app.launch_shortcut import restore as restore_shortcut

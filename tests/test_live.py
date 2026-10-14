@@ -50,8 +50,8 @@ def _snapshot(
 class LiveTestCaseBase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self._previous_data = os.environ.get("GOATGAUGE_DATA")
-        os.environ["GOATGAUGE_DATA"] = self._tmp.name
+        self._previous_data = os.environ.get("COMMANDCODE_QUOTA_DATA")
+        os.environ["COMMANDCODE_QUOTA_DATA"] = self._tmp.name
         self.service = GaugeService()
         # A key detected from this machine would make the freshness states
         # depend on whoever runs the suite, so start every test unconfigured.
@@ -60,9 +60,9 @@ class LiveTestCaseBase(unittest.TestCase):
     def tearDown(self) -> None:
         self.service.store.close()
         if self._previous_data is None:
-            os.environ.pop("GOATGAUGE_DATA", None)
+            os.environ.pop("COMMANDCODE_QUOTA_DATA", None)
         else:
-            os.environ["GOATGAUGE_DATA"] = self._previous_data
+            os.environ["COMMANDCODE_QUOTA_DATA"] = self._previous_data
         self._tmp.cleanup()
 
     def seed_snapshots(self, points: list[tuple[int, float]]) -> None:

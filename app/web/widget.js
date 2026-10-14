@@ -1,8 +1,8 @@
 /*
- * GOAT Gauge widget — a compact usage readout injected above the Command Code
+ * Command Code Quota widget — a compact usage readout injected above the Command Code
  * composer. Quota, credits and period totals come from the host's own preload
  * bridge (window.electronAPI, whose calls answer an envelope); derived rate
- * metrics may still be pushed in by the local service via __goatUpdate until
+ * metrics may still be pushed in by the local service via __ccqUpdate until
  * they are sampled here instead. No charts: parameters, numbers, and plain
  * progress bars only.
  */
@@ -10,13 +10,29 @@
   "use strict";
 
   const VERSION = "19";
-  const ID = "goat-gauge-widget";
+  const ID = "command-code-quota-widget";
   const POLL_VISIBLE_MS = 2500;
   const POLL_HIDDEN_MS = 15000;
-  const STORAGE_KEY = "goat-gauge-layout-v2";
-  const PERIOD_KEY = "goat-gauge-period-v1";
+  const STORAGE_KEY = "command-code-quota-layout-v2";
+  const PERIOD_KEY = "command-code-quota-period-v1";
+  /* This project was GOAT Gauge before 2026-10-14. The user's chosen metric order and
+   * the period watermark live under those old keys, so adopt them instead of falling
+   * back to defaults and looking like the board reset itself for no reason. */
+  const LEGACY_STORAGE_KEYS = {
+    [STORAGE_KEY]: "goat-gauge-layout-v2",
+    [PERIOD_KEY]: "goat-gauge-period-v1",
+  };
+  for (const [key, previous] of Object.entries(LEGACY_STORAGE_KEYS)) {
+    try {
+      if (localStorage.getItem(key) === null && localStorage.getItem(previous) !== null) {
+        localStorage.setItem(key, localStorage.getItem(previous));
+      }
+    } catch {
+      // A storage we cannot touch must never stop the readout from mounting.
+    }
+  }
 
-  if (window.__goatWidgetVersion === VERSION && document.getElementById(ID)) {
+  if (window.__ccqWidgetVersion === VERSION && document.getElementById(ID)) {
     return;
   }
   /* One painter per row. A page can end up with two closures of the same version
@@ -26,9 +42,9 @@
    * into whichever node answers to the id. That is how a metric gets drawn twice,
    * its neighbour vanishes, and the status dot turns into a chip. Taking over means
    * disposing the previous owner first, whatever its version said it was. */
-  if (typeof window.__goatDispose === "function") {
+  if (typeof window.__ccqDispose === "function") {
     try {
-      window.__goatDispose();
+      window.__ccqDispose();
     } catch {
       // A closure too broken to dispose must not be able to block the new one.
     }
@@ -118,14 +134,14 @@
   /* Host CSS custom properties, most specific candidate first. Reading them
    * keeps the readout on the same palette as the app instead of a lookalike. */
   const THEME_TOKENS = [
-    ["--goat-accent", ["--primary", "--accent", "--brand"], "#7c5cf6"],
-    ["--goat-good", ["--success", "--green"], "#22c55e"],
-    ["--goat-warn", ["--warning", "--amber"], "#d97706"],
-    ["--goat-danger", ["--destructive", "--danger", "--red"], "#ef4444"],
-    ["--goat-line", ["--border", "--input"], ""],
-    ["--goat-muted", ["--ink-subtle", "--muted-foreground", "--muted"], ""],
-    ["--goat-ink", ["--foreground", "--ink", "--card-foreground"], ""],
-    ["--goat-surface", ["--card", "--popover", "--background", "--secondary"], "#ffffff", "#221d2e"],
+    ["--ccq-accent", ["--primary", "--accent", "--brand"], "#7c5cf6"],
+    ["--ccq-good", ["--success", "--green"], "#22c55e"],
+    ["--ccq-warn", ["--warning", "--amber"], "#d97706"],
+    ["--ccq-danger", ["--destructive", "--danger", "--red"], "#ef4444"],
+    ["--ccq-line", ["--border", "--input"], ""],
+    ["--ccq-muted", ["--ink-subtle", "--muted-foreground", "--muted"], ""],
+    ["--ccq-ink", ["--foreground", "--ink", "--card-foreground"], ""],
+    ["--ccq-surface", ["--card", "--popover", "--background", "--secondary"], "#ffffff", "#221d2e"],
   ];
 
   function themeSignature() {
@@ -1292,7 +1308,7 @@
  * text box whose cursor is auto, and a readout is nothing but text boxes.
  * Selection itself stays available outside the editor - only the caret shape is
  * normalised, so selecting a number never looks like a drag handle. */
-:host{display:block;font-family:var(--goat-font,inherit);font-size:11.5px;line-height:1.4;
+:host{display:block;font-family:var(--ccq-font,inherit);font-size:11.5px;line-height:1.4;
   color:inherit;position:relative;cursor:default}
 :host([data-layout="blocked"]){visibility:hidden;pointer-events:none}
 #row{display:flex;align-items:center;gap:7px;flex-wrap:nowrap;overflow:hidden;
@@ -1312,36 +1328,36 @@
 .chip:hover{background:color-mix(in srgb,currentColor 10%,transparent);
   border-color:color-mix(in srgb,currentColor 24%,transparent)}
 .chip b{font-weight:600;opacity:.6;font-size:10px;letter-spacing:.02em}
-.chip em{font-style:normal;font-family:var(--goat-mono,ui-monospace,Consolas,monospace)}
+.chip em{font-style:normal;font-family:var(--ccq-mono,ui-monospace,Consolas,monospace)}
 .chip.muted{opacity:.45}
 .chip.idle{opacity:.62}
-.chip.bad em{color:var(--goat-warn,#d97706)}
+.chip.bad em{color:var(--ccq-warn,#d97706)}
 .chip .cd{opacity:.62;font-size:10.5px}
 .cd.shed,.bar.shed{display:none}
 .bar{display:inline-block;width:30px;height:4px;border-radius:2px;overflow:hidden;
   background:color-mix(in srgb,currentColor 18%,transparent)}
-.bar>i{display:block;height:100%;border-radius:2px;background:var(--goat-accent,#7c5cf6);
+.bar>i{display:block;height:100%;border-radius:2px;background:var(--ccq-accent,#7c5cf6);
   transition:width .35s ease}
-.chip.warn .bar>i{background:var(--goat-warn,#d97706)}
-.chip.danger .bar>i{background:var(--goat-danger,#ef4444)}
+.chip.warn .bar>i{background:var(--ccq-warn,#d97706)}
+.chip.danger .bar>i{background:var(--ccq-danger,#ef4444)}
 .chip.warn em,.chip.danger em{opacity:1}
 .dot{padding:2px 4px;cursor:default}
 .dot i{width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.4}
-:host([data-state="live"]) .dot i{background:var(--goat-good,#22c55e);opacity:1}
-:host([data-state="stale"]) .dot i{background:var(--goat-warn,#d97706);opacity:1}
-:host([data-state="error"]) .dot i{background:var(--goat-danger,#ef4444);opacity:1}
+:host([data-state="live"]) .dot i{background:var(--ccq-good,#22c55e);opacity:1}
+:host([data-state="stale"]) .dot i{background:var(--ccq-warn,#d97706);opacity:1}
+:host([data-state="error"]) .dot i{background:var(--ccq-danger,#ef4444);opacity:1}
 .tool{border:1px solid color-mix(in srgb,currentColor 22%,transparent);border-radius:7px;
   background:color-mix(in srgb,currentColor 6%,transparent);color:inherit;cursor:pointer;
   font:inherit;font-size:10.5px;line-height:1;padding:3px 7px;
   transition:background .12s ease,border-color .12s ease}
 .tool:hover{background:color-mix(in srgb,currentColor 14%,transparent);
   border-color:color-mix(in srgb,currentColor 34%,transparent)}
-.tool.primary{border-color:var(--goat-accent,#7c5cf6);color:var(--goat-accent,#7c5cf6)}
+.tool.primary{border-color:var(--ccq-accent,#7c5cf6);color:var(--ccq-accent,#7c5cf6)}
 .tools{display:inline-flex;align-items:center;gap:5px}
 .picker-wrap{position:relative;display:inline-flex}
 .picker{position:absolute;right:0;bottom:calc(100% + 6px);z-index:30;display:flex;
   flex-direction:column;gap:2px;min-width:104px;padding:5px;border-radius:9px;
-  background:var(--goat-surface,#fff);
+  background:var(--ccq-surface,#fff);
   border:1px solid color-mix(in srgb,currentColor 24%,transparent);
   box-shadow:0 6px 22px rgba(0,0,0,.18)}
 .picker .pick{border:0;background:transparent;color:inherit;font:inherit;font-size:11px;
@@ -1352,16 +1368,16 @@
   cursor:grab}
 :host([data-edit="on"]) .chip.muted{cursor:default;border-style:dotted}
 :host([data-edit="on"]) .chip.dragging{opacity:1;cursor:grabbing;z-index:2;
-  border:1px solid var(--goat-accent,#7c5cf6);
-  background:color-mix(in srgb,var(--goat-accent,#7c5cf6) 16%,transparent);
+  border:1px solid var(--ccq-accent,#7c5cf6);
+  background:color-mix(in srgb,var(--ccq-accent,#7c5cf6) 16%,transparent);
   box-shadow:0 5px 16px rgba(0,0,0,.25)}
 .chip .hide{display:none;position:absolute;right:-5px;bottom:-5px;width:15px;height:15px;
   place-items:center;padding:0;border-radius:50%;border:1px solid color-mix(in srgb,currentColor 30%,transparent);
-  background:var(--goat-surface,#fff);color:inherit;font:inherit;font-size:11px;line-height:1;
+  background:var(--ccq-surface,#fff);color:inherit;font:inherit;font-size:11px;line-height:1;
   cursor:pointer}
 :host([data-edit="on"]) .chip:not(.muted) .hide{display:grid}
-.chip .hide:hover{border-color:var(--goat-danger,#ef4444);color:var(--goat-danger,#ef4444)}
-.tool:focus-visible,.pick:focus-visible,.hide:focus-visible{outline:2px solid var(--goat-accent,#7c5cf6);
+.chip .hide:hover{border-color:var(--ccq-danger,#ef4444);color:var(--ccq-danger,#ef4444)}
+.tool:focus-visible,.pick:focus-visible,.hide:focus-visible{outline:2px solid var(--ccq-accent,#7c5cf6);
   outline-offset:1px;border-radius:6px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 `;
@@ -1887,7 +1903,7 @@
     schedule(0);
   }
 
-  window.__goatUpdate = (payload) => {
+  window.__ccqUpdate = (payload) => {
     if (!payload || typeof payload !== "object") {
       return { ok: false };
     }
@@ -1973,9 +1989,9 @@
     };
   }
 
-  window.__goatProbe = () => ({
+  window.__ccqProbe = () => ({
     mounted: Boolean(document.getElementById(ID)),
-    version: window.__goatWidgetVersion || "",
+    version: window.__ccqWidgetVersion || "",
     host: Boolean(state.host),
     hostError: state.hostError,
     pushed: Boolean(state.pushed),
@@ -2007,7 +2023,7 @@
 
   // Scriptable surface for the injector and for tests; also the only way to
   // drive the editor without synthetic pointer events.
-  window.__goatLayout = (command, arg) => {
+  window.__ccqLayout = (command, arg) => {
     switch (command) {
       case "edit":
         enterEdit();
@@ -2041,7 +2057,7 @@
     return currentLayout();
   };
 
-  window.__goatDispose = () => {
+  window.__ccqDispose = () => {
     state.generation += 1;  // orphan any in-flight bridge call before the board goes away
     stopDrag();
     if (state.timer) clearTimeout(state.timer);
@@ -2059,11 +2075,11 @@
     // answer to the id and start painting over its replacement.
     state.node = null;
     state.slots = [];
-    window.__goatWidgetVersion = "";
+    window.__ccqWidgetVersion = "";
     return { ok: true };
   };
 
-  window.__goatWidgetVersion = VERSION;
+  window.__ccqWidgetVersion = VERSION;
   loadLayout();
   start();
 })();

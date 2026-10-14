@@ -1,4 +1,4 @@
-"""Launch GOAT Gauge in a dedicated Chrome application window."""
+"""Launch Command Code Quota in a dedicated Chrome application window."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path
 from .commandcode_api import CommandCodeAPIError
 from .credentials import CredentialError
 from .server import GaugeService, start_server, stop_server
-from .store import data_dir
+from .store import data_dir, setting, setting
 
 
 def _log_path() -> Path:
@@ -41,7 +41,7 @@ def log(message: str) -> None:
 
 def chrome_path() -> str:
     candidates = [
-        os.environ.get("GOATGAUGE_CHROME_EXE", ""),
+        setting("COMMANDCODE_QUOTA_CHROME_EXE"),
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
         os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
@@ -49,15 +49,15 @@ def chrome_path() -> str:
     for candidate in candidates:
         if candidate and os.path.isfile(candidate):
             return candidate
-    raise FileNotFoundError("找不到 Google Chrome。可设置 GOATGAUGE_CHROME_EXE。")
+    raise FileNotFoundError("找不到 Google Chrome。可设置 COMMANDCODE_QUOTA_CHROME_EXE。")
 
 
-CDP_PORT = int(os.environ.get("GOATGAUGE_CHROME_CDP_PORT", "9333"))
+CDP_PORT = int(setting("COMMANDCODE_QUOTA_CHROME_CDP_PORT", "9333"))
 LOGIN_URL = "https://commandcode.ai/signin?returnTo=%2Fsettings%2Fusage"
 
 
 def _profile_dir() -> Path:
-    configured = os.environ.get("GOATGAUGE_CHROME_PROFILE", "").strip()
+    configured = setting("COMMANDCODE_QUOTA_CHROME_PROFILE")
     if configured:
         return Path(configured).expanduser().resolve()
     return data_dir() / "chrome-profile"
@@ -251,7 +251,7 @@ def main(
         target=_cookie_watcher,
         args=(service, stop_event),
         daemon=True,
-        name="goat-gauge-chrome-cookie",
+        name="ccq-chrome-cookie",
     )
     watcher.start()
 
@@ -263,7 +263,7 @@ def main(
                 target=_open_login_if_needed,
                 args=(service,),
                 daemon=True,
-                name="goat-gauge-login-fallback",
+                name="ccq-login-fallback",
             ).start()
         except Exception as exc:  # noqa: BLE001
             log(f"Chrome launch failed: {type(exc).__name__}: {exc}")

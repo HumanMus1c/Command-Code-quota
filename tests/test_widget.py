@@ -380,9 +380,9 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   // ---- 1. mounts directly above the composer, inside its flex column ----
   const world = composerDoc();
   const first = run({ doc: world.doc, electronAPI: { accountOverview: async () => OVERVIEW } });
-  VERSION = first.win.window.__goatWidgetVersion;
+  VERSION = first.win.window.__ccqWidgetVersion;
   check("contract: widget announces a protocol version", Boolean(VERSION), String(VERSION));
-  const widget = findById(world.doc.documentElement, "goat-gauge-widget");
+  const widget = findById(world.doc.documentElement, "command-code-quota-widget");
   check("mount: widget exists", widget);
   check("mount: sits before .cc-composer in the same column",
     widget && world.feed.children[0] === widget && world.feed.children[1] === world.composer,
@@ -394,11 +394,11 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   // window; that is the case the single-painter rule has to hold on.
   run({ reuse: first });
   let copies = 0;
-  const walk = (node) => { for (const c of node.children) { if (c.id === "goat-gauge-widget") copies += 1; walk(c); } };
+  const walk = (node) => { for (const c of node.children) { if (c.id === "command-code-quota-widget") copies += 1; walk(c); } };
   walk(world.doc.documentElement);
   check("mount: exactly one copy", copies === 1, `found ${copies}`);
   check("reinjection: the same row keeps serving, and no second heartbeat",
-    findById(world.doc.documentElement, "goat-gauge-widget") === widget &&
+    findById(world.doc.documentElement, "command-code-quota-widget") === widget &&
       first.timers.filter((t) => t[0] === "interval").length === 1,
     `intervals=${first.timers.filter((t) => t[0] === "interval").length}`);
 
@@ -423,7 +423,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   check("render: countdown is not link-styled", !/<u>/.test(html));
 
   // ---- 4. derived metrics are pushed in, not fetched ----
-  const pushed = first.win.window.__goatUpdate({
+  const pushed = first.win.window.__ccqUpdate({
     version: VERSION,
     server_time: Date.now(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
@@ -442,11 +442,11 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   check("push: cache hit rendered", /命中<\/b><em>91\.2%/.test(afterPush));
   check("push: monthly ceiling turns it into a used/cap meter",
     /月<\/b><em>12\.8\/20<\/em>/.test(afterPush), afterPush.slice(0, 260));
-  const wrong = first.win.window.__goatUpdate({ version: "9", rates: {} });
+  const wrong = first.win.window.__ccqUpdate({ version: "9", rates: {} });
   check("push: wrong protocol version rejected", wrong.ok === false && wrong.reason === "version");
 
   // ---- 5. hostile strings never reach the DOM ----
-  first.win.window.__goatUpdate({
+  first.win.window.__ccqUpdate({
     version: VERSION,
     server_time: Date.now(),
     rates: { requests_per_min: "<img src=x onerror=alert(1)>", hit_rate_pct: "1;alert(2)" },
@@ -456,7 +456,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   check("safety: non-numeric values are dropped", !/onerror|alert|1;/.test(dirty), dirty.slice(0, 100));
 
   // ---- 6. probe reflects reality ----
-  const probe = first.win.window.__goatProbe();
+  const probe = first.win.window.__ccqProbe();
   check("probe: mounted + host + pushed",
     probe.mounted === true && probe.host === true && probe.pushed === true, JSON.stringify(probe));
 
@@ -465,12 +465,12 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   const narrow = run({ doc: tight.doc, electronAPI: { accountOverview: async () => OVERVIEW } });
   await narrow.fire("timeout");
   await tick();
-  const tightWidget = findById(tight.doc.documentElement, "goat-gauge-widget");
+  const tightWidget = findById(tight.doc.documentElement, "command-code-quota-widget");
   const tightRow = tightWidget.shadow.getElementById("row");
   tightRow.clientWidth = 120;
   tightWidget.rect = { top: 0, bottom: 30, left: 0, right: 120, width: 120, height: 30 };
   tight.surface.rect = { top: 20, bottom: 60, left: 0, right: 120, width: 120, height: 40 };
-  narrow.win.window.__goatUpdate({ version: VERSION, server_time: Date.now(), rates: {}, projections: {} });
+  narrow.win.window.__ccqUpdate({ version: VERSION, server_time: Date.now(), rates: {}, projections: {} });
   check("fit: blocked instead of overlapping", tightWidget.dataset.layout === "blocked", tightWidget.dataset.layout);
 
   // ---- 8. the four width tiers, driven only by clientWidth ----
@@ -482,7 +482,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   // and the context chip needs those stats.
   await mid.fire("timeout");
   await tick();
-  mid.win.window.__goatUpdate({
+  mid.win.window.__ccqUpdate({
     version: VERSION,
     server_time: Date.now(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
@@ -490,13 +490,13 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     projections: { five_hour: { burn_per_hour: 2, verdict: "after_reset" } },
   });
   await tick();
-  const midWidget = findById(midWorld.doc.documentElement, "goat-gauge-widget");
+  const midWidget = findById(midWorld.doc.documentElement, "command-code-quota-widget");
   const midRow = midWidget.shadow.getElementById("row");
   const metricCount = () => midRow.children.filter((c) => c.attrs["data-metric"]).length;
   const decorations = () => [...midRow.querySelectorAll('.cd, .bar')].filter((el) => !el.classList.contains('shed')).length;
 
   // Width must never change which metrics are on the board.
-  const PUSH = () => mid.win.window.__goatUpdate({
+  const PUSH = () => mid.win.window.__ccqUpdate({
     version: VERSION,
     server_time: Date.now() + Math.random(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
@@ -550,9 +550,9 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   // and the context chip needs those stats.
   await agree.fire("timeout");
   await tick();
-  const agreeWidget = findById(agreeWorld.doc.documentElement, "goat-gauge-widget");
+  const agreeWidget = findById(agreeWorld.doc.documentElement, "command-code-quota-widget");
   const agreeRow = agreeWidget.shadowRoot.getElementById("row");
-  const AGREE = (extra) => agree.win.window.__goatUpdate(Object.assign({
+  const AGREE = (extra) => agree.win.window.__ccqUpdate(Object.assign({
     version: VERSION,
     server_time: Date.now() + Math.random(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
@@ -565,10 +565,10 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   AGREE();
   await tick();
   const boardMetrics = agreeRow.children.map((c) => c.attrs["data-metric"]).filter(Boolean).join(",");
-  agree.win.window.__goatLayout("edit");
+  agree.win.window.__ccqLayout("edit");
   await tick();
   const editorMetrics = agreeRow.children.map((c) => c.attrs["data-metric"]).filter(Boolean).join(",");
-  agree.win.window.__goatLayout("cancel");
+  agree.win.window.__ccqLayout("cancel");
   await tick();
   check("consistency: editor shows exactly what the board shows at 180px",
     boardMetrics === editorMetrics && boardMetrics.split(",").length === 11,
@@ -583,9 +583,9 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     String(agreeRow.children.length));
 
   // ---- 9. dispose leaves nothing behind ----
-  const disposed = first.win.window.__goatDispose();
+  const disposed = first.win.window.__ccqDispose();
   check("dispose: ok", disposed.ok === true);
-  check("dispose: node removed", findById(world.doc.documentElement, "goat-gauge-widget") === null);
+  check("dispose: node removed", findById(world.doc.documentElement, "command-code-quota-widget") === null);
   check("dispose: observer disconnected", observers.some((o) => o.disconnected === true));
   check("dispose: resize observer disconnected", resizeObservers.some((o) => o.disconnected === true));
 
@@ -594,16 +594,16 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   const nb = run({ doc: silent.doc, electronAPI: undefined });
   await nb.fire("timeout");
   await tick();
-  check("degrade: no bridge reported", nb.win.window.__goatProbe().hostError === "no-bridge",
-    JSON.stringify(nb.win.window.__goatProbe()));
-  const nbWidget = findById(silent.doc.documentElement, "goat-gauge-widget");
+  check("degrade: no bridge reported", nb.win.window.__ccqProbe().hostError === "no-bridge",
+    JSON.stringify(nb.win.window.__ccqProbe()));
+  const nbWidget = findById(silent.doc.documentElement, "command-code-quota-widget");
   check("degrade: empty hint visible", /等待宿主额度数据/.test(nbWidget.shadow.getElementById("row").innerHTML));
 
   // ---- 11. composer arrives late, which is the normal injection case ----
   const bare = makeDoc();
   const late = run({ doc: bare, electronAPI: { accountOverview: async () => OVERVIEW } });
   check("late host: nothing mounts before the composer exists",
-    findById(bare.documentElement, "goat-gauge-widget") === null);
+    findById(bare.documentElement, "command-code-quota-widget") === null);
   check("late host: retry machinery is installed anyway",
     late.timers.filter((t) => t[0] === "interval").length === 1);
   check("late host: no polling before mount",
@@ -621,7 +621,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   bare.documentElement.append(feed);
   late.fireHeartbeat();
   await tick();
-  const lateWidget = findById(bare.documentElement, "goat-gauge-widget");
+  const lateWidget = findById(bare.documentElement, "command-code-quota-widget");
   check("late host: heartbeat mounts once the composer appears", Boolean(lateWidget));
   check("late host: polling starts only after mounting",
     late.timers.filter((t) => t[0] === "timeout").length === 1);
@@ -640,7 +640,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   const enRun = run({ doc: enWorld.doc, electronAPI: { accountOverview: async () => OVERVIEW } });
   await enRun.fire("timeout");
   await tick();
-  const enWidget = findById(enWorld.doc.documentElement, "goat-gauge-widget");
+  const enWidget = findById(enWorld.doc.documentElement, "command-code-quota-widget");
   const enHtml = enWidget.shadow.getElementById("row").innerHTML;
   check("i18n: english labels used", /<b>Week<\/b>/.test(enHtml) && /<b>Month<\/b>/.test(enHtml), enHtml.slice(0, 120));
   check("i18n: no chinese glyphs in english mode", !/[一-鿿]/.test(enHtml));
@@ -653,14 +653,14 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   await frRun.fire("timeout");
   await tick();
   check("i18n: fr falls back to english",
-    /<b>Week<\/b>/.test(findById(frWorld.doc.documentElement, "goat-gauge-widget").shadow.getElementById("row").innerHTML));
+    /<b>Week<\/b>/.test(findById(frWorld.doc.documentElement, "command-code-quota-widget").shadow.getElementById("row").innerHTML));
 
   // ---- 14. switching the host language re-renders without re-injection ----
   const live = composerDoc("zh-Hans");
   const liveRun = run({ doc: live.doc, electronAPI: { accountOverview: async () => OVERVIEW } });
   await liveRun.fire("timeout");
   await tick();
-  const liveWidget = findById(live.doc.documentElement, "goat-gauge-widget");
+  const liveWidget = findById(live.doc.documentElement, "command-code-quota-widget");
   check("i18n: starts chinese", /<b>周<\/b>/.test(liveWidget.shadow.getElementById("row").innerHTML));
   live.doc.documentElement.lang = "en";
   liveRun.fireHeartbeat();
@@ -678,10 +678,10 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   await tick();
   await ed.fire("timeout");
   await tick();
-  const edW = findById(edWorld.doc.documentElement, "goat-gauge-widget");
+  const edW = findById(edWorld.doc.documentElement, "command-code-quota-widget");
   // Without a push the derived metrics have no data at all, which would make
   // the hide/add assertions pass vacuously.
-  ed.win.window.__goatUpdate({
+  ed.win.window.__ccqUpdate({
     version: VERSION,
     server_time: Date.now(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
@@ -695,7 +695,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     labels0.split(",").filter(Boolean).length === 11, labels0);
   check("edit: closed by default, gear offered",
     edW.dataset.edit === "off" && /data-act="edit"/.test(edRow()) && !/data-act="save"/.test(edRow()));
-  ed.win.window.__goatLayout("edit");
+  ed.win.window.__ccqLayout("edit");
   await tick();
   const editing = edRow();
   check("edit: the three buttons appear only in edit mode",
@@ -703,33 +703,33 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
       /data-act="cancel"/.test(editing) && /data-act="save"/.test(editing));
   check("edit: every chip gains a hide control", /class="hide"/.test(editing));
   check("edit: never blocked or trimmed while editing", edW.dataset.layout === "editing");
-  ed.win.window.__goatLayout("picker");
+  ed.win.window.__ccqLayout("picker");
   await tick();
   check("edit: add opens a picker listing nothing hidden yet",
     /没有已隐藏的信息/.test(edRow()) || /Nothing hidden/.test(edRow()), edRow().slice(0, 80));
 
   const labels = () => edW.shadow.getElementById("row").children.map((c) => c.label).join(",");
-  ed.win.window.__goatLayout("picker");   // close it again
-  ed.win.window.__goatLayout("hide", "cache");
+  ed.win.window.__ccqLayout("picker");   // close it again
+  ed.win.window.__ccqLayout("hide", "cache");
   await tick();
   check("hide: metric leaves the board", !labels().includes("命中"), labels());
   check("hide: metric is tracked as hidden",
-    ed.win.window.__goatLayout().hidden.indexOf("cache") >= 0,
-    JSON.stringify(ed.win.window.__goatLayout().hidden));
-  ed.win.window.__goatLayout("add", "cache");
+    ed.win.window.__ccqLayout().hidden.indexOf("cache") >= 0,
+    JSON.stringify(ed.win.window.__ccqLayout().hidden));
+  ed.win.window.__ccqLayout("add", "cache");
   await tick();
   check("add: metric comes back from the picker", labels().includes("命中"), labels());
 
-  ed.win.window.__goatLayout("move", { from: "ctx", to: "five", before: true });
+  ed.win.window.__ccqLayout("move", { from: "ctx", to: "five", before: true });
   await tick();
-  const moved = ed.win.window.__goatLayout().order;
+  const moved = ed.win.window.__ccqLayout().order;
   check("move: drag reorder changes the sequence",
     moved.indexOf("ctx") < moved.indexOf("week"), moved.join(","));
 
-  ed.win.window.__goatLayout("hide", "tokens");
-  ed.win.window.__goatLayout("cancel");
+  ed.win.window.__ccqLayout("hide", "tokens");
+  ed.win.window.__ccqLayout("cancel");
   await tick();
-  const afterCancel = ed.win.window.__goatLayout();
+  const afterCancel = ed.win.window.__ccqLayout();
   check("cancel: discards the draft and exits",
     afterCancel.hidden.indexOf("tokens") === -1 && afterCancel.editing === false,
     JSON.stringify(afterCancel.hidden));
@@ -737,9 +737,9 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   check("cancel: the row is back on a tier the stylesheet knows",
     ["full", "wrapped", "tall"].indexOf(edW.dataset.layout) >= 0, edW.dataset.layout);
 
-  ed.win.window.__goatLayout("edit");
-  ed.win.window.__goatLayout("hide", "tokens");
-  ed.win.window.__goatLayout("save");
+  ed.win.window.__ccqLayout("edit");
+  ed.win.window.__ccqLayout("hide", "tokens");
+  ed.win.window.__ccqLayout("save");
   await tick();
   const saved = JSON.parse([...edStore.map.values()][0]);
   check("save: persists order and hidden set", saved.hidden.indexOf("tokens") >= 0, JSON.stringify(saved));
@@ -751,8 +751,8 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   await reload.fire("timeout");
   await tick();
   check("reload: stored layout is restored on next injection",
-    reload.win.window.__goatLayout().hidden.indexOf("tokens") >= 0,
-    JSON.stringify(reload.win.window.__goatLayout().hidden));
+    reload.win.window.__ccqLayout().hidden.indexOf("tokens") >= 0,
+    JSON.stringify(reload.win.window.__ccqLayout().hidden));
 
   // ---- 16. host theme inheritance ----
   const lightWorld = composerDoc("zh-Hans");
@@ -764,9 +764,9 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   });
   await light.fire("timeout");
   await tick();
-  const lightWidget = findById(lightWorld.doc.documentElement, "goat-gauge-widget");
+  const lightWidget = findById(lightWorld.doc.documentElement, "command-code-quota-widget");
   check("theme: accent inherits the host --primary",
-    lightWidget.style["--goat-accent"] === "#2f6fed", String(lightWidget.style["--goat-accent"]));
+    lightWidget.style["--ccq-accent"] === "#2f6fed", String(lightWidget.style["--ccq-accent"]));
   check("theme: light host reports light", lightWidget.dataset.dark === "0", lightWidget.dataset.dark);
 
   const darkWorld = composerDoc("zh-Hans");
@@ -778,13 +778,13 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   });
   await dark.fire("timeout");
   await tick();
-  const darkWidget = findById(darkWorld.doc.documentElement, "goat-gauge-widget");
+  const darkWidget = findById(darkWorld.doc.documentElement, "command-code-quota-widget");
   check("theme: dark host reports dark", darkWidget.dataset.dark === "1", darkWidget.dataset.dark);
   darkWorld.doc.documentElement.attrs["data-theme"] = "light";
   dark.fireHeartbeat();
   await tick();
   check("theme: host theme switch is picked up without re-injection",
-    findById(darkWorld.doc.documentElement, "goat-gauge-widget").dataset.dark === "0");
+    findById(darkWorld.doc.documentElement, "command-code-quota-widget").dataset.dark === "0");
 
   // ---- 17. a metric the user took off the board must keep its slot ----
   // Membership is constant now (every kept metric renders, dash or not), so the
@@ -795,7 +795,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   const gap = run({ doc: gapWorld.doc, electronAPI: { accountOverview: async () => OVERVIEW }, storage: gapStore });
   await gap.fire("timeout");
   await tick();
-  gap.win.window.__goatUpdate({
+  gap.win.window.__ccqUpdate({
     version: VERSION,
     server_time: Date.now(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
@@ -803,7 +803,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     projections: { five_hour: { burn_per_hour: 4.76, verdict: "before_reset" } },
   });
   await tick();
-  const gapWidget = findById(gapWorld.doc.documentElement, "goat-gauge-widget");
+  const gapWidget = findById(gapWorld.doc.documentElement, "command-code-quota-widget");
   // The stub only understands simple selectors, so filter in JS.
   const rendered = [...gapWidget.shadowRoot.getElementById("row").querySelectorAll(".chip")]
     .map((c) => c.attrs["data-metric"]).filter((id) => id && id !== "waiting");
@@ -811,14 +811,14 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     rendered.length === 11 && rendered.includes("ctx") && rendered.includes("rate"),
     rendered.join(","));
 
-  gap.win.window.__goatLayout("hide", "avg");
-  gap.win.window.__goatLayout("edit");
+  gap.win.window.__ccqLayout("hide", "avg");
+  gap.win.window.__ccqLayout("edit");
   await tick();
   const onBoard = [...gapWidget.shadowRoot.getElementById("row").querySelectorAll(".chip")]
     .map((c) => c.attrs["data-metric"]).filter((id) => id && id !== "avg");
-  gap.win.window.__goatLayout("commit", onBoard);
+  gap.win.window.__ccqLayout("commit", onBoard);
   await tick();
-  const afterCommit = gap.win.window.__goatLayout().order;
+  const afterCommit = gap.win.window.__ccqLayout().order;
   check("commit: a hidden metric keeps the slot it had",
     afterCommit.indexOf("avg") === 10 && afterCommit.length === 11, afterCommit.join(","));
   check("commit: the metrics on screen took the committed order",
@@ -833,7 +833,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   });
   await envelopeRun.fire("timeout");
   await tick();
-  const boxedWidget = findById(boxed.doc.documentElement, "goat-gauge-widget");
+  const boxedWidget = findById(boxed.doc.documentElement, "command-code-quota-widget");
   const boxedRow = boxedWidget && boxedWidget.shadow.getElementById("row").innerHTML;
   check("envelope: mounts from a {success, overview} reply", boxedWidget);
   check("envelope: quota reads through the envelope", /5h/.test(boxedRow || ""), String(boxedRow).slice(0, 70));
@@ -849,7 +849,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   hiddenRun.fireHeartbeat();
   await tick();
   check("visibility: a hidden composer is not an anchor",
-    !findById(hiddenWorld.doc.documentElement, "goat-gauge-widget"));
+    !findById(hiddenWorld.doc.documentElement, "command-code-quota-widget"));
 
   const twinWorld = composerDoc();
   const twin = new El("div");
@@ -865,7 +865,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   twinRun.fireHeartbeat();
   await tick();
   check("ambiguity: two visible composers mount nothing rather than guess",
-    !findById(twinWorld.doc.documentElement, "goat-gauge-widget"));
+    !findById(twinWorld.doc.documentElement, "command-code-quota-widget"));
 
   // ---- a null from the server is absence, not a measured zero ----
   const zeroWorld = composerDoc();
@@ -875,8 +875,8 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   });
   await zeroRun.fire("timeout");
   await tick();
-  const zeroWidget = findById(zeroWorld.doc.documentElement, "goat-gauge-widget");
-  const accepted = zeroRun.win.window.__goatUpdate({
+  const zeroWidget = findById(zeroWorld.doc.documentElement, "command-code-quota-widget");
+  const accepted = zeroRun.win.window.__ccqUpdate({
     version: VERSION,
     rates: { hit_rate_pct: null, tokens_per_sec: null, requests_per_min: null },
     projections: { five_hour: { burn_per_hour: null } },
@@ -900,7 +900,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     doc: covered.doc,
     electronAPI: { accountOverview: async () => ({ success: true, overview: OVERVIEW }) },
   });
-  const coveredNode = findById(covered.doc.documentElement, "goat-gauge-widget");
+  const coveredNode = findById(covered.doc.documentElement, "command-code-quota-widget");
   check("occlusion: a real hit on a host control hides the bar",
     coveredNode && coveredNode.dataset.layout === "blocked",
     coveredNode && coveredNode.dataset.layout);
@@ -912,12 +912,12 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   twinButton.className = "send";
   clear.feed.append(twinButton);
   // Same geometry as the covered case; the only difference is who owns the point.
-  clear.doc.documentElement._hitAt = () => findById(clear.doc.documentElement, "goat-gauge-widget");
+  clear.doc.documentElement._hitAt = () => findById(clear.doc.documentElement, "command-code-quota-widget");
   run({
     doc: clear.doc,
     electronAPI: { accountOverview: async () => ({ success: true, overview: OVERVIEW }) },
   });
-  const clearNode = findById(clear.doc.documentElement, "goat-gauge-widget");
+  const clearNode = findById(clear.doc.documentElement, "command-code-quota-widget");
   check("occlusion: a rectangle the bar is merely painted over keeps it visible",
     clearNode && clearNode.inert === false && clearNode.dataset.layout !== "blocked",
     clearNode && `${clearNode.dataset.layout}/${clearNode.inert}`);
@@ -928,7 +928,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   // back, and that became the user's saved layout. Both ends have to refuse it.
   const poisonStore = fakeStorage();
   poisonStore.setItem(
-    "goat-gauge-layout-v2",
+    "command-code-quota-layout-v2",
     JSON.stringify({
       order: ["five", "week", "week", "month", "ctx", "burn", "cache", "rate", "requests", "tokens", "cost", "avg"],
       hidden: ["cache", "cache"],
@@ -942,7 +942,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   });
   await heal.fire("timeout");
   await tick();
-  const healed = heal.win.window.__goatLayout();
+  const healed = heal.win.window.__ccqLayout();
   check("storage: a duplicated order entry is read once",
     healed.order.length === 11 && new Set(healed.order).size === 11, healed.order.join(","));
   check("storage: a duplicated hidden entry is read once",
@@ -955,21 +955,21 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   });
   await commitRun.fire("timeout");
   await tick();
-  const beforeCommit = commitRun.win.window.__goatLayout().order.join(",");
+  const beforeCommit = commitRun.win.window.__ccqLayout().order.join(",");
   // A row holding week twice and no month: somebody else's write, not a request.
-  commitRun.win.window.__goatLayout("commit",
+  commitRun.win.window.__ccqLayout("commit",
     ["five", "week", "week", "ctx", "burn", "cache", "rate", "requests", "tokens", "cost", "avg"]);
   await tick();
   check("commit: a duplicated or missing metric in the row is never baked in",
-    commitRun.win.window.__goatLayout().order.join(",") === beforeCommit,
-    commitRun.win.window.__goatLayout().order.join(","));
-  commitRun.win.window.__goatLayout("commit",
+    commitRun.win.window.__ccqLayout().order.join(",") === beforeCommit,
+    commitRun.win.window.__ccqLayout().order.join(","));
+  commitRun.win.window.__ccqLayout("commit",
     ["avg", "cost", "tokens", "requests", "rate", "cache", "burn", "ctx", "month", "week", "five"]);
   await tick();
   check("commit: a genuine full reorder is still accepted",
-    commitRun.win.window.__goatLayout().order.join(",") ===
+    commitRun.win.window.__ccqLayout().order.join(",") ===
       "avg,cost,tokens,requests,rate,cache,burn,ctx,month,week,five",
-    commitRun.win.window.__goatLayout().order.join(","));
+    commitRun.win.window.__ccqLayout().order.join(","));
 
   const failed = results.filter((r) => !r.ok);
   for (const r of results) {
@@ -1011,7 +1011,7 @@ class WidgetBehaviourTestCase(unittest.TestCase):
 
     def test_widget_declares_its_contract(self) -> None:
         source = WIDGET.read_text(encoding="utf-8")
-        for name in ("__goatUpdate", "__goatProbe", "__goatDispose", "__goatWidgetVersion"):
+        for name in ("__ccqUpdate", "__ccqProbe", "__ccqDispose", "__ccqWidgetVersion"):
             self.assertIn(name, source, name)
 
     def test_widget_anchors_on_stable_semantic_classes(self) -> None:

@@ -128,17 +128,17 @@ class CcSwitchTestCase(unittest.TestCase):
 class BrowserSessionRestoreTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self._previous_data = os.environ.get("GOATGAUGE_DATA")
+        self._previous_data = os.environ.get("COMMANDCODE_QUOTA_DATA")
         self._previous_cc = os.environ.get("CC_SWITCH_DB")
         self._previous_env_key = os.environ.get("COMMAND_CODE_API_KEY")
-        os.environ["GOATGAUGE_DATA"] = self._tmp.name
+        os.environ["COMMANDCODE_QUOTA_DATA"] = self._tmp.name
         # Keep the test hermetic: no CC Switch database, no ambient API key.
         os.environ["CC_SWITCH_DB"] = str(Path(self._tmp.name) / "absent.db")
         os.environ["COMMAND_CODE_API_KEY"] = ""
 
     def tearDown(self) -> None:
         for name, previous in (
-            ("GOATGAUGE_DATA", self._previous_data),
+            ("COMMANDCODE_QUOTA_DATA", self._previous_data),
             ("CC_SWITCH_DB", self._previous_cc),
             ("COMMAND_CODE_API_KEY", self._previous_env_key),
         ):

@@ -1,4 +1,4 @@
-"""Inject the GOAT Gauge readout into the Command Code desktop app.
+"""Inject the Command Code Quota readout into the Command Code desktop app.
 
 Command Code ships a page CSP of ``script-src 'self' …``, so injected ``<script>``
 elements are refused. Chrome DevTools Protocol evaluation is not subject to that
@@ -18,6 +18,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+
+from .store import setting
 from pathlib import Path
 from typing import Any, Callable
 
@@ -45,7 +47,7 @@ class InjectError(RuntimeError):
 
 
 def commandcode_profile_dir() -> Path:
-    configured = os.environ.get("GOATGAUGE_CC_PROFILE", "").strip()
+    configured = setting("COMMANDCODE_QUOTA_CC_PROFILE")
     if configured:
         return Path(configured).expanduser().resolve()
     if os.name == "nt":
@@ -200,12 +202,12 @@ def guarded_source(source: str, target: CdpTarget) -> str:
     """Only run in the page we registered for, and never twice in one page."""
     return (
         "(function(){if(" + page_guard(target) + "){return;}"
-        + "if(window.__goatWidgetVersion=="
+        + "if(window.__ccqWidgetVersion=="
         + json.dumps(WIDGET_VERSION)
         + "){return;}"
         # A page still holding an older build has its own heartbeat and observer
         # running; leaving it up would render two boards into one slot.
-        + "if(window.__goatWidgetVersion&&window.__goatDispose){try{window.__goatDispose();}"
+        + "if(window.__ccqWidgetVersion&&window.__ccqDispose){try{window.__ccqDispose();}"
         + "catch(error){}}"
         + source
         + "})()"
@@ -214,7 +216,7 @@ def guarded_source(source: str, target: CdpTarget) -> str:
 
 def update_expression(payload: dict[str, Any]) -> str:
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
-    return f"window.__goatUpdate && window.__goatUpdate({body})"
+    return f"window.__ccqUpdate && window.__ccqUpdate({body})"
 
 
 class WidgetInjector:
@@ -315,7 +317,7 @@ class WidgetInjector:
     def _alive(self, page_id: str) -> bool:
         probe = self.evaluate(
             page_id,
-            "window.__goatProbe && window.__goatProbe()",
+            "window.__ccqProbe && window.__ccqProbe()",
             return_value=True,
         )
         return isinstance(probe, dict) and bool(probe.get("mounted"))
@@ -327,7 +329,7 @@ class WidgetInjector:
         connection = session["connection"]
         try:
             connection.call(
-                "Runtime.evaluate", {"expression": "window.__goatDispose && window.__goatDispose()"}
+                "Runtime.evaluate", {"expression": "window.__ccqDispose && window.__ccqDispose()"}
             )
             if session.get("identifier"):
                 connection.call(
@@ -442,7 +444,7 @@ def detach(profile: Path | None = None) -> dict[str, Any]:
             try:
                 connection.call(
                     "Runtime.evaluate",
-                    {"expression": "window.__goatDispose && window.__goatDispose()"},
+                    {"expression": "window.__ccqDispose && window.__ccqDispose()"},
                 )
                 removed += 1
             finally:
@@ -472,7 +474,7 @@ def start_injection(
         args=(stop_event,),
         kwargs={"interval": interval},
         daemon=True,
-        name="goat-gauge-inject",
+        name="ccq-inject",
     ).start()
     return injector
 

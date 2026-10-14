@@ -34,16 +34,16 @@ def _record(record_id: str, *, cost: float) -> dict[str, object]:
 class UpstreamFallbackTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
-        self._previous_data = os.environ.get("GOATGAUGE_DATA")
-        os.environ["GOATGAUGE_DATA"] = self._tmp.name
+        self._previous_data = os.environ.get("COMMANDCODE_QUOTA_DATA")
+        os.environ["COMMANDCODE_QUOTA_DATA"] = self._tmp.name
         self.service = GaugeService()
 
     def tearDown(self) -> None:
         self.service.store.close()
         if self._previous_data is None:
-            os.environ.pop("GOATGAUGE_DATA", None)
+            os.environ.pop("COMMANDCODE_QUOTA_DATA", None)
         else:
-            os.environ["GOATGAUGE_DATA"] = self._previous_data
+            os.environ["COMMANDCODE_QUOTA_DATA"] = self._previous_data
         self._tmp.cleanup()
 
     def _set_snapshot_usage(self, **usage) -> None:

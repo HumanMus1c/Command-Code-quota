@@ -61,7 +61,7 @@ class OpenChromeLifecycleTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        env = mock.patch.dict(os.environ, {"GOATGAUGE_DATA": self._tmp.name})
+        env = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_DATA": self._tmp.name})
         env.start()
         self.addCleanup(env.stop)
         self.process = mock.Mock()

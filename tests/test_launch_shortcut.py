@@ -62,7 +62,7 @@ class MergeTests(unittest.TestCase):
 
 class InspectTests(unittest.TestCase):
     def test_absent_shortcut_is_reported_not_guessed(self) -> None:
-        directory = Path(tempfile.mkdtemp(prefix="goat-none-"))
+        directory = Path(tempfile.mkdtemp(prefix="ccq-none-"))
         self.addCleanup(shutil.rmtree, directory, True)
         report = launch_shortcut.inspect(directory / "Command Code.lnk",
                                          capture=lambda argv: "")
@@ -80,8 +80,8 @@ class InspectTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("powershell"), "powershell is not installed")
 class ShortcutRoundTripTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.dir = Path(tempfile.mkdtemp(prefix="goat-shortcut-"))
-        self.environment = mock.patch.dict(os.environ, {"GOATGAUGE_DATA": str(self.dir)})
+        self.dir = Path(tempfile.mkdtemp(prefix="ccq-shortcut-"))
+        self.environment = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_DATA": str(self.dir)})
         self.environment.start()
         self.addCleanup(self.environment.stop)
         self.notepad = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "notepad.exe"

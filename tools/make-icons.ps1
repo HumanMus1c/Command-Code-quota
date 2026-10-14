@@ -1,6 +1,6 @@
 ﻿<#
-生成 GOAT Gauge 的应用图标:
-  assets\goat-gauge.ico          给桌面快捷方式用
+生成 Command Code Quota 的应用图标:
+  assets\command-code-quota.ico          给桌面快捷方式用
   app\web\icon-192.png           PWA 图标
   app\web\icon-512.png           PWA 图标
   app\web\icon-maskable-512.png  PWA 自适应图标
@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 $ProjectDir = Split-Path -Parent $PSScriptRoot
 $AssetDir   = Join-Path $ProjectDir 'assets'
 $WebDir     = Join-Path $ProjectDir 'app\web'
-$IcoPath    = Join-Path $AssetDir 'goat-gauge.ico'
+$IcoPath    = Join-Path $AssetDir 'command-code-quota.ico'
 
 Add-Type -AssemblyName System.Drawing
 

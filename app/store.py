@@ -5,11 +5,74 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+
+# The project was called GOAT Gauge before 2026-10-14. Environment variables are
+# external state: a user or a script that sets the old name must not silently get
+# the default directory instead, so the old prefix keeps working for one cycle.
+ENV_PREFIX = "COMMANDCODE_QUOTA_"
+LEGACY_ENV_PREFIX = "GOATGAUGE_"
+DATA_DIRNAME = "CommandCodeQuota"
+LEGACY_DATA_DIRNAME = "GOATGauge"
+_warned_legacy: set[str] = set()
+
+
+def setting(name: str, default: str = "") -> str:
+    """Read ``COMMANDCODE_QUOTA_*``, falling back to the retired ``GOATGAUGE_*`` alias."""
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
+    if name.startswith(ENV_PREFIX):
+        legacy = f"{LEGACY_ENV_PREFIX}{name[len(ENV_PREFIX):]}"
+        alias = os.environ.get(legacy, "").strip()
+        if alias:
+            if legacy not in _warned_legacy:
+                _warned_legacy.add(legacy)
+                print(f"提示：{legacy} 已停用，请改用 {name}（本次仍然生效）。",
+                      file=sys.stderr, flush=True)
+            return alias
+    return default
+
+
+def migrate_legacy_data_dir(base: Path | None = None) -> tuple[str, str]:
+    """Move the old ``GOATGauge`` folder onto the new name once, before anything opens it.
+
+    The directory holds the history database, encrypted credentials, logs and the
+    byte-for-byte ``.lnk`` backups the uninstaller restores - losing it is not a
+    cosmetic rename. Only the default location is touched: an explicit env override
+    means the user picked a directory, and relocating that would be a guess.
+    """
+    if setting("COMMANDCODE_QUOTA_DATA") and base is None:
+        return ("skipped", "env override")
+    if base is None and os.name != "nt":
+        return ("skipped", "posix default")
+    root = base or Path(os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local"))
+    legacy, current = root / LEGACY_DATA_DIRNAME, root / DATA_DIRNAME
+    if not legacy.exists():
+        return ("none", "")
+    if current.exists():
+        return ("conflict", str(legacy))
+    try:
+        os.replace(legacy, current)
+    except OSError as exc:
+        return ("failed", f"{exc}")
+    return ("moved", str(current))
+
+
+def data_dir() -> Path:
+    configured = setting("COMMANDCODE_QUOTA_DATA")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    if os.name == "nt":
+        root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(root) / DATA_DIRNAME
+    return Path.home() / ".local" / "share" / "command-code-quota"
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -21,21 +84,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 }
 
 
-def data_dir() -> Path:
-    configured = os.environ.get("GOATGAUGE_DATA", "").strip()
-    if configured:
-        return Path(configured).expanduser().resolve()
-    if os.name == "nt":
-        root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(root) / "GOATGauge"
-    return Path.home() / ".local" / "share" / "goat-gauge"
-
-
 class Store:
     def __init__(self, path: Path | None = None) -> None:
         self.data_dir = data_dir()
-        self.data_dir.mkdir(parents=True, exist_ok=True)
         self.path = Path(path) if path else self.data_dir / "gauge.db"
+        # Only the directory that actually holds this database is created. Creating
+        # the ambient data directory here planted an empty CommandCodeQuota beside the
+        # user's live one during 2026-10-14 test runs, which then made the brand
+        # migration report a conflict and stop reading their history.
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row

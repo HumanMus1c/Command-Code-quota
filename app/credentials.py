@@ -215,7 +215,7 @@ def _protect_windows(data: bytes) -> bytes:
     crypt32.CryptProtectData.restype = wintypes.BOOL
     if not crypt32.CryptProtectData(
         ctypes.byref(blob_in),
-        "GOAT Gauge credential",
+        "Command Code Quota credential",
         None,
         None,
         None,

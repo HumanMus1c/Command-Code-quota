@@ -1,7 +1,7 @@
 """Tests for proxy-aware HTTP routing.
 
 The dashboard used to freeze whenever a local proxy client (Clash, mihomo)
-started after GOAT Gauge, because ``urllib`` caches its default opener and
+started after Command Code Quota, because ``urllib`` caches its default opener and
 therefore keeps the proxy settings captured at first use.
 """
 

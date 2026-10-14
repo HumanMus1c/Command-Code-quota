@@ -1,12 +1,12 @@
 ﻿<#
-创建 GOAT Gauge 的桌面快捷方式 (可固定到任务栏)。
+创建 Command Code Quota 的桌面快捷方式 (可固定到任务栏)。
 
 用法 (普通 PowerShell, 无需管理员):
     powershell -ExecutionPolicy Bypass -File .\tools\make-shortcut.ps1
 
 可选参数:
-    -Name         快捷方式显示名, 默认 "GOAT Gauge (Chrome)"
-    -SkipIcons    不再生成图标, 直接复用已有 assets\goat-gauge.ico
+    -Name         快捷方式显示名, 默认 "Command Code Quota (Chrome)"
+    -SkipIcons    不再生成图标, 直接复用已有 assets\command-code-quota.ico
 
 说明:
   快捷方式的目标是隐藏窗口的 powershell.exe 而不是 cmd.exe,
@@ -14,7 +14,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Name = 'GOAT Gauge (Chrome)',
+    [string]$Name = 'Command Code Quota (Chrome)',
     [switch]$SkipIcons
 )
 
@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 
 $ProjectDir = Split-Path -Parent $PSScriptRoot
 $LaunchPs1  = Join-Path $ProjectDir 'launch.ps1'
-$IconPath   = Join-Path $ProjectDir 'assets\goat-gauge.ico'
+$IconPath   = Join-Path $ProjectDir 'assets\command-code-quota.ico'
 $MakeIcons  = Join-Path $PSScriptRoot 'make-icons.ps1'
 
 if (-not (Test-Path -LiteralPath $LaunchPs1)) {
@@ -43,7 +43,7 @@ $link.TargetPath       = $PowerShell
 $link.Arguments        = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $LaunchPs1 + '"'
 $link.WorkingDirectory = $ProjectDir
 $link.IconLocation     = "$IconPath,0"
-$link.Description      = 'GOAT Gauge — Command Code GOAT 用量面板'
+$link.Description      = 'Command Code Quota — Command Code GOAT 用量面板'
 $link.WindowStyle      = 7
 $link.Save()
 

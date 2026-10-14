@@ -41,10 +41,10 @@ SET_WIDTH = """(() => {
 })()"""
 
 SAMPLE = """(() => {
-  const node = document.getElementById('goat-gauge-widget');
+  const node = document.getElementById('command-code-quota-widget');
   if (!node) return JSON.stringify({err: 'no-node'});
   const row = node.shadowRoot.getElementById('row');
-  const probe = window.__goatProbe();
+  const probe = window.__ccqProbe();
   const box = row.getBoundingClientRect();
   const tools = row.querySelector('.tools');
   const column = document.querySelector('.cc-composer-host');
@@ -72,7 +72,7 @@ SAMPLE = """(() => {
 })()"""
 
 ARM = """(() => {
-  const row = document.getElementById('goat-gauge-widget').shadowRoot.getElementById('row');
+  const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
   window.__seen = {count: 0, child: 0, attr: 0, style: 0, text: 0, where: []};
   window.__obs && window.__obs.disconnect();
   window.__obs = new MutationObserver((rs) => { rs.forEach((r) => { window.__seen.count++;
@@ -107,13 +107,13 @@ def _runs(samples, key="board"):
 
 FLAP = """(() => {
   window.FLAP_ON = !window.FLAP_ON;
-  const ack = window.__goatUpdate({
-    version: window.__goatWidgetVersion,
+  const ack = window.__ccqUpdate({
+    version: window.__ccqWidgetVersion,
     server_time: Date.now(),
     rates: window.FLAP_ON ? {tokens_per_sec: 40, requests_per_min: 1.5} : {},
     projections: window.FLAP_ON ? {five_hour: {burn_per_hour: 2.5, verdict: "after_reset"}} : {},
   });
-  const row = document.getElementById('goat-gauge-widget').shadowRoot.getElementById('row');
+  const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
   return JSON.stringify([ack, [...row.querySelectorAll('.chip[data-metric]')].map((c) => c.dataset.metric).join('+')]);
 })()"""
 
@@ -148,7 +148,7 @@ def main() -> int:
     if pruned:
         print(f"pruned {pruned} stale harness profile(s)")
     server, port = start_static_server(Path(args.web) if args.web else ROOT / "app" / "web")
-    profile = Path(tempfile.mkdtemp(prefix="goat-height-trace-"))
+    profile = Path(tempfile.mkdtemp(prefix="ccq-height-trace-"))
     process: subprocess.Popen | None = None
     connection: CdpConnection | None = None
     try:
@@ -161,7 +161,7 @@ def main() -> int:
 
         deadline = time.time() + 20
         while time.time() < deadline:
-            raw = evaluate(connection, "JSON.stringify(window.__goatProbe && window.__goatProbe())")
+            raw = evaluate(connection, "JSON.stringify(window.__ccqProbe && window.__ccqProbe())")
             probe = json.loads(raw or "{}")
             if probe.get("mounted") and probe.get("host"):
                 break
@@ -173,7 +173,7 @@ def main() -> int:
         if args.width:
             print("column width set to", evaluate(connection, SET_WIDTH % (json.dumps(True), json.dumps(args.width))))
         if args.edit:
-            evaluate(connection, "window.__goatLayout('edit')")
+            evaluate(connection, "window.__ccqLayout('edit')")
         time.sleep(1.5)
 
         print("arming", evaluate(connection, ARM))
@@ -192,15 +192,15 @@ def main() -> int:
             step += 1
             time.sleep(args.step)
         seen = json.loads(evaluate(connection, "JSON.stringify(window.__seen)") or "{}")
-        shapes = json.loads(evaluate(connection, "JSON.stringify(window.__goatProbe().shapeChanges)") or "[]")
-        board_log = json.loads(evaluate(connection, "JSON.stringify(window.__goatProbe().boardLog)") or "[]")
-        board_changes = evaluate(connection, "window.__goatProbe().boardChanges")
+        shapes = json.loads(evaluate(connection, "JSON.stringify(window.__ccqProbe().shapeChanges)") or "[]")
+        board_log = json.loads(evaluate(connection, "JSON.stringify(window.__ccqProbe().boardLog)") or "[]")
+        board_changes = evaluate(connection, "window.__ccqProbe().boardChanges")
     finally:
         shutdown_browser(connection, process, profile)
         server.shutdown()
         server.server_close()
 
-    path = Path(tempfile.gettempdir()) / "goat-height-trace.json"
+    path = Path(tempfile.gettempdir()) / "ccq-height-trace.json"
     path.write_text(json.dumps({"samples": samples, "seen": seen}, ensure_ascii=False, indent=1), encoding="utf-8")
 
     heights = [s["height"] for s in samples]

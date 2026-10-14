@@ -1,4 +1,4 @@
-/* GOAT Gauge service worker: 仅用于让 Chrome 识别为可安装应用。
+/* Command Code Quota service worker: 仅用于让 Chrome 识别为可安装应用。
    不做离线缓存, 所有请求直接走本地服务, 避免展示过期用量数据。 */
 
 self.addEventListener("install", () => {

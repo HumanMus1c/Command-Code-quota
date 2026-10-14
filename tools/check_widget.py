@@ -135,7 +135,12 @@ def shutdown_browser(
     print(f"WARN  harness profile survived cleanup: {profile}", file=sys.stderr)
 
 
-HARNESS_PREFIXES = ("goat-widget-harness-", "goat-height-trace-")
+HARNESS_PREFIXES = ("ccq-widget-harness-", "ccq-height-trace-")
+# The brand was GOAT Gauge before 2026-10-14: machines that already carry those
+# profiles must still be swept, or the rename silently un-arms the guard that keeps
+# a hard-killed run from accumulating browsers.
+LEGACY_HARNESS_PREFIXES = ("goat-widget-harness-", "goat-height-trace-")
+SWEEP_GLOBS = ("ccq-*", "goat-*")
 STALE_AFTER_SECONDS = 6 * 3600
 
 
@@ -166,9 +171,13 @@ def prune_stale_profiles() -> int:
     """
     temp_root = Path(tempfile.gettempdir())
     quiet_since = time.time() - STALE_AFTER_SECONDS
+    prefixes = HARNESS_PREFIXES + LEGACY_HARNESS_PREFIXES
+    candidates = sorted(
+        path for pattern in SWEEP_GLOBS for path in temp_root.glob(pattern)
+    )
     removed = 0
-    for candidate in sorted(temp_root.glob("goat-*")):
-        if not candidate.name.startswith(HARNESS_PREFIXES) or not candidate.is_dir():
+    for candidate in candidates:
+        if not candidate.name.startswith(prefixes) or not candidate.is_dir():
             continue
         try:
             if candidate.stat().st_mtime > quiet_since:
@@ -233,7 +242,7 @@ class Harness:
 
 ARM = """
 (() => {
-  const node = document.getElementById('goat-gauge-widget');
+  const node = document.getElementById('command-code-quota-widget');
   if (!node) return 'not-mounted';
   const row = node.shadowRoot.getElementById('row');
   window.__seen = {count: 0, text: 0, style: 0, child: 0, attr: 0, age: 0, where: []};
@@ -269,7 +278,7 @@ READ = "JSON.stringify(window.__seen)"
 
 VALUE = """
 (() => {
-  const row = document.getElementById('goat-gauge-widget').shadowRoot.getElementById('row');
+  const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
   const five = row.querySelector('[data-metric=five]');
   return JSON.stringify({
     value: five ? (five.querySelector('em') || {}).textContent : null,
@@ -280,7 +289,7 @@ VALUE = """
 
 TAG = """
 (() => {
-  const row = document.getElementById('goat-gauge-widget').shadowRoot.getElementById('row');
+  const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
   [...row.children].forEach((child, index) => { child.__slot = index; });
   return row.children.length;
 })()
@@ -288,14 +297,14 @@ TAG = """
 
 SURVIVED = """
 (() => {
-  const row = document.getElementById('goat-gauge-widget').shadowRoot.getElementById('row');
+  const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
   return JSON.stringify([...row.children].map((child, index) => child.__slot === index));
 })()
 """
 
 COLORS = """
 (() => {
-  const row = document.getElementById('goat-gauge-widget').shadowRoot.getElementById('row');
+  const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
   const dot = row.querySelector('.chip.dot i');
   const fill = row.querySelector('.bar > i');
   const clear = (value) => !value || value === 'rgba(0, 0, 0, 0)' || value === 'transparent';
@@ -310,7 +319,7 @@ COLORS = """
 
 CTX = """
 (() => {
-  const row = document.getElementById('goat-gauge-widget').shadowRoot.getElementById('row');
+  const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
   const chip = row.querySelector('[data-metric=ctx]');
   if (!chip) return JSON.stringify({present: false});
   const bar = chip.querySelector('[role=progressbar]');
@@ -324,13 +333,13 @@ CTX = """
 })()
 """
 
-PROBE = "JSON.stringify(window.__goatProbe())"
+PROBE = "JSON.stringify(window.__ccqProbe())"
 
-SHAPES = "JSON.stringify((window.__goatProbe().shapeChanges || []).slice(0,2))"
+SHAPES = "JSON.stringify((window.__ccqProbe().shapeChanges || []).slice(0,2))"
 
 CLIP = """
 (() => {
-  const node = document.getElementById('goat-gauge-widget');
+  const node = document.getElementById('command-code-quota-widget');
   const row = node.shadowRoot.getElementById('row');
   const last = row.lastElementChild;
   const box = row.getBoundingClientRect();
@@ -348,8 +357,8 @@ CLIP = """
 
 # Push derived data in, then let it lapse: the chip that leaves the board is worth
 # tens of pixels of re-flow, which is the height jitter that was reported.
-PUSH_RATE = """((on) => JSON.stringify(window.__goatUpdate({
-  version: window.__goatWidgetVersion,
+PUSH_RATE = """((on) => JSON.stringify(window.__ccqUpdate({
+  version: window.__ccqWidgetVersion,
   server_time: Date.now(),
   rates: on ? {tokens_per_sec: 40, requests_per_min: 1.5} : {},
   projections: on ? {five_hour: {burn_per_hour: 2.5, verdict: "after_reset"}} : {},
@@ -357,7 +366,7 @@ PUSH_RATE = """((on) => JSON.stringify(window.__goatUpdate({
 
 GEOMETRY = """
 (() => {
-  const row = document.getElementById('goat-gauge-widget').shadowRoot.getElementById('row');
+  const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
   return JSON.stringify({
     height: row.clientHeight,
     board: [...row.querySelectorAll('.chip[data-metric]')].map((c) => c.dataset.metric).join('+'),
@@ -386,9 +395,9 @@ WIDEN = """
 
 SHED = """
 (() => {
-  const node = document.getElementById('goat-gauge-widget');
+  const node = document.getElementById('command-code-quota-widget');
   const row = node.shadowRoot.getElementById('row');
-  const probe = window.__goatProbe();
+  const probe = window.__ccqProbe();
   return JSON.stringify({
     layout: node.dataset.layout,
     level: probe.shedLevel,
@@ -403,7 +412,7 @@ SHED = """
 # so a keyed/guarded renderer must rewrite only that chip.
 MOVE_ONE = """
 (() => {
-  const base = window.__goatProbe;
+  const base = window.__ccqProbe;
   const original = window.electronAPI.accountOverview;
   window.electronAPI.accountOverview = async () => {
     const reply = await original();
@@ -419,17 +428,17 @@ MOVE_ONE = """
 # chip under the pointer, the release outside the board, the neighbours' movement.
 DRIVE = """
 (() => {
-  const node = document.getElementById('goat-gauge-widget');
+  const node = document.getElementById('command-code-quota-widget');
   const row = node.shadowRoot.getElementById('row');
   window.__fires = [];
   window.__animateCalls = 0;
-  if (!Element.prototype.__goatAnimateProbe) {
+  if (!Element.prototype.__ccqAnimateProbe) {
     const original = Element.prototype.animate;
     Element.prototype.animate = function (...args) {
       window.__animateCalls += 1;
       return original.apply(this, args);
     };
-    Element.prototype.__goatAnimateProbe = true;
+    Element.prototype.__ccqAnimateProbe = true;
   }
   window.__drag = {
     tag(id) {
@@ -492,18 +501,18 @@ DRIVE = """
 REINJECT = """
 (async () => {
   const src = await (await fetch('/widget.js')).text();
-  document.getElementById('goat-gauge-widget').remove();
+  document.getElementById('command-code-quota-widget').remove();
   (0, eval)(src);
-  return document.querySelectorAll('#goat-gauge-widget').length;
+  return document.querySelectorAll('#command-code-quota-widget').length;
 })()
 """
 
 # What the board must always equal: the ids the layout renders, in that order.
 MEMBERSHIP = """
 JSON.stringify((() => {
-  const node = document.getElementById('goat-gauge-widget');
+  const node = document.getElementById('command-code-quota-widget');
   const row = node.shadowRoot.getElementById('row');
-  const probe = window.__goatProbe();
+  const probe = window.__ccqProbe();
   const kept = probe.metrics.order.filter((id) => probe.metrics.hidden.indexOf(id) < 0);
   const drawn = [...row.querySelectorAll('.chip[data-metric]')].map((c) => c.dataset.metric);
   return { kept, drawn, dots: row.querySelectorAll('.chip.dot').length };
@@ -561,7 +570,7 @@ def main() -> int:
     if pruned:
         print(f"pruned {pruned} stale harness profile(s)")
     server, port = start_static_server(web_root)
-    profile = Path(tempfile.mkdtemp(prefix="goat-widget-harness-"))
+    profile = Path(tempfile.mkdtemp(prefix="ccq-widget-harness-"))
     process: subprocess.Popen | None = None
     connection: CdpConnection | None = None
     results: list[tuple[str, bool, str]] = []
@@ -698,9 +707,9 @@ def main() -> int:
         # The reported collapse: leaving the editor used to leave data-layout
         # "editing" behind, which matches no tier rule, so the row fell back to
         # nowrap + overflow hidden and painted the tail outside its own box.
-        harness.evaluate("window.__goatLayout('edit')")
+        harness.evaluate("window.__ccqLayout('edit')")
         time.sleep(0.5)
-        harness.evaluate("window.__goatLayout('cancel')")
+        harness.evaluate("window.__ccqLayout('cancel')")
         time.sleep(1.0)
         after_edit = json.loads(harness.evaluate(CLIP) or "{}")
         results.append((
@@ -710,7 +719,7 @@ def main() -> int:
         ))
 
         # ---- the drag, driven with real pointer events ----
-        harness.evaluate("window.__goatLayout('edit')")
+        harness.evaluate("window.__ccqLayout('edit')")
         time.sleep(0.5)
         harness.evaluate(DRIVE)
         start = json.loads(harness.evaluate("window.__drag.snap()"))
@@ -790,7 +799,7 @@ def main() -> int:
                         "hover": hovered.get("held")})
             + f" {released.get('order')} -> {hovered.get('order')}",
         ))
-        harness.evaluate("window.__goatLayout('save')")
+        harness.evaluate("window.__ccqLayout('save')")
         time.sleep(0.6)
         calm = json.loads(harness.evaluate("window.__drag.snap()"))
         results.append((
@@ -807,9 +816,9 @@ def main() -> int:
         # can catch either painter, so membership is watched across a poll.
         copies = harness.evaluate(REINJECT, await_promise=True)
         time.sleep(1.0)
-        harness.evaluate("window.__goatLayout('edit')")
-        harness.evaluate("window.__goatLayout('hide', 'cache')")
-        harness.evaluate("window.__goatLayout('save')")
+        harness.evaluate("window.__ccqLayout('edit')")
+        harness.evaluate("window.__ccqLayout('hide', 'cache')")
+        harness.evaluate("window.__ccqLayout('save')")
         samples = [json.loads(harness.evaluate(MEMBERSHIP))]
         # Any surviving closure still has a resize listener that renders on demand,
         # so waking the window is what proves there is only one painter: the stale

@@ -166,14 +166,14 @@ class SourceWrappingTestCase(unittest.TestCase):
     def test_guard_checks_origin_and_version(self) -> None:
         wrapped = guarded_source("void 0;", make_target())
         self.assertIn('location.origin!=="https://app.commandcode.ai"', wrapped)
-        self.assertIn("window.__goatWidgetVersion", wrapped)
+        self.assertIn("window.__ccqWidgetVersion", wrapped)
 
     def test_a_stale_build_is_disposed_before_the_new_one_runs(self) -> None:
         # Two copies of the script in one page means two heartbeats rendering into
         # the same slot, so the older build has to be torn down first.
         wrapped = guarded_source("void 0;", make_target())
-        self.assertIn("window.__goatDispose()", wrapped)
-        self.assertLess(wrapped.index("window.__goatDispose()"), wrapped.index("void 0;"))
+        self.assertIn("window.__ccqDispose()", wrapped)
+        self.assertLess(wrapped.index("window.__ccqDispose()"), wrapped.index("void 0;"))
 
     def test_file_pages_guard_on_protocol_because_origin_is_null(self) -> None:
         # Chrome reports location.origin === "null" for file:// documents; an
@@ -192,7 +192,7 @@ class SourceWrappingTestCase(unittest.TestCase):
 
     def test_widget_source_is_loadable(self) -> None:
         source = widget_source()
-        self.assertIn("__goatUpdate", source)
+        self.assertIn("__ccqUpdate", source)
         self.assertIn("cc-composer", source)
 
     def test_payload_cannot_break_out_of_the_expression(self) -> None:
@@ -379,7 +379,7 @@ class InjectorLifecycleTestCase(unittest.TestCase):
         injector._sessions["p1"] = {"connection": connection, "identifier": "7", "target": make_target()}
         injector.push(self.payload())
         expression = connection.calls[-1][1].get("expression", "")
-        self.assertTrue(str(expression).startswith("window.__goatUpdate"))
+        self.assertTrue(str(expression).startswith("window.__ccqUpdate"))
         self.assertIn("requests_per_min", str(expression))
 
     def test_snapshot_passes_the_builder_payload_through(self) -> None:
@@ -395,7 +395,7 @@ class InjectorLifecycleTestCase(unittest.TestCase):
         self.assertIn("store closed", injector.last_error)
 
     def test_pushed_payload_carries_the_expected_version(self) -> None:
-        # A payload without a version is silently dropped by __goatUpdate, so
+        # A payload without a version is silently dropped by __ccqUpdate, so
         # the builder itself must tag it.
         class Service:
             def live(self) -> dict[str, object]:

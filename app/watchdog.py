@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from .store import setting
 from .inject import (
     CdpConnection,
     InjectError,
@@ -51,12 +52,12 @@ ACCOUNT_HASH = re.compile(r"^[0-9a-f]{12}$")
 
 
 def runtime_dir() -> Path:
-    """Where the lock and the probe self-report live (``GOATGAUGE_DATA`` overrides)."""
-    configured = os.environ.get("GOATGAUGE_DATA", "").strip()
+    """Where the lock and the probe self-report live (``COMMANDCODE_QUOTA_DATA`` overrides)."""
+    configured = setting("COMMANDCODE_QUOTA_DATA")
     if configured:
         return Path(configured).expanduser().resolve()
     root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    return Path(root) / "GOATGauge"
+    return Path(root) / "CommandCodeQuota"
 
 
 def _capture(argv: list[str]) -> str:
@@ -344,7 +345,7 @@ def probe_host(
 
 def find_host_exe() -> str | None:
     """Prefer an override, then the running process, then the uninstall registry."""
-    override = os.environ.get("GOATGAUGE_HOST_EXE", "").strip()
+    override = setting("COMMANDCODE_QUOTA_HOST_EXE")
     if override and os.path.isfile(override):
         return override
     try:

@@ -1034,7 +1034,7 @@ class GaugeService:
             threading.Thread(
                 target=self._refresh_safely,
                 daemon=True,
-                name="goat-gauge-refresh",
+                name="ccq-refresh",
             ).start()
 
     def _refresh_safely(self) -> None:
@@ -1056,7 +1056,7 @@ class GaugeService:
         self._background_thread = threading.Thread(
             target=loop,
             daemon=True,
-            name="goat-gauge-background",
+            name="ccq-background",
         )
         self._background_thread.start()
 
@@ -1139,7 +1139,7 @@ def _read_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
 
 
 class GaugeHandler(BaseHTTPRequestHandler):
-    server_version = "GOATGauge/0.1"
+    server_version = "CommandCodeQuota/0.1"
 
     @property
     def service(self) -> GaugeService:
@@ -1315,7 +1315,7 @@ class GaugeHandler(BaseHTTPRequestHandler):
             threading.Thread(
                 target=self.service.request_stop,
                 daemon=True,
-                name="goat-gauge-quit",
+                name="ccq-quit",
             ).start()
             return
 
@@ -1337,7 +1337,7 @@ def start_server(
     _server_thread = threading.Thread(
         target=_server.serve_forever,
         daemon=True,
-        name="goat-gauge-http",
+        name="ccq-http",
     )
     _server_thread.start()
     bound_host, bound_port = _server.server_address[:2]
@@ -1390,7 +1390,7 @@ def run_foreground(*, host: str, port: int, demo: bool, inject: bool = False,
                 f"\n  宿主配置目录: {profile}",
                 flush=True,
             )
-    print(f"GOAT Gauge: http://{bound_host}:{bound_port}/", flush=True)
+    print(f"Command Code Quota: http://{bound_host}:{bound_port}/", flush=True)
     print("Press Ctrl+C to stop.", flush=True)
     try:
         # /api/quit sets the stop flag; sleeping forever in this loop would keep the

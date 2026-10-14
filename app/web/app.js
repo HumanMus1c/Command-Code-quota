@@ -1320,7 +1320,7 @@ async function openOfficialUsage() {
 }
 
 async function quitApp() {
-  if (!window.confirm("退出 GOAT Gauge 和本地服务？")) {
+  if (!window.confirm("退出 Command Code Quota 和本地服务？")) {
     return;
   }
   try {
@@ -1340,7 +1340,7 @@ async function installAsApp() {
   try {
     const choice = await installPrompt.userChoice;
     if (choice && choice.outcome === "accepted") {
-      showToast("安装完成，可从开始菜单或任务栏固定 GOAT Gauge");
+      showToast("安装完成，可从开始菜单或任务栏固定 Command Code Quota");
     }
   } catch {
     // 用户取消安装时无需提示
@@ -1374,7 +1374,17 @@ function showToast(message, level = "success") {
 }
 
 function applyInitialTheme() {
-  const saved = localStorage.getItem("goat-gauge-theme-v2");
+  const THEME_KEY = "command-code-quota-theme-v2";
+  let saved = localStorage.getItem(THEME_KEY);
+  if (saved !== "light" && saved !== "dark") {
+    // The project was GOAT Gauge before 2026-10-14: keep the theme the user picked
+    // instead of silently dropping them back to light on the first run of the new name.
+    const previous = localStorage.getItem("goat-gauge-theme-v2");
+    if (previous === "light" || previous === "dark") {
+      saved = previous;
+      localStorage.setItem(THEME_KEY, previous);
+    }
+  }
   const theme = saved === "light" || saved === "dark" ? saved : "light";
   document.documentElement.dataset.theme = theme;
 }
@@ -1382,7 +1392,7 @@ function applyInitialTheme() {
 function toggleTheme() {
   const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
-  localStorage.setItem("goat-gauge-theme-v2", next);
+  localStorage.setItem("command-code-quota-theme-v2", next);
 }
 
 function numberOrNull(value) {
@@ -1586,5 +1596,5 @@ window.addEventListener("appinstalled", () => {
   if (button) {
     button.hidden = true;
   }
-  showToast("GOAT Gauge 已安装为桌面应用");
+  showToast("Command Code Quota 已安装为桌面应用");
 });

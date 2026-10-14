@@ -176,7 +176,7 @@
         const payload = await response.json();
         window.__hostTheme = payload?.host?.theme || "";
         syncTheme();
-        const result = window.__goatUpdate?.({ ...payload, version: window.__goatWidgetVersion });
+        const result = window.__ccqUpdate?.({ ...payload, version: window.__ccqWidgetVersion });
         document.getElementById("push-note").textContent =
           "本机服务 /api/live 已推入：生成速度、消耗率与命中率均为真实计算" +
           (result?.ok ? "（读数条已确认，mounted=" + result.mounted + "）" : "（读数条未确认：" + JSON.stringify(result) + "）");
@@ -196,7 +196,7 @@
      * host app reports through the injector > light. The system colour scheme is
      * deliberately not a tier: this page mirrors Command Code, not the OS, and
      * the host keeps its own theme setting independent of the OS. */
-    const THEME_KEY = "goat-preview-theme";
+    const THEME_KEY = "ccq-preview-theme";
     const URL_THEME = (() => {
       const value = new URLSearchParams(location.search).get("theme");
       return value === "light" || value === "dark" ? value : "";
@@ -281,11 +281,11 @@
       // Sampled inside the page so the observation cannot race the tool calls.
       window.__lateLog.composerAtInject = Boolean(document.querySelector(".cc-composer"));
       setTimeout(() => {
-        window.__lateLog.widgetAt500ms = Boolean(document.getElementById("goat-gauge-widget"));
+        window.__lateLog.widgetAt500ms = Boolean(document.getElementById("command-code-quota-widget"));
       }, 500);
       setTimeout(() => document.body.append(feed), 2500);
       setTimeout(() => {
-        window.__lateLog.widgetAt6s = Boolean(document.getElementById("goat-gauge-widget"));
+        window.__lateLog.widgetAt6s = Boolean(document.getElementById("command-code-quota-widget"));
       }, 6000);
     }
   </script>

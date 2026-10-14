@@ -88,9 +88,9 @@ class OwnershipTests(unittest.TestCase):
 
 class RuntimeDirTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.dir = Path(tempfile.mkdtemp(prefix="goat-watchdog-"))
+        self.dir = Path(tempfile.mkdtemp(prefix="ccq-watchdog-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        self.environment = mock.patch.dict(os.environ, {"GOATGAUGE_DATA": str(self.dir)})
+        self.environment = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_DATA": str(self.dir)})
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
@@ -101,7 +101,7 @@ class RuntimeDirTests(unittest.TestCase):
         self.assertEqual([leftover.name for leftover in path.parent.iterdir()], ["state.json"])
 
     def test_writing_outside_the_runtime_dir_is_refused(self) -> None:
-        outside = self.dir.parent / f"goat-escape-{self.dir.name}.json"
+        outside = self.dir.parent / f"ccq-escape-{self.dir.name}.json"
         with self.assertRaises(ValueError):
             watchdog.write_json_atomic(outside, {"x": 1})
         self.assertFalse(outside.exists())
@@ -132,9 +132,9 @@ class RuntimeDirTests(unittest.TestCase):
 
 class InjectLockTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.dir = Path(tempfile.mkdtemp(prefix="goat-injectlock-"))
+        self.dir = Path(tempfile.mkdtemp(prefix="ccq-injectlock-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        environment = mock.patch.dict(os.environ, {"GOATGAUGE_DATA": str(self.dir)})
+        environment = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_DATA": str(self.dir)})
         environment.start()
         self.addCleanup(environment.stop)
 
@@ -150,9 +150,9 @@ class InjectLockTests(unittest.TestCase):
 
 class InjectModeTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.dir = Path(tempfile.mkdtemp(prefix="goat-injectmode-"))
+        self.dir = Path(tempfile.mkdtemp(prefix="ccq-injectmode-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        environment = mock.patch.dict(os.environ, {"GOATGAUGE_DATA": str(self.dir)})
+        environment = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_DATA": str(self.dir)})
         environment.start()
         self.addCleanup(environment.stop)
 
@@ -187,9 +187,9 @@ class FakeInjector:
 
 class FollowTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.dir = Path(tempfile.mkdtemp(prefix="goat-follow-"))
+        self.dir = Path(tempfile.mkdtemp(prefix="ccq-follow-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        self.environment = mock.patch.dict(os.environ, {"GOATGAUGE_DATA": str(self.dir)})
+        self.environment = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_DATA": str(self.dir)})
         self.environment.start()
         self.addCleanup(self.environment.stop)
         self.profile = self.dir / "profile"
@@ -310,7 +310,7 @@ class FollowTests(unittest.TestCase):
 
 class LaunchTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.profile = Path(tempfile.mkdtemp(prefix="goat-profile-"))
+        self.profile = Path(tempfile.mkdtemp(prefix="ccq-profile-"))
         self.addCleanup(shutil.rmtree, self.profile, True)
 
     def test_running_without_a_port_refuses_to_restart_the_session(self) -> None:
@@ -347,12 +347,12 @@ class LaunchTests(unittest.TestCase):
 
 class ProbeTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.dir = Path(tempfile.mkdtemp(prefix="goat-probe-"))
+        self.dir = Path(tempfile.mkdtemp(prefix="ccq-probe-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        self.environment = mock.patch.dict(os.environ, {"GOATGAUGE_DATA": str(self.dir)})
+        self.environment = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_DATA": str(self.dir)})
         self.environment.start()
         self.addCleanup(self.environment.stop)
-        self.profile = Path(tempfile.mkdtemp(prefix="goat-probe-profile-"))
+        self.profile = Path(tempfile.mkdtemp(prefix="ccq-probe-profile-"))
         self.addCleanup(shutil.rmtree, self.profile, True)
 
     def test_only_shapes_and_a_hash_are_written(self) -> None:
@@ -445,9 +445,9 @@ class StartupLaunchTests(unittest.TestCase):
     """The one-shot host launch, shared by --watch and --serve --inject."""
 
     def setUp(self) -> None:
-        self.dir = Path(tempfile.mkdtemp(prefix="goat-launch-"))
+        self.dir = Path(tempfile.mkdtemp(prefix="ccq-launch-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        self.environment = mock.patch.dict(os.environ, {"GOATGAUGE_DATA": str(self.dir)})
+        self.environment = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_DATA": str(self.dir)})
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
@@ -587,7 +587,7 @@ class NoLoginAutostartTests(unittest.TestCase):
         # in the current code that even knows it registered it.
         uninstall = self._text("uninstall.ps1")
         self.assertIn("Remove-ItemProperty", uninstall)
-        self.assertIn("GOAT Gauge Server.lnk", uninstall)
+        self.assertIn("Command Code Quota Server.lnk", uninstall)
 
 
 class OneClickReadoutTests(unittest.TestCase):
