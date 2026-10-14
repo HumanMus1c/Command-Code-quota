@@ -31,6 +31,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     "app/web/app.js": ("goat-gauge-",),                    # adopts the stored theme
     "tools/check_widget.py": ("goat-widget-harness", "goat-height-trace", "goat-"),
     "uninstall.ps1": ("GOATGaugeWatchdog",),               # anchor for the legacy Run value
+    "start-readout.ps1": ("GOATGAUGE_",),                   # the log dir must honour the alias too
 }
 CODE_ROOTS = ("app", "tools")
 CODE_FILES = ("entry.py", "install.ps1", "uninstall.ps1", "start-readout.ps1", "gauge-launch.cmd")
