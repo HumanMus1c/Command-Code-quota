@@ -517,6 +517,14 @@
      （`gauge.db` 1542→1554）→ 删空壳 → 无人占用时完成改名 → 服务在 `quota.db` 上读到 1563 行。
      修复脚本本身也错过两次：`DETACH` 被占用抛错导致**未 commit 而回滚**，以及
      `Where-Object CommandLine -match 'entry.py --serve'` **匹配到执行该命令的 powershell 自己**把它杀掉。
+  3. **改名脚本把占位符 NUL 写进了文件，并且改坏了卸载锚点**（本轮最危险的一条）：批量替换用
+     `\x00token\x00` 保护不该改的名字，但保护串内部的 `GOATGauge` 又被后续规则命中 ⇒
+     `install.ps1` / `uninstall.ps1` 里的 `$RunValue` 变成 `<NUL>CommandCodeQuotaWatchdog<NUL>`
+     ——**一个从未存在的名字**，卸载器从此找不到旧 Run 值；文件还因为 NUL 被 git 当成二进制（`Bin 10850 -> 10850`），
+     普通 diff 根本看不出内容变了。已还原为 `GOATGaugeWatchdog`，并加两条断言：
+     **任何文本文件不得含 NUL 字节**、**`$RunValue` 必须逐字等于 `GOATGaugeWatchdog`**。
+     另做了一次全仓隐形字符体检（ZWSP/BOM/NBSP/方向控制符）：0 处——我自己写这条断言时当场就打进了一个零宽空格，
+     被体检抓到，说明这类错误**只能靠机器查**。
 - **效果验证**：**199 项**（新增 19 条：面板/入口/迁移/回退），仅 `test_credentials` 既有基线失败；
   三个 `.ps1` 过 PS 解析器 0 错、BOM 齐；`panel-window.cmd` 端到端 **8.5s 返回 exit 0**，
   面板窗口 `1` 个、`attached=1`、`quota.db snapshots=1563`；改名后 `grep gauge-launch` 命中 **0**。
@@ -649,7 +657,7 @@
      机制加上去的：内存压力 ⇒ 浏览器崩 ⇒ 带旧 profile 自重启 ⇒ 更缺内存 ⇒ 重启更勤。
   4. **profile 从不删**：58 个残留目录共 **25GB**，单个最大 490MB（Edge 把缓存写进临时 profile）。
 - **归因修正（这条链原先被记在开机自启头上，实测不成立）**：`install.ps1` 当时确实默认写
-  `HKCU\...\Run\ CommandCodeQuotaWatchdog `（值为 `entry.py --serve --inject`，可用 `-NoAutostart` 跳过，
+  `HKCU\...\Run\GOATGaugeWatchdog`（值为 `entry.py --serve --inject`，可用 `-NoAutostart` 跳过，
   `--auto-launch` 才是要开关），但它拉起的运行时路径**创建不了 headless Edge**：`tools/` 从不被 `app/`、
   `entry.py` 导入；`app/watchdog.py` 里浏览器引用 0 处（它只负责带调试端口拉起 Command Code 宿主）。
   重启登录那一刻（10-12 22:4x）**新建 `goat-*` 目录 = 0 个**。

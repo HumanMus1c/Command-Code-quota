@@ -31,6 +31,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     "app/web/app.js": ("goat-gauge-",),                    # adopts the stored theme
     "tools/check_widget.py": ("goat-widget-harness", "goat-height-trace", "goat-"),
     "uninstall.ps1": ("GOATGaugeWatchdog",),               # anchor for the legacy Run value
+    "install.ps1": ("GOATGaugeWatchdog",),                  # reports the leftover under its real name
     "start-readout.ps1": ("GOATGAUGE_",),                   # the log dir must honour the alias too
 }
 CODE_ROOTS = ("app", "tools")
@@ -129,6 +130,43 @@ class MigrateLegacyDirTests(unittest.TestCase):
             self.assertTrue((self.base / LEGACY_DATA_DIRNAME).exists())
         finally:
             os.environ.pop("COMMANDCODE_QUOTA_DATA", None)
+
+
+class ScriptedEditDamageTests(unittest.TestCase):
+    """A bulk rename once wrote NUL placeholders straight into the files.
+
+    It also rewrote GOATGaugeWatchdog - the value name uninstall.ps1 looks for -
+    into a name that never existed, so the legacy Run key would have silently stayed.
+    Both are invisible to a parser and to a diff that renders the file as binary.
+    """
+
+    TEXT_SUFFIXES = {".py", ".ps1", ".md", ".cmd", ".bat", ".js", ".html", ".css"}
+    SKIP_DIRS = {".venv", ".git", "__pycache__", ".demo", "node_modules"}
+
+    def _text_files(self):
+        repo = Path(__file__).resolve().parent.parent
+        for path in repo.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in self.TEXT_SUFFIXES:
+                continue
+            if self.SKIP_DIRS & set(path.parts):
+                continue
+            yield path
+
+    def _text(self, relative: str) -> str:
+        path = Path(__file__).resolve().parent.parent / relative
+        return path.read_text(encoding="utf-8-sig")
+
+    def test_no_text_file_contains_placeholder_bytes(self) -> None:
+        repo = Path(__file__).resolve().parent.parent
+        offenders = [str(p.relative_to(repo)) for p in self._text_files()
+                     if b"\x00" in p.read_bytes()]
+        self.assertEqual(offenders, [])
+
+    def test_the_legacy_run_key_anchor_survived_the_rename(self) -> None:
+        for name in ("install.ps1", "uninstall.ps1"):
+            text = self._text(name)
+            self.assertIn("$RunValue = 'GOATGaugeWatchdog'", text, name)
+            self.assertNotIn("CommandCodeQuotaWatchdog", text, name)
 
 
 if __name__ == "__main__":
