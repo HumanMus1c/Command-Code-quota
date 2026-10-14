@@ -245,7 +245,7 @@ def main(
     if inject:
         from .inject import start_injection
 
-        start_injection(service, stop_event)
+        service.injector = start_injection(service, stop_event)
         log("widget injection loop started")
     watcher = threading.Thread(
         target=_cookie_watcher,

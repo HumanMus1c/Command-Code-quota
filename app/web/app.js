@@ -1293,12 +1293,64 @@ function openSettings() {
   $("drawer-backdrop").hidden = false;
   $("settings-drawer").classList.add("open");
   $("settings-drawer").setAttribute("aria-hidden", "false");
+  loadBackendStatus();
+  backendTimer = window.setInterval(loadBackendStatus, 5000);
 }
 
 function closeSettings() {
   $("drawer-backdrop").hidden = true;
   $("settings-drawer").classList.remove("open");
   $("settings-drawer").setAttribute("aria-hidden", "true");
+  if (backendTimer) {
+    window.clearInterval(backendTimer);
+    backendTimer = null;
+  }
+}
+
+/* The backend runs without a console now, so the drawer is where its terminal went:
+ * who owns the injection, whether a page is actually mounted, and the last log lines.
+ * Polling stops with the drawer - an always-on timer here would just be load. */
+let backendTimer = null;
+
+function formatUptime(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "--";
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  if (days) return `${days} 天 ${hours % 24} 小时`;
+  if (hours) return `${hours} 小时 ${minutes % 60} 分`;
+  if (minutes) return `${minutes} 分 ${seconds % 60} 秒`;
+  return `${seconds} 秒`;
+}
+
+async function loadBackendStatus() {
+  let status;
+  try {
+    status = await api("/api/backend");
+  } catch (error) {
+    $("backend-state").textContent = "不可达";
+    $("backend-summary").textContent = `读不到后端：${error.message}`;
+    return;
+  }
+  const injection = status.injection || {};
+  const attached = Number(injection.attached || 0);
+  const hostPort = Number(status.host_debug_port || 0);
+  $("backend-state").textContent = attached > 0 ? "注入中" : (injection.mine ? "已认领·未挂载" : "仅服务");
+  $("backend-summary").textContent = attached > 0
+    ? `已挂载 ${attached} 个页面 · 宿主调试端口 ${hostPort}`
+    : (hostPort
+      ? `宿主端口 ${hostPort} 在，但还没有页面挂上（宿主刚重启过？）`
+      : "Command Code 没在带调试端口运行，读数条不会挂载");
+  $("backend-pid").textContent = status.pid ?? "--";
+  $("backend-mode").textContent = status.mode === "demo" ? "演示数据" : "真实数据";
+  $("backend-port").textContent = status.port ? `127.0.0.1:${status.port}` : "--";
+  $("backend-host-port").textContent = hostPort || "未监听";
+  $("backend-attached").textContent = attached;
+  $("backend-uptime").textContent = formatUptime(status.uptime_seconds);
+  const errorNode = $("backend-error");
+  errorNode.hidden = !injection.last_error;
+  errorNode.textContent = injection.last_error ? `最近一次注入异常：${injection.last_error}` : "";
+  $("backend-log").textContent = (status.log_tail || []).join("\n") || "（暂无日志）";
 }
 
 function togglePassword(inputId, buttonId) {

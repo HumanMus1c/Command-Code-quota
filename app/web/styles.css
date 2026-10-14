@@ -1460,6 +1460,47 @@ td.num {
   font-size: 11px;
 }
 
+/* 后端运行：终端搬进面板后的样子。日志块自己滚动，不撑高抽屉。 */
+.backend-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 0 0 12px;
+}
+
+.backend-grid dt {
+  color: var(--text-3);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.backend-grid dd {
+  margin: 2px 0 0;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.backend-log {
+  max-height: 168px;
+  overflow-y: auto;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.backend-error {
+  color: var(--danger);
+}
+
 select {
   width: 100%;
   height: 38px;

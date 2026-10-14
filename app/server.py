@@ -397,6 +397,10 @@ class GaugeService:
         # Filled in by the injector from the live renderer, so the preview page
         # can follow the app's real theme instead of guessing one.
         self.host_theme = ""
+        # The panel is the only place to look once the backend runs without a console:
+        # these two feed /api/backend (uptime, and what the injection loop reports).
+        self.started_at = time.time()
+        self.injector: Any = None
         self._load_initial_credential()
 
     @property
@@ -406,6 +410,52 @@ class GaugeService:
     @property
     def stop_event(self) -> threading.Event:
         return self._stop_event
+
+    def backend_status(self) -> dict[str, Any]:
+        """Everything the terminal used to show, for a backend that has no terminal.
+
+        Local-only and deliberately free of account data: pids, ports, counters and
+        our own log lines - no keys, no emails, no thread titles.
+        """
+        from .watchdog import INJECT_LOCK_NAME, LOG_NAME, read_json, runtime_dir
+
+        claim = read_json(runtime_dir() / INJECT_LOCK_NAME) or {}
+        injector = self.injector
+        try:
+            from .inject import commandcode_profile_dir, devtools_port
+
+            host_port = devtools_port(commandcode_profile_dir()) or 0
+        except Exception:  # noqa: BLE001 - no host profile is a state, not a crash
+            host_port = 0
+        owner = int(claim.get("pid") or 0)
+        return {
+            "pid": os.getpid(),
+            "mode": "demo" if self.demo else "live",
+            "uptime_seconds": int(time.time() - self.started_at),
+            "port": int(_server.server_address[1]) if _server else 0,
+            "data_dir": str(self.store.data_dir),
+            "host_debug_port": host_port,
+            "injection": {
+                "owner_pid": owner,
+                "owner_mode": str(claim.get("mode") or ""),
+                "mine": owner == os.getpid(),
+                "attached": injector.attached() if injector else 0,
+                "last_error": str(getattr(injector, "last_error", "") or "") if injector else "",
+            },
+            "log_tail": self._log_tail(runtime_dir() / LOG_NAME),
+        }
+
+    @staticmethod
+    def _log_tail(path: Path, lines: int = 40, max_bytes: int = 65536) -> list[str]:
+        """Read the end of the log without loading a file that can grow for weeks."""
+        try:
+            with path.open("rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                handle.seek(max(0, handle.tell() - max_bytes))
+                chunk = handle.read().decode("utf-8", errors="replace")
+        except OSError:
+            return []
+        return [line for line in chunk.splitlines() if line.strip()][-lines:]
 
     def _load_initial_credential(self) -> None:
         if self.demo:
@@ -1201,6 +1251,10 @@ class GaugeHandler(BaseHTTPRequestHandler):
             _json_response(self, self.service.state())
             return
 
+        if path == "/api/backend" and method == "GET":
+            _json_response(self, self.service.backend_status())
+            return
+
         if path == "/api/snapshot" and method == "GET":
             _json_response(self, self.service.state())
             return
@@ -1383,8 +1437,8 @@ def run_foreground(*, host: str, port: int, demo: bool, inject: bool = False,
         else:
             # The injector runs on its own thread; without a file it is invisible,
             # which is how a dead injection loop looked like a healthy service.
-            start_injection(service, service.stop_event,
-                            log=file_logger(runtime_dir() / LOG_NAME))
+            service.injector = start_injection(service, service.stop_event,
+                                               log=file_logger(runtime_dir() / LOG_NAME))
             print(
                 "读数条注入已启动；若 Command Code 未带调试端口运行则不会挂载。"
                 f"\n  宿主配置目录: {profile}",

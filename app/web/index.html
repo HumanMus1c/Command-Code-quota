@@ -467,6 +467,27 @@
       <section class="settings-section">
         <div class="settings-title">
           <div>
+            <h3>后端运行</h3>
+            <p id="backend-summary">正在读取…</p>
+          </div>
+          <span class="connection-badge" id="backend-state">--</span>
+        </div>
+        <dl class="backend-grid">
+          <div><dt>进程</dt><dd id="backend-pid">--</dd></div>
+          <div><dt>模式</dt><dd id="backend-mode">--</dd></div>
+          <div><dt>本地端口</dt><dd id="backend-port">--</dd></div>
+          <div><dt>宿主调试端口</dt><dd id="backend-host-port">--</dd></div>
+          <div><dt>已挂载页面</dt><dd id="backend-attached">--</dd></div>
+          <div><dt>运行时长</dt><dd id="backend-uptime">--</dd></div>
+        </dl>
+        <p class="form-note backend-error" id="backend-error" hidden></p>
+        <pre class="backend-log" id="backend-log" aria-label="最近日志"></pre>
+        <p class="form-note">后端不再占用终端窗口，这里就是它的控制台。停止请用下方“退出”；重启请再跑一次一键入口。</p>
+      </section>
+
+      <section class="settings-section">
+        <div class="settings-title">
+          <div>
             <h3>本机数据</h3>
             <p id="settings-datadir">--</p>
           </div>
