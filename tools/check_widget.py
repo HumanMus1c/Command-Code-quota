@@ -519,6 +519,45 @@ JSON.stringify((() => {
 })())
 """
 
+# The mod hands the page the very same bytes the fixture serves, so the two cases it
+# can hit were never exercised here: re-injecting the build that is already up (must be
+# a no-op, not a second board), and injecting a newer build over a live one (the old
+# closure has to be disposed, or both painters fight over the row).
+GUARD_NOOP = """
+(async () => {
+  const ID = 'command-code-quota-widget';
+  const before = document.getElementById(ID);
+  before.__ccqMark = 'first';
+  const src = await (await fetch('/widget.js')).text();
+  (0, eval)(src);
+  const after = document.getElementById(ID);
+  return JSON.stringify({
+    same: after === before,
+    mark: after ? after.__ccqMark : null,
+    copies: document.querySelectorAll('#' + ID).length,
+  });
+})()
+"""
+
+GUARD_UPGRADE = """
+(async () => {
+  const ID = 'command-code-quota-widget';
+  const before = document.getElementById(ID);
+  const src = await (await fetch('/widget.js')).text();
+  const bumped = src.replace(/const VERSION = "[^"]*"/, 'const VERSION = "999.1"');
+  if (bumped === src) return JSON.stringify({ error: 'version-pattern-not-found' });
+  (0, eval)(bumped);
+  const after = document.getElementById(ID);
+  const probe = window.__ccqProbe();
+  return JSON.stringify({
+    copies: document.querySelectorAll('#' + ID).length,
+    rebuilt: after !== before,
+    ownsNode: probe.ownsNode,
+    version: probe.version,
+  });
+})()
+"""
+
 
 def point(value) -> list:
     """Runtime.evaluate returns arrays natively, strings as strings."""
@@ -839,6 +878,43 @@ def main() -> int:
             copies == 1 and not drift,
             f"copies={copies} drift={json.dumps(drift, ensure_ascii=False)} last="
             + json.dumps(member, ensure_ascii=False),
+        ))
+
+        # ---- the delivery shape a mod uses ----
+        # Runs last on purpose: the upgrade step leaves the page on a made-up version.
+        noop = json.loads(harness.evaluate(GUARD_NOOP, await_promise=True))
+        results.append((
+            "guard: re-injecting the build that is already up mounts nothing new",
+            noop.get("same") is True and noop.get("mark") == "first" and noop.get("copies") == 1,
+            json.dumps(noop),
+        ))
+
+        upgrade = json.loads(harness.evaluate(GUARD_UPGRADE, await_promise=True))
+        results.append((
+            "guard: a newer build takes the row over from the closure that owns it",
+            upgrade.get("copies") == 1
+            and upgrade.get("rebuilt") is True
+            and upgrade.get("ownsNode") is True
+            and upgrade.get("version") == "999.1",
+            json.dumps(upgrade),
+        ))
+
+        # The displaced closure still has a heartbeat and a resize listener, so waking
+        # the window is what proves it stopped painting into the row it used to own.
+        harness.evaluate("window.__ccqLayout('edit')")
+        harness.evaluate("window.__ccqLayout('hide', 'cache')")
+        harness.evaluate("window.__ccqLayout('save')")
+        settled = [json.loads(harness.evaluate(MEMBERSHIP))]
+        for _ in range(3):
+            time.sleep(0.6)
+            harness.evaluate("window.dispatchEvent(new Event('resize'))")
+            settled.append(json.loads(harness.evaluate(MEMBERSHIP)))
+        stale = [s.get("drawn") for s in settled if s.get("kept") != s.get("drawn") or s.get("dots") != 1]
+        results.append((
+            "guard: after the takeover exactly one painter is left on the row",
+            not stale,
+            f"stale={json.dumps(stale, ensure_ascii=False)} last="
+            + json.dumps(settled[-1], ensure_ascii=False),
         ))
 
     finally:

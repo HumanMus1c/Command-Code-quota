@@ -5,6 +5,9 @@ __pycache__/
 .venv/
 venv/
 
+# Staged mod artifacts (payload.js is a byte copy of app/web/widget.js)
+build/
+
 # Local runtime data (never commit credentials or usage history)
 *.db
 *.db-shm

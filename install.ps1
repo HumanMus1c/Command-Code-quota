@@ -12,14 +12,18 @@ Command Code Quota 安装器（一键）
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -IndexUrl <url> # 指定镜像源
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -NoStart        # 装完不立即启动
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithShortcut   # 给你自己的快捷方式加调试端口参数（可选）
+  powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithMod        # 让宿主自己加载我们的 mod（可选，方案 M-1）
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -AutoLaunch     # 本次启动时若宿主完全没运行，带端口拉起一次（可选）
 
 本安装器**不再**写 HKCU Run 键、也不往「启动」文件夹放快捷方式——那是登录自启，与"跟随宿主"是两回事。
 旧版本注册过的两项由 uninstall.ps1 负责清除（它会先核对指向的是不是本仓库，指向别处的原样保留）。
 
 边界：本脚本**永不**碰 Command Code 的安装目录，也不碰机器级的 ProgramData 快捷方式（docs/DESIGN.md N-2/§10）。
--WithShortcut 是唯一例外，且默认关闭：它只改**你自己账户下** %APPDATA% 里那个 .lnk 的 Arguments 字段，
-写前把原值与 .lnk 字节副本存进 %LOCALAPPDATA%\CommandCodeQuota\，uninstall.ps1 逐字还原。
+两个默认关闭的开关会写到仓库之外，各自可单独撤销：
+-WithShortcut 只改**你自己账户下** %APPDATA% 里那个 .lnk 的 Arguments 字段，写前把原值与 .lnk 字节副本存进
+%LOCALAPPDATA%\CommandCodeQuota\，uninstall.ps1 逐字还原。
+-WithMod 只在 ~/.commandcode/mods/ccq-gauge/ 里写我们自己的三个文件；那个名字的目录若不是我们建的（读不到我们的
+manifest）就直接拒绝、一个字节都不动。uninstall.ps1 同样只删这一个目录，绝不碰同目录里你自己的 mod。
 #>
 [CmdletBinding()]
 param(
@@ -28,6 +32,7 @@ param(
     [switch]$CheckOnly,
     [switch]$NoStart,
     [switch]$WithShortcut,
+    [switch]$WithMod,
     [switch]$AutoLaunch
 )
 
@@ -218,6 +223,18 @@ if ($legacy) {
 if ($WithShortcut) {
     Write-Step "给你的启动快捷方式加上调试端口（可选）"
     Set-LaunchShortcut
+}
+
+if ($WithMod) {
+    Write-Step "安装宿主自己加载的 mod 载体（可选，方案 M-1）"
+    $modReport = (& $VenvPy $EntryPy --install-mod 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0) {
+        Write-Ok "已写入 ~/.commandcode/mods/ccq-gauge/（这一步不需要调试端口，也不碰宿主安装目录）。"
+    } else {
+        Write-Bad "安装被拒绝，没有改动任何已有文件。"
+    }
+    Write-Done $modReport
+    Write-Done "M-1 只证明宿主能加载我们的 mod（输入框下方出现 CCQ 状态行 + 心跳日志）；读数条本身仍走调试端口，M-2 才切换投递。"
 }
 
 if (-not $NoStart) { Start-Watchdog } else { Write-Done "按 -NoStart 跳过立即启动。" }

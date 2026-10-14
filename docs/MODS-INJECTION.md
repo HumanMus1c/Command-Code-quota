@@ -171,3 +171,61 @@
 3. **面板（Web dashboard）**：记忆里"面板对齐"这个未开工大项与本方案的关系 —— 面板走不走同一条 mod
    投递（多窗口）？默认**不扩**，M-2 只认 `type==="window"` 的第一个窗口。
 4. **M-6 的时间点**：多久无退化才算"可以把 CDP 降级为纯应急"。
+
+---
+
+## 7. M-0 / M-1 实施记录（2026-10-15）
+
+### 7.1 实施中修正的两处方案假设
+
+1. **payload 不需要外层守卫**。`app/web/widget.js:35-51` 自带守卫：同版本且节点在 ⇒ 直接 return；
+   否则**先 `__ccqDispose()` 接管再建**。所以 `build/mod/payload.js` 就是 `widget.js` 的
+   **逐字节副本**（`app/mod_install.build_mod` 里做了字节断言），I-1 因此从"同一份逻辑"升级成"同一串字节"。
+   原方案 M-1 写的"`guarded_source` 复用"作废——那层包装只在 CDP 腿上有意义（它带 origin 判定，
+   因为 `inject.py` 要遍历页面；mod 直接挑窗口，不需要）。
+2. **版本号不再手抄**。`mod_install.widget_version()` 从 `widget.js` 里正则读 `const VERSION`，
+   而不是像 `inject.py:26` 那样再写死一份常量 —— 那个常量与磁盘源码不一致时，
+   表现为"看板反复重挂 + 派生指标消失"（2026-10-13 实发过），mod 侧不再复制这个坑。
+
+### 7.2 做了什么
+
+- `app/mod_install.py`：`build_mod / install / uninstall / status`。所有权判据 = 目录里有没有**我们的**
+  `manifest.json`；不是我们建的目录一律**拒绝、不改名、不删**（比 `launch_shortcut` 的"备份后改写"更严，
+  因为那是用户自己的 mod 目录）。卸载只删 `ccq-gauge/` 一个目录，**绝不碰** `~/.commandcode/mods/` 本身。
+- `mod/index.ts`：M-1 载体 = 只做心跳与选主（进程内 `globalThis` + 跨进程 `mod.lock`，10 分钟陈旧可接管），
+  **零定时器、零 DOM 写入**，日志 `mod.log` 超 256 KB 自我截断（写在用户宿主进程里，泄漏算在他们头上）。
+  只有 leader 写 `setStatus`，因为实测"一名一段、后写覆盖"。
+- `entry.py`：`--install-mod / --uninstall-mod / --mod-status` 三个互斥开关。
+- `install.ps1 -WithMod`（默认关）、`uninstall.ps1` 新增 mod 移除步骤；两个脚本 `PSParser` 解析 0 错。
+- `tests/test_mod_install.py` 14 条：字节一致、版本戳、foreign-dir 拒绝且原样保留、重装报 previous_version、
+  卸载保留兄弟 mod、漂移可报（`reason:"drift"`）、以及**用 Node 对 `mod/index.ts` 做语法检查**
+  （语法错误的唯一现场表现是用户宿主里冒一条 info 行，太贵，必须在出厂前挡住）。
+
+### 7.3 效果验证
+
+- 单元：**215 项，1 红**。该红为**既有缺陷、非本轮引入**：`tests/test_credentials.py:149`
+  读到了本机真实的 `~/.commandcode/auth.json` ⇒ `credential_mode` 报 `api_key` 而非 `browser`。
+  判据：把 `HOME`/`USERPROFILE` 指到空目录后 **8/8 全绿**，且该文件不引用本轮任何改动模块。
+  **未修**（越界）：修法是在 `setUp` 里把 home 也隔离进临时目录。
+- 夹具真浏览器：**21/21 全绿**，含 M-0 新增三条 ——
+  `guard: re-injecting the build that is already up mounts nothing new`（同版本重投必须完全空转，
+  节点对象 identity 不变）、`guard: a newer build takes the row over…`（异版本接管后 `copies=1 /
+  ownsNode=true / version=999.1`）、`guard: after the takeover exactly one painter is left on the row`
+  （唤醒窗口逼旧闭包重绘，成员序列仍精确、`dots=1`）。
+- CLI：`--mod-status` 在真机返回 `installed=false / others=["ccq-probe.ts"]`，
+  且**没有**把探针认作自己的目录，也没有往真实 `~/.commandcode/mods/` 写任何东西。
+
+### 7.4 待做（本轮明确没做）
+
+- **红绿对照未取**：新断言目前只有"在真代码上绿"。要证它会红，需在**临时副本**里删掉
+  `widget.js:45-51` 的 dispose 接管块再跑夹具 —— 该动作被自动模式分类器拦下（它把"改副本"读成"改生产代码"）。
+  待做，需一句话授权。
+- **未安装到真机**：`--install-mod` 一次都没跑过，所以 M-1 的验收判据（新聊天出现 `CCQ v19 · mod 已加载`
+  状态行、`mod.log` 出现 `LOAD … inst=… file_leader=true`）**尚未验证**。
+- M-2 注入腿、M-3 定时器单飞（M-1 无定时器，故暂不触发）、M-4 `usage_records` 写入方，均未开始。
+- `mod/index.ts` 的 `dirOfHere()` 用 `fileURLToPath` 语义解析路径，Windows 下盘符大小写与斜杠
+  需真机确认（探针里用的是同一条 pathname 正则，已验证可读）。
+
+### 7.5 commit
+
+见本轮 `[feat]` / `[test]` 提交（hash 事后回填）。

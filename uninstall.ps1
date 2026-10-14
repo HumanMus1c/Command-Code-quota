@@ -94,6 +94,20 @@ if ($hasVenv) {
     Write-Skip "没有 .venv，无法自动还原；备份仍在数据目录（launch-shortcut.json / launch-shortcut-*.lnk.bak）。"
 }
 
+Write-Step "移除我们安装的 mod（若装过）"
+if ($hasVenv) {
+    $modGone = (& $VenvPy $EntryPy --uninstall-mod 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -eq 0) {
+        if ($modGone -match 'not-installed') { Write-Done "没装过 mod，无需处理。" }
+        else { Write-Ok "已删除 ~/.commandcode/mods/ccq-gauge/，同目录里你自己的 mod 一个没动。" }
+    } else {
+        Write-Bad "那个目录不是我们建的（读不到我们的 manifest），已原样保留: $modGone"
+    }
+    Write-Done $modGone
+} else {
+    Write-Skip "没有 .venv，无法自动移除；只有 ~/.commandcode/mods/ccq-gauge 里带着我们的 manifest.json 时才可以手删。"
+}
+
 Write-Step "清除旧版本注册的开机自启 (Run 键)"
 $current = (Get-ItemProperty -Path $RunKey -Name $RunValue -ErrorAction SilentlyContinue).$RunValue
 if (-not $current) {

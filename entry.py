@@ -21,6 +21,12 @@ def parse_args() -> argparse.Namespace:
                       help="add the loopback debugging arguments to your own Command Code shortcut")
     mode.add_argument("--uninstall-shortcut", action="store_true",
                       help="put the shortcut arguments back exactly as they were before")
+    mode.add_argument("--install-mod", action="store_true",
+                      help="build the readout payload and install it as a Command Code mod")
+    mode.add_argument("--uninstall-mod", action="store_true",
+                      help="remove the mod we installed, and only ours")
+    mode.add_argument("--mod-status", action="store_true",
+                      help="report whether the mod is installed and whether it matches the source")
     parser.add_argument("--auto-launch", action="store_true",
                         help="with --watch: start the host with a port once, when it is not running at all")
     parser.add_argument("--host", default="127.0.0.1", help="server host")
@@ -72,6 +78,20 @@ def main() -> None:
         from app.launch_shortcut import restore as restore_shortcut
 
         result = apply_shortcut() if args.install_shortcut else restore_shortcut()
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        raise SystemExit(0 if result.get("ok") else 1)
+
+    if args.install_mod or args.uninstall_mod or args.mod_status:
+        from app.mod_install import install as install_mod
+        from app.mod_install import status as mod_status
+        from app.mod_install import uninstall as uninstall_mod
+
+        if args.mod_status:
+            result = mod_status()
+        elif args.install_mod:
+            result = install_mod()
+        else:
+            result = uninstall_mod()
         print(json.dumps(result, ensure_ascii=False), flush=True)
         raise SystemExit(0 if result.get("ok") else 1)
 
