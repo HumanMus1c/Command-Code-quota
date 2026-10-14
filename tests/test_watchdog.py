@@ -590,5 +590,43 @@ class NoLoginAutostartTests(unittest.TestCase):
         self.assertIn("GOAT Gauge Server.lnk", uninstall)
 
 
+class OneClickReadoutTests(unittest.TestCase):
+    """After login autostart was removed, one double-click must do both jobs.
+
+    The readout needs (a) a host listening on a debugging port and (b) our service
+    injecting into it. Nothing runs at login by design, so the launcher is the
+    entry point - and the "is the service already running" decision may only exist
+    in one file, because two copies drift and that drift is what once made the
+    login command die silently (the --watch/--follow mismatch).
+    """
+
+    @staticmethod
+    def _text(relative: str) -> str:
+        path = Path(__file__).resolve().parent.parent / relative
+        return path.read_text(encoding="utf-8-sig")
+
+    def test_launcher_starts_the_service_after_launching_the_host(self) -> None:
+        cmd = self._text("gauge-launch.cmd")
+        self.assertIn("--launch", cmd)
+        self.assertIn("start-readout.ps1", cmd)
+        # The host is never restarted by this path, so its refusal code must survive.
+        self.assertIn("exit /b %RC%", cmd)
+
+    def test_service_starter_checks_the_lock_owner_before_starting(self) -> None:
+        script = self._text("start-readout.ps1")
+        self.assertIn("inject_pid", script)
+        self.assertIn("--serve", script)
+        self.assertIn("--inject", script)
+        # It must not touch the user's running session.
+        self.assertNotIn("Stop-Process", script)
+        self.assertNotIn("Win32_Process", script)
+
+    def test_the_installer_delegates_instead_of_copying_the_decision(self) -> None:
+        install = self._text("install.ps1")
+        self.assertIn("start-readout.ps1", install)
+        # One implementation only: the argument shape lives in the starter, not here.
+        self.assertNotIn("Get-ServiceArguments", install)
+
+
 if __name__ == "__main__":
     unittest.main()
