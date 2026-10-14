@@ -4,7 +4,7 @@ cd /d "%~dp0"
 
 python -c "import websocket" >nul 2>nul
 if errorlevel 1 (
-  echo Installing GOAT Gauge dependencies...
+  echo Installing Command Code Quota dependencies...
   python -m pip install -r "%~dp0requirements.txt"
   if errorlevel 1 (
     echo Dependency installation failed.
