@@ -483,3 +483,37 @@ CDP 腿会照常拿到 `inject.lock`；之后 mod 变成 push-capable，但那�
 - Python 单元 **239 项全绿**（隔离 `HOME`/`USERPROFILE`）。
 - commit：`f241b9a` `[fix] Stop the carrier from flashing consoles and leaking rejections into the host`。
   回滚点：`28279a4`（本轮取证与修复开工前）。
+
+### 10.7 追加现场证据（同一晚，用户重启宿主之后）
+
+- **`factory_ms` 在你机器上的实测分布：`0 / 1 / 1 / 1 / 1`，leader 那一跳 6 ms，`TICK_SLOW`/`STAMP_SLOW` 零条**
+  ⇒ 载体在每个新会话里做的事是**毫秒级**，"每次开对话都在等插件"被现场数据否掉。
+  同时验证到两处新行为真的生效：退出落 `RELEASE`、8 秒后重启**立即**认领（那个"快速重启被自己旧戳挡住"的窗口已闭合）；
+  `IMPORT_ELECTRON_FAILED`（跨仓库目录爬升）不再出现。
+- **冻结仍未归因**，因为 `factory_ms` 只覆盖我们自己的工厂，**不含宿主 jiti 读+转译我们文件的那一段**
+  （`harness:78694` 每会话 `moduleCache:false` 重新转译）。实验室里那段是 1.1–2.1ms，
+  但你机器上冷缓存 + 杀软实时扫描下的耗时没有测到 ⇒ 唯一能一刀切开的方法：**把 mod 临时改名，再开对话**。
+- **闪窗：新加了一个免提权的取证工具** `tools/trace_console_spawns.ps1`（50ms 轮询进程创建，
+  短命控制台程序与它的 `conhost.exe` 一起抓，并标出父进程：`HOST-CHILD` = Command Code 的子进程，
+  `OUR-SERVICE` = 我们 `--serve --inject` 的子进程）。WMI 的 `Win32_ProcessStartTrace` 订阅在本机
+  **Access denied**（需提权），所以走轮询。
+- **180 秒被动基线（这段时间里没有开新会话）抓到的 202 条生成的-console 子进程**，父进程分布：
+  `bash.exe`×82（Qoder CN 自己）、`WorkBuddy.exe`×12、`python.exe`×10、`powershell.exe`×10、
+  `sandbox-cli.exe`×6、`node.exe`×6、`cmd.exe`×3、`impellerc.exe`×2、`cmake.exe`×2、S302 的 caddy×1，
+  其中 **`conhost` 48 次**（`conhost.exe 0x4` 就是"闪一下的那个窗口"本体）。
+  ⇒ **这台机器上每分钟都有别的程序在闪控制台窗口**；Command Code 的 4 个进程在该窗口期内**一个子进程都没生成**。
+  但该窗口期内没有开新会话，所以这条**还不能**当作"开对话时宿主不 spawn"的证据 —— 必须让追踪器覆盖住开对话的瞬间。
+- ⚠️ 观察期间的干扰项：**我自己的每次命令执行也会生成 `bash`+`conhost`**（上面 82 次 bash 大部分如此）。
+  所以判断"闪窗是否还发生"时，要在我不跑命令的时间段里看。
+
+### 10.8 待用户操作的判定实验（两条，二选一即可先做）
+
+1. 先跑追踪器再开对话：
+   `powershell -NoProfile -ExecutionPolicy Bypass -File tools\trace_console_spawns.ps1 -Seconds 90`
+   启动后立刻开 2–3 个新对话（卡住/闪窗时记下秒数），结束后把 `%TEMP%\ccq-console-spawns.txt` 给我。
+   判据：出现 `HOST-CHILD` ⇒ 是宿主在开对话时 spawn 外部程序（同时解释卡顿与闪窗）；
+   出现 `OUR-SERVICE` ⇒ 是我们的服务探针（修复已在代码里，但**服务进程必须重启才生效**）；
+   两种都没有 ⇒ 宿主没 spawn，闪窗来自别的程序，冻结要用宿主的 `COMMANDCODE_DESKTOP_PERF=1` 拿 `lagMs`。
+2. 一刀切 A/B：把 `~/.commandcode/mods/ccq-gauge` 改名成 `ccq-gauge.off`，重启宿主开 3 个对话。
+   不卡 ⇒ 开销确实在"宿主每会话装载 mod"这条路上（含它读+转译我们文件那段，我们可据此缩小载体）；
+   仍卡 ⇒ 与插件无关，归宿主。之后改回名字即可。
