@@ -1,0 +1,400 @@
+#!/usr/bin/env node
+/* M-3 resource-discipline fixture.
+ *
+ * Loads the real mod source (mod/index.ts, copied to .mts so Node strips the types)
+ * against a stub electron, a stub fetch and a stub cmd, and counts what the carrier
+ * charges the user's host process for: intervals, page evaluations, status writes,
+ * lock writes, temp files. LOCALAPPDATA points into a temp directory, so the real
+ * %LOCALAPPDATA%\CommandCodeQuota\mod.log is never touched.
+ *
+ * Phase A runs the shipped clocks and answers "five chats, how many timers".
+ * Phase B runs a copy whose CLAIM_RETRY_MS is shrunk, and answers the cross-process
+ * questions that need to see a claim age out: stand-down, clean-quit handback, quick
+ * restart, and a carrier that died without handing back.
+ *
+ * Prints one JSON line and exits non-zero if any check failed.
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "ccq-carrier-"));
+const modDir = path.join(work, "ccq-gauge");
+const localAppData = path.join(work, "localappdata");
+const logPath = path.join(localAppData, "CommandCodeQuota", "mod.log");
+const lockPath = path.join(localAppData, "CommandCodeQuota", "mod.lock");
+
+const counted = { intervals: 0, cleared: 0, evaluates: [], status: [], fetches: 0, navHooks: 0, quits: [] };
+const liveTimers = new Set();
+
+const realSetInterval = globalThis.setInterval;
+const realClearInterval = globalThis.clearInterval;
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setInterval = (...args) => {
+  counted.intervals += 1;
+  const handle = realSetInterval(...args);
+  liveTimers.add(handle);
+  return handle;
+};
+globalThis.clearInterval = (handle) => {
+  if (liveTimers.delete(handle)) counted.cleared += 1;
+  return realClearInterval(handle);
+};
+const stopAll = () => {
+  for (const handle of [...liveTimers]) {
+    realClearInterval(handle);
+    counted.cleared += 1;
+  }
+  liveTimers.clear();
+};
+
+const panelWindow = {
+  isDestroyed: () => false,
+  webContents: {
+    getType: () => "window",
+    on: () => {
+      counted.navHooks += 1;
+      return { dispose: () => {} };
+    },
+    executeJavaScript: (source) => {
+      counted.evaluates.push(source);
+      return Promise.resolve(source.startsWith("Boolean(") ? true : undefined);
+    },
+  },
+};
+globalThis.__ccqTestWindows = [panelWindow];
+
+fs.mkdirSync(path.join(modDir, "node_modules", "electron"), { recursive: true });
+fs.writeFileSync(
+  path.join(modDir, "node_modules", "electron", "package.json"),
+  JSON.stringify({ name: "electron", version: "0.0.0", type: "module", main: "index.js" }),
+);
+fs.writeFileSync(
+  path.join(modDir, "node_modules", "electron", "index.js"),
+  [
+    "export const BrowserWindow = { getAllWindows: () => globalThis.__ccqTestWindows || [] };",
+    "export const app = { once: (event, handler) => {",
+    "  (globalThis.__ccqQuit ??= []).push({ pid: process.pid, event, handler });",
+    "  return { dispose: () => {} };",
+    "} };",
+    "",
+  ].join("\n"),
+);
+fs.copyFileSync(path.join(repo, "app", "web", "widget.js"), path.join(modDir, "payload.js"));
+fs.writeFileSync(
+  path.join(modDir, "manifest.json"),
+  JSON.stringify({ name: "ccq-gauge", widget_version: "19", payload_sha256: "fixture" }),
+);
+const shipped = fs.readFileSync(path.join(repo, "mod", "index.ts"), "utf8");
+fs.writeFileSync(path.join(modDir, "index.mts"), shipped);
+// The only difference is the clock the retry runs on, so one run can watch a claim age
+// out without waiting out the shipped 30s window.
+fs.writeFileSync(path.join(modDir, "index.fast.mts"), shipped.replace("const CLAIM_RETRY_MS = 10_000;", "const CLAIM_RETRY_MS = 400;"));
+if (!fs.readFileSync(path.join(modDir, "index.fast.mts"), "utf8").includes("CLAIM_RETRY_MS = 400")) {
+  process.stdout.write(`${JSON.stringify({ ok: false, total: 1, passed: 0 })}\nFAIL the fixture cannot shorten CLAIM_RETRY_MS\n`);
+  process.exitCode = 1;
+  fs.rmSync(work, { recursive: true, force: true });
+  process.exit(1);
+}
+
+process.env.LOCALAPPDATA = localAppData;
+globalThis.fetch = async () => {
+  counted.fetches += 1;
+  return { ok: true, status: 200, json: async () => ({ version: "19", mode: "live", rates: {} }) };
+};
+
+const newCmd = () => ({
+  name: "ccq-gauge",
+  cwd: modDir,
+  ui: { setStatus: (text) => counted.status.push({ pid: process.pid, text }) },
+});
+
+/* One call = one mod host, which is what the desktop app creates per chat. Keeping the
+ * pid and globalThis means "same process"; a new pid plus a dropped registry means "a
+ * second host process", which is the case the in-process election cannot see and the
+ * claim on mod.lock exists for. */
+const openSession = async (pid, entry) => {
+  const before = {
+    intervals: counted.intervals,
+    evaluates: counted.evaluates.length,
+    status: counted.status.length,
+    fetches: counted.fetches,
+    navHooks: counted.navHooks,
+  };
+  if (pid !== undefined) {
+    Object.defineProperty(process, "pid", { value: pid, configurable: true, writable: true });
+    delete globalThis.__ccqGauge;
+    delete globalThis.__ccqGaugeWatched;
+  }
+  const mod = await import(pathToFileURL(path.join(modDir, entry)).href);
+  const startedBefore = [...liveTimers];
+  await mod.default(newCmd());
+  const delta = () => ({
+    intervals: counted.intervals - before.intervals,
+    evaluates: counted.evaluates.length - before.evaluates,
+    status: counted.status.length - before.status,
+    fetches: counted.fetches - before.fetches,
+    navHooks: counted.navHooks - before.navHooks,
+  });
+  // Which timers this particular "process" owns, so a later step can kill just that one.
+  delta.handles = [...liveTimers].filter((handle) => !startedBefore.includes(handle));
+  return delta;
+};
+
+/* Stopping every timer would also stop a standing-down process's claim retry, which is
+ * the very thing the crash test waits for. */
+const stopOnly = (session) => {
+  for (const handle of session.handles || []) {
+    if (liveTimers.delete(handle)) {
+      realClearInterval(handle);
+      counted.cleared += 1;
+    }
+  }
+};
+
+const readLock = () => {
+  try {
+    return JSON.parse(fs.readFileSync(lockPath, "utf8"));
+  } catch {
+    return null;
+  }
+};
+const writeLock = (record) => fs.writeFileSync(lockPath, JSON.stringify(record));
+const tokenOf = (pid) => `${pid}#1`;
+/* The incumbent stops ticking so the next measurement is the standby's own, while its
+ * claim stays fresh - the state another host is really in between two of its own ticks. */
+const incumbentPauses = async () => {
+  stopAll();
+  await settle(80);
+  writeLock({ ...readLock(), at: Date.now() });
+};
+const firedQuit = (pid) => {
+  for (const entry of (globalThis.__ccqQuit || []).filter((item) => item.pid === pid)) entry.handler();
+};
+const logLines = () => {
+  try {
+    return fs.readFileSync(logPath, "utf8").split(/\r?\n/).filter(Boolean);
+  } catch {
+    return [];
+  }
+};
+const tempFiles = () => fs.readdirSync(path.dirname(lockPath)).filter((name) => name.startsWith("mod.lock."));
+
+const checks = [];
+const check = (name, pass, detail = "") => checks.push({ name, pass: Boolean(pass), detail: String(detail).slice(0, 200) });
+const settle = (ms) => new Promise((resolve) => realSetTimeout(resolve, ms));
+
+const leaderPid = 11111;
+
+// ---- Phase A: five chats inside one host process -----------------------------------
+const leader = await openSession(leaderPid, "index.mts");
+const followers = [];
+for (let index = 0; index < 4; index += 1) followers.push(await openSession(undefined, "index.mts"));
+
+check("five sessions in one process start exactly one interval", leader().intervals === 1, `intervals=${leader().intervals}`);
+check(
+  "four further sessions start zero intervals",
+  followers.reduce((sum, delta) => sum + delta().intervals, 0) === 0,
+  followers.map((delta) => delta().intervals).join(","),
+);
+check(
+  "every session writes the status row itself",
+  counted.status.length >= 5,
+  `writes=${counted.status.length}`,
+);
+
+await settle(600);
+const tickStart = { fetches: counted.fetches, evaluates: counted.evaluates.length };
+await settle(5600);
+const tickFetches = counted.fetches - tickStart.fetches;
+const tickWrites = counted.evaluates.length - tickStart.evaluates;
+check("ticking adds no intervals", counted.intervals === 1, `intervals=${counted.intervals}`);
+check(
+  "one tick costs one fetch and one page write, not five",
+  tickFetches >= 2 && tickWrites === tickFetches,
+  `fetches=${tickFetches} writes=${tickWrites}`,
+);
+check("the navigation hook is attached once per window", counted.navHooks === 1, `hooks=${counted.navHooks}`);
+
+stopAll();
+await settle(100);
+fs.rmSync(lockPath, { recursive: true, force: true });
+
+// ---- Phase B: the claim across host processes ---------------------------------------
+const firstPid = 33333;
+const secondPid = 44444;
+const carrier = await openSession(firstPid, "index.fast.mts");
+const claimed = readLock();
+check(
+  "a free claim is taken and carried",
+  carrier().intervals === 1 && claimed?.token === tokenOf(firstPid) && claimed?.carrier === true,
+  JSON.stringify(claimed),
+);
+check(
+  "the carrier bound the quit hook",
+  (globalThis.__ccqQuit || []).some((item) => item.pid === firstPid && item.event === "will-quit"),
+  JSON.stringify((globalThis.__ccqQuit || []).map((item) => `${item.pid}:${item.event}`)),
+);
+
+await incumbentPauses();
+const standby = await openSession(secondPid, "index.fast.mts");
+const standbyDelta = standby();
+check(
+  "a second host process stands down: one retry timer, nothing else",
+  standbyDelta.intervals === 1 && standbyDelta.evaluates === 0 && standbyDelta.fetches === 0,
+  JSON.stringify(standbyDelta),
+);
+check(
+  "the stand-down leaves the incumbent's stamp untouched",
+  readLock()?.token === tokenOf(firstPid),
+  JSON.stringify(readLock()),
+);
+const standbyRow = counted.status.filter((write) => write.pid === secondPid).pop();
+check(
+  "the stand-down says so on screen",
+  Boolean(standbyRow && standbyRow.text.includes("承载")),
+  standbyRow?.text || "no status write",
+);
+check(
+  "the stand-down is logged with the incumbent's pid",
+  logLines().some((line) => line.includes("STAND-DOWN") && line.includes(String(firstPid))),
+  logLines().filter((line) => line.includes("STAND-DOWN")).length,
+);
+
+// The standby from the step above would keep retrying against everything below, so it
+// is taken out before the quit/restart sequence starts.
+stopOnly(standby);
+
+// A clean quit must hand the claim back, or every quick restart of the host would be
+// held off by a stamp nobody is updating any more.
+firedQuit(firstPid);
+check(
+  "will-quit hands the claim back",
+  readLock() === null && logLines().some((line) => line.includes("RELEASE")),
+  JSON.stringify(readLock()),
+);
+
+const restartPid = 44445;
+const restarted = await openSession(restartPid, "index.fast.mts");
+check(
+  "a restart right after a clean quit is not blocked",
+  restarted().intervals === 1 && readLock()?.token === tokenOf(restartPid),
+  JSON.stringify({ delta: restarted(), lock: readLock()?.token }),
+);
+
+// Now the crash case: the incumbent goes away without handing back.
+const watcherPid = 66666;
+const watcher = await openSession(watcherPid, "index.fast.mts");
+stopOnly(restarted);
+await settle(100);
+writeLock({ ...readLock(), at: Date.now() - 60_000 });
+await settle(1400);
+check(
+  "a carrier that died without handing back is replaced",
+  logLines().some((line) => line.includes("PROMOTE")) && readLock()?.token === tokenOf(watcherPid),
+  JSON.stringify({ delta: watcher(), lock: readLock()?.token }),
+);
+
+// A record left by a mod that is not carrying must never make anyone stand down.
+stopAll();
+await settle(100);
+writeLock({ pid: 99999, token: tokenOf(99999), at: Date.now(), carrier: false, push: false, injected: false });
+const deadRecordPid = 77777;
+const aroundDead = await openSession(deadRecordPid, "index.fast.mts");
+check(
+  "a fresh but carrier-less record is not a claim",
+  aroundDead().intervals === 1 && readLock()?.token === tokenOf(deadRecordPid),
+  JSON.stringify({ delta: aroundDead(), lock: readLock()?.token }),
+);
+
+// Stale, future and unreadable stamps are all "nobody is carrying".
+for (const [name, stamp, pid] of [
+  ["a stale stamp", Date.now() - 60_000, 51111],
+  ["a future stamp", Date.now() + 60_000, 52222],
+]) {
+  stopAll();
+  await settle(100);
+  writeLock({ pid: 88888, token: "ghost", at: stamp, carrier: true, push: true });
+  const taken = await openSession(pid, "index.mts");
+  check(
+    `${name} is taken over`,
+    taken().intervals === 1 && readLock()?.token === tokenOf(pid),
+    JSON.stringify({ delta: taken(), lock: readLock()?.token }),
+  );
+}
+stopAll();
+await settle(100);
+fs.rmSync(lockPath, { force: true });
+writeLock("{ this is not json");
+const garbagePid = 53333;
+const fromGarbage = await openSession(garbagePid, "index.mts");
+check(
+  "a lock file we cannot parse is treated as nobody carrying",
+  fromGarbage().intervals === 1 && readLock()?.token === tokenOf(garbagePid),
+  JSON.stringify({ delta: fromGarbage(), lock: readLock()?.token }),
+);
+
+// A carrier that cannot even read its own payload must fail loudly in the log and hand
+// the claim back, instead of throwing out of the retry timer inside the user's host.
+stopAll();
+await settle(100);
+fs.rmSync(lockPath, { force: true });
+const payloadFile = path.join(modDir, "payload.js");
+fs.renameSync(payloadFile, `${payloadFile}.held`);
+const broken = await openSession(23232, "index.fast.mts");
+const brokenLock = readLock();
+check(
+  "a carrier that throws is caught, logged and hands the claim back",
+  broken().evaluates === 0 &&
+    logLines().some((line) => line.includes("CARRIER_FAILED") && line.includes("23232")) &&
+    brokenLock?.carrier === false,
+  JSON.stringify({ added: broken(), lock: { carrier: brokenLock?.carrier } }),
+);
+fs.renameSync(`${payloadFile}.held`, payloadFile);
+
+// A claim that cannot be stamped is not a claim, and it must not pile up temp files
+// behind a rename that can never land.
+stopAll();
+await settle(100);
+fs.rmSync(lockPath, { recursive: true, force: true });
+fs.mkdirSync(lockPath);
+const blockedPid = 54444;
+const blocked = await openSession(blockedPid, "index.mts");
+const blockedDelta = blocked();
+check(
+  "an unstorable claim starts only the retry timer, with no page writes",
+  blockedDelta.intervals === 1 && blockedDelta.evaluates === 0 && blockedDelta.fetches === 0,
+  JSON.stringify(blockedDelta),
+);
+check(
+  "an unstorable claim says on screen that it is standing down",
+  Boolean(counted.status[counted.status.length - 1]?.text.includes("承载")),
+  counted.status[counted.status.length - 1]?.text || "no status write",
+);
+check(
+  "an unstorable claim is logged",
+  logLines().some((line) => line.includes("STAND-DOWN") && line.includes("读不回")),
+  logLines().filter((line) => line.includes("LOCK-FAILED")).length,
+);
+check("an unstorable claim leaves at most one temp file", tempFiles().length <= 1, `temps=${tempFiles().length}`);
+fs.rmSync(lockPath, { recursive: true, force: true });
+
+const sessions = 15; // 5 in phase A, plus the 10 mod hosts opened one by one in phase B
+check(
+  "the log stays proportional to sessions opened",
+  logLines().length <= sessions * 3,
+  `lines=${logLines().length} sessions=${sessions}`,
+);
+
+stopAll();
+await settle(100);
+check("every interval started was cleared again", counted.intervals === counted.cleared, `started=${counted.intervals} cleared=${counted.cleared}`);
+
+fs.rmSync(work, { recursive: true, force: true });
+
+const failed = checks.filter((entry) => !entry.pass);
+process.stdout.write(`${JSON.stringify({ ok: failed.length === 0, total: checks.length, passed: checks.length - failed.length })}\n`);
+for (const entry of failed) process.stdout.write(`FAIL ${entry.name} :: ${entry.detail}\n`);
+process.exitCode = failed.length ? 1 : 0;

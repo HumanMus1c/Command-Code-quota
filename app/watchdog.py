@@ -586,6 +586,10 @@ def mod_report(
         "pid": owner if record else 0,
         "alive": bool(alive(owner)) if record else False,
         "version": str(record.get("version") or ""),
+        # The carrier's own statement that it holds the board. It is reported apart from
+        # push because a stopped carrier, or one that never got electron, leaves a record
+        # that must not make another process - or this leg - stand down.
+        "carrier": bool(record.get("carrier")),
         "push": bool(record.get("push")),
         "injected": bool(record.get("injected")),
         "age_seconds": round(age_ms / 1000, 1) if age_ms is not None else None,

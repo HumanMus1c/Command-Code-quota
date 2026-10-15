@@ -1,0 +1,139 @@
+"""M-3: the carrier stays one per machine, not one per chat.
+
+tools/check_mod_carrier.mjs is what makes this checkable without the user's host: it
+loads the real mod source against a stub electron and counts intervals, page writes,
+lock writes and temp files. These tests run it and pin the shapes the fixture cannot
+see - the two constants that exist in duplicate, and the rule that liveness is judged by
+the stamp instead of by probing a pid.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from app import mod_install, watchdog
+
+
+def code_only(source: str) -> str:
+    """Strip comments, because the guard below looks for a call site and the source
+    explains in a comment why that call is forbidden."""
+    without_blocks = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
+    return "\n".join(line.split("//")[0] for line in without_blocks.splitlines())
+
+
+@unittest.skipIf(shutil.which("node") is None, "node is needed to run the carrier fixture")
+class CarrierFixtureTests(unittest.TestCase):
+    def test_the_carrier_stays_single_flight_across_sessions_and_processes(self) -> None:
+        reply = subprocess.run(
+            ["node", "tools/check_mod_carrier.mjs"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=300,
+            cwd=str(mod_install.REPO),
+        )
+        head = (reply.stdout or "").strip().splitlines()
+        summary = json.loads(head[0]) if head else {}
+        self.assertTrue(summary.get("ok", False), f"{reply.stdout}\n{reply.stderr[-600:]}")
+        self.assertGreaterEqual(summary.get("total", 0), 26, summary)
+        self.assertEqual(reply.returncode, 0, reply.stderr[-600:])
+
+
+class ClaimJudgementTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.source = mod_install.MOD_SOURCE.read_text(encoding="utf-8")
+        self.code = code_only(self.source)
+
+    def test_the_staleness_window_is_the_same_number_on_both_sides(self) -> None:
+        # Written twice on purpose (the carrier cannot import Python), which is exactly
+        # why it needs a pin: a drift makes the DevTools leg yield while the carrier
+        # already believes it was replaced. Same class of bug as SERVICE_PORT.
+        # The carrier writes the literal with a digit separator, so 30_000 has to parse.
+        match = re.search(r"const CARRIER_STALE_MS = ([\d_]+);", self.source)
+        self.assertIsNotNone(match, "mod/index.ts no longer declares CARRIER_STALE_MS")
+        self.assertEqual(int(match.group(1).replace("_", "")), watchdog.MOD_STALE_MS)
+
+    def test_liveness_is_judged_by_the_stamp_and_never_by_probing_a_pid(self) -> None:
+        # process.kill(pid, 0) is not a read-only existence check on Windows, and neither
+        # is os.kill in Python: both can terminate the target.
+        self.assertNotIn("process.kill", self.code)
+        self.assertNotIn(".kill(", self.code)
+
+    def test_a_standing_down_carrier_says_so_instead_of_claiming_to_carry(self) -> None:
+        row = re.search(r'state\.standby \? "([^"]+)"', self.source)
+        self.assertIsNotNone(row, "the status row has no standby wording")
+        self.assertIn("承载", row.group(1))
+        self.assertIn("state.standby = true", self.source)
+
+    def test_the_claim_is_confirmed_by_reading_it_back(self) -> None:
+        # Two processes starting in the same instant can both pass the freshness gate;
+        # the loser has to notice before it puts a second painter on the board.
+        self.assertIn("back.token !== token", self.source)
+        self.assertIn("STAND-DOWN", self.source)
+
+    def test_the_claim_is_identified_by_token_not_by_pid(self) -> None:
+        # The pid only says which process wrote the record. Judging "is this mine" by it
+        # let a foreign claim pass when the pid field happened to line up - found by the
+        # fixture, not by reading the code.
+        self.assertIn("held.token !== token && fresh(held.at)", self.code)
+
+    def test_a_standing_down_process_still_watches_for_a_vacant_claim(self) -> None:
+        # Without the retry, a carrier that dies without handing back leaves every later
+        # process standing down for its whole life: the board never comes back.
+        match = re.search(r"const CLAIM_RETRY_MS = ([\d_]+);", self.source)
+        self.assertIsNotNone(match, "mod/index.ts no longer declares CLAIM_RETRY_MS")
+        retry = int(match.group(1).replace("_", ""))
+        self.assertLess(retry, watchdog.MOD_STALE_MS, "the retry must fit inside the staleness window")
+        self.assertIn("PROMOTE", self.source)
+
+    def test_the_claim_is_handed_back_on_a_clean_quit_and_on_a_failure(self) -> None:
+        # Both paths matter: will-quit makes a normal restart instant, and the catch is
+        # what keeps a throw out of the user's main process instead of into a chat row.
+        self.assertIn('once?.("will-quit", releaseClaim)', self.code)
+        self.assertIn("CARRIER_FAILED", self.code)
+        self.assertIn("catch (error: any)", self.code)
+
+
+class ClaimReportTests(unittest.TestCase):
+    """What --status has to be able to tell apart: a claim, a passenger, a corpse."""
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp(prefix="ccq-claim-report-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        environment = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_DATA": str(self.dir)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.lock = watchdog.runtime_dir() / watchdog.MOD_LOCK_NAME
+
+    def report(self, **fields: object) -> dict:
+        record = {"pid": 4242, "token": "4242#1", "at": time.time() * 1000, "version": "19"}
+        record.update(fields)
+        self.lock.write_text(json.dumps(record), encoding="utf-8")
+        with mock.patch.object(watchdog, "pid_alive", return_value=True):
+            return watchdog.mod_report()
+
+    def test_a_stopped_carrier_is_visible_as_a_record_that_is_not_carrying(self) -> None:
+        carried = self.report(carrier=True, push=True, injected=True)
+        self.assertTrue(carried["carrier"], "the claim is what the other leg reads")
+        self.assertTrue(watchdog.mod_carries_readout(alive=lambda pid: True), "a live claim is worth standing down for")
+
+        parked = self.report(carrier=False, push=False, injected=False, stopped="window destroyed")
+        self.assertFalse(parked["carrier"])
+        self.assertTrue(parked["fresh"], "the record is still there, it just does not claim")
+        self.assertFalse(
+            watchdog.mod_carries_readout(alive=lambda pid: True),
+            "a stopped carrier must not keep the DevTools leg off the board",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
