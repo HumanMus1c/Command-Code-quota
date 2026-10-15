@@ -101,16 +101,19 @@
   宿主内刷新（`Ctrl+R`）后看板自动回来；`--status` 报 `inject_mode=mod`。
 - 回滚：`--uninstall-mod` ⇒ 立刻退回今天的 CDP 通路，一行产品代码都不用回退。
 
-### M-3 选主与资源纪律
+### M-3 选主与资源纪律（**已实施，见 §9**）
 
 - 实测**同一 pid 内 8 个实例**（每会话一个 host）⇒ 选主分两层：
   ① 进程内用 `globalThis` 认领（第一个实例当选，其余只做 `setStatus` 或不作为）；
   ② 跨进程用 `%LOCALAPPDATA%\CommandCodeQuota\mod.lock`（`O_EXCL` + pid + 心跳 mtime + 超时接管）。
   宿主有 `requestSingleInstanceLock` ⇒ ② 只在"服务与宿主不同 pid"这类边界场景起作用，但必须有。
+  ⚠️ 实施时对 ② 做了两处改判，理由在 §9.1/§9.2：**身份用 token 不用 pid**；仲裁用
+  **原子 rename + 读回确认**，`O_EXCL` 无法安全表达"接管一把已被人占着的锁"。
 - 判据（I-4）：开 5 个新聊天后 —— 注入的定时器数量不随会话数增长、`mod.log` 行数有界、
   `__ccqProbe()` 仍 `ownsNode=true` 且屏上无重复胶囊。
 - 回滚：关掉选主开关 ⇒ 退回"每会话一实例各自注入"，表现为重复胶囊与 N 套定时器（**不可交付态**，
   所以 M-3 是 M-2 的上线前置，不是可选项）。
+  ⚠️ 实施后新增一条**不可回滚项**：让位进程必须保留一个认领重试定时器，见 §9.3。
 
 ### M-4 补上 `usage_records` 的写入方
 
@@ -144,8 +147,10 @@
 | --- | --- | --- | --- |
 | `createRequire("electron")` 断供 | 宿主更新换 jiti 配置或加沙箱（`ModApi` 自称 Experimental，三天三版） | mod 注入腿失效 | I-1 双通道 ⇒ 自动退回 CDP；官方 `setStatus` 单行仍可用（`capabilities.status=true` 实测） |
 | mod 抛错拖慢宿主 | 工厂里未捕获异常 | 宿主 `reportModProblem` 往聊天里塞一条 info 行（`out/main/index.js:14140`） | 全量 `try/catch` + 落盘日志；工厂内不做同步重活 |
-| 每会话一实例 ⇒ N 套定时器 | M-3 未做就上 M-2 | 宿主进程内定时器泄漏，正是本项目纪律禁止的那类事故 | **M-3 是 M-2 的上线前置** |
-| 状态行只有一段、后写覆盖 | 多实例各自 `setStatus` | 兜底读数被自己盖掉 | 兜底文本由 leader 单点写；非 leader 不写 |
+| 每会话一实例 ⇒ N 套定时器 | M-3 未做就上 M-2 | 宿主进程内定时器泄漏，正是本项目纪律禁止的那类事故 | **M-3 是 M-2 的上线前置**（§9 已做：5 会话 1 个定时器，夹具 26 条钉住） |
+| 状态行只有一段、后写覆盖 | 多实例各自 `setStatus` | 兜底读数被自己盖掉 | 兜底文本由 leader 单点写；非 leader 不写（§8.6 已改判为**每个实例都写**，文本取自 `globalThis` 共享状态） |
+| 让位进程把自己永久锁死 | 前任崩溃且没交还 `mod.lock` | 本进程整个生命周期不注入，看板不再出现 | 让位进程保留一个 10 s 重试定时器（§9.3）；`will-quit` 正常退出即刻交还 |
+| 认领记录被误当"有人在承载" | NO_ELECTRON / `stop()` 留下的戳仍新鲜 | 另一条腿或另一个进程为它让位 | 戳里 `carrier` 位与 `push` 分家，非承载一律 `carrier:false`（§9.2 第 5 条） |
 | `payload.js` 与仓库源漂移 | 改了 `widget.js` 忘了重装 mod | 屏上跑旧版，且 `WIDGET_VERSION` 与 `inject.WIDGET_VERSION` 的既有坑同形（`inject.py:26` ↔ `widget.js:12`） | 安装戳 `sha256` + `--mod-status` 报漂移；`--status` 增 `mod_version` 字段 |
 | 端口文件被复用/残留 | 服务异常退出没删 `server.port` | mod 连到别人的端口 | 沿用现网"端口归属校验"，不信任文件存在本身 |
 | 卸载残留 | `uninstall.ps1` 忘加守卫 | 用户宿主里永久留一个我们写的 mod | I-6 守卫 + 回归用例（断言只删 `ccq-gauge/`，且不动同目录其它文件） |
@@ -158,7 +163,7 @@
 | M-0 | 夹具页 `check_widget.py` 全绿 | — |
 | M-1 | `--mod-status`、`test_mod_install.py`（新，含"不覆盖已有目录""卸载只删自己"） | 开一个新聊天看到状态行 |
 | M-2 | `--status` 的 `inject_mode=mod`、`mod.log` 心跳 | **普通双击启动即有看板** + `__ccqProbe()` 回读 + `Ctrl+R` 后自恢复（截图） |
-| M-3 | 连开 5 会话后定时器计数零增长、无重复胶囊 | 屏上无重影（用户对瞬态瑕疵敏感，必须截图确认） |
+| M-3 | 连开 5 会话后定时器计数零增长、无重复胶囊（**出厂前已由 `tools/check_mod_carrier.mjs` 无人值守证明**，见 §9.4） | 屏上无重影（用户对瞬态瑕疵敏感，必须截图确认） |
 | M-4 | `/api/live` 的 `rates.basis` 由 `none`→`active_span`；`usage_records` 增量 | 两轮真实对话后读数条上 `rate`/`requests` 出值 |
 | M-5 | `--status` 三态 + 全量回归（Python 161 项 + 夹具 + 垫片） | 日常使用一周无退化 |
 
@@ -237,6 +242,8 @@
   另：变异体 1（删整个 dispose 块）在*既有*的 `REINJECT` 步就把页面写死（两闭包互相重绘，
   连读 `MEMBERSHIP` 都 CDP 超时）——它证的是 dispose 块承重与既有断言有牙齿，**不能归因到新断言**。
 - M-2 注入腿、M-3 选主修正（见上）、M-4 `usage_records` 写入方，均未开始。
+  （后续轮次进度：M-2 见 §8，M-3 见 §9；M-4 仍无写入方 —— `rates.basis` 实测仍为 `none`、
+  `usage_records` 0 行，截至 2026-10-15。）
 - `mod/index.ts` 的 `dirOfHere()` 已随真机加载验证可用（`payload=78791B` 读到了），
   但**多窗口宿主**（若将来存在）与 `cwd` 为安装目录时的路径解析仍未单独覆盖。
 
@@ -334,3 +341,79 @@ CDP 腿会照常拿到 `inject.lock`；之后 mod 变成 push-capable，但那�
 - `1c8a196` `[feat] Build the mod carrier the host loads itself, without a debug port`（M-0 + M-1 全部产物）。
 - 回滚点：`8dae513`（本轮开工前的干净树）。`git reset --hard 8dae513` 即回到方案已定、代码未动的状态。
 - 前置事实结清在 `f6eda8b`（探针 + `docs/DESIGN.md` §1 改判）。
+
+---
+
+## 9. M-3 实施记录（2026-10-15）
+
+### 9.1 根因：§7.3 那条缺陷选错了身份字段，而 M-2 把它整个丢了
+
+1. M-1 版判据写的是"锁里的 pid 不是我 + 时间戳没过期"。**pid 不是身份**，它只说明"哪个进程写过这条记录"：
+   同进程内上一任遗留的记录会被误认成别人的，而真正别人的记录在被盖写后会被误认成自己的。
+   这条不是读代码读出来的，是夹具（`tools/check_mod_carrier.mjs`）模拟两个进程时**自己现形**的：
+   前任的迟到心跳把 `pid` 字段盖成了当时观察到的值，于是"接手"断言红。
+2. 更要紧的一条：**M-2 重写载体时把跨进程判据整体丢掉了**（只剩进程内 `globalThis` 选主）。
+   §7.3 记的是"M-1 有 file_leader 但不看存活"，实施时若只"修存活"就会漏掉"今天根本没有存活判据"。
+   直读 `mod/index.ts` 才确认：认领写锁、让位、接管三件事一件都不在。
+
+### 9.2 落地的语义（六条，`mod/index.ts`）
+
+1. **认领（claim）**＝原子 rename 写 `{pid, token, at, version, carrier:true, push, injected}`，随后
+   **读回确认** `token` 是自己的。两个进程同一瞬间起时，输的那个让位。`O_EXCL` 弃用：它表达不了
+   "接管一把被人占着但已陈旧的锁"（要接管就得删+建，删建有竞态）。
+2. **让位判据**＝`carrier && token 不是我的 && 0 ≤ now - at ≤ CARRIER_STALE_MS(30s)`。
+   未来戳一律视为不可信（与 Python 侧 `0 <= age_ms` 同一条）。
+   **绝不做 pid 存活探测**：Windows 上 `process.kill(pid, 0)` / Python `os.kill(pid, 0)` 都会**杀掉**目标。
+   `CARRIER_STALE_MS` 与 `watchdog.MOD_STALE_MS` 双写，由测试钉相等（同 `SERVICE_PORT` 那一类缺陷）。
+3. **让位进程只留一个 10 s 重试定时器**：零注入、零轮询、零页面写入，且不碰别人的戳。
+4. **退出交还**：`electron.app.once("will-quit", releaseClaim)` 删掉**自己的**戳（token 匹配才删）。
+5. **`carrier` 与 `push` 分家**：`NO_ELECTRON` 与 `stop()`（页面连续失败 / 窗口没了）写 `carrier:false`。
+   语义＝"mod 在，但没在承载" ⇒ 别的进程和 CDP 腿都不该为它让位；`--status` 的 `mod{}` 块新增该字段。
+6. **`startCarrier()` 全量 catch（`CARRIER_FAILED`）并交还认领**：让位重试是从定时器里进载体的，
+   一次未捕获异常直接落在**用户宿主的主进程**上（M-1 那条风险行的同形事故，只是换了腿）。
+
+### 9.3 差点埋进去的回退：让位=零定时器
+
+最初实现是"让位就直接 `return`，零资源"，资源上最干净。但它有一个致命窗口：
+**用户重启宿主**。上一任的戳在退出瞬间仍然是新鲜的（≤30 s），新进程看见就永久让位 ⇒
+看板不再出现，而且没有任何一条腿会补（M-5 之后 CDP 已让位，连兜底都没有）。
+本机今天两次重启的间隔就是几秒，属于**必然命中**而不是边角。
+⇒ 让位必须带重试；正常退出走 `will-quit` 交还，使重启不等 30 s；崩溃走"30 s 陈旧 + 重试"自愈。
+夹具里 `a restart right after a clean quit is not blocked` 与
+`a carrier that died without handing back is replaced` 两条就是钉这一对场景的。
+
+### 9.4 效果验证
+
+- **无人值守夹具 26 条全绿**（`node tools/check_mod_carrier.mjs`，约 9 s，全部产物在临时目录、
+  `LOCALAPPDATA` 被重定向，绝不写用户真实的 `%LOCALAPPDATA%\CommandCodeQuota\`）：
+  - 一个进程 5 个会话 ⇒ **1 个定时器**；每 tick 恰 1 次 fetch + 1 次页面写入（不随会话数翻倍）；
+    5 个会话各自都写状态行；`nav hook` 每窗口只挂 1 次。
+  - 第二个进程 ⇒ 只多 **1 个重试定时器**，零 fetch、零页面写入，前任的戳一字未动，屏上文案是
+    `另一宿主实例在承载`，日志落 `STAND-DOWN … 原因=pid <前任> 的认领仍新鲜`。
+  - 陈旧戳 / 未来戳 / 垃圾文件 / `carrier:false` 的新鲜戳 ⇒ 四种都判"没人在承载"并接手。
+  - 崩溃不交还 ⇒ 重试后 `PROMOTE` 接手；干净退出 ⇒ `RELEASE`，随后重启立刻认领（不等 30 s）。
+  - `payload.js` 读不到 ⇒ `CARRIER_FAILED` + 戳写成 `carrier:false`，异常不落宿主。
+  - `mod.lock` 被占成目录（写不进）⇒ 不认领、不注入，且**只留 1 个 `.tmp`**（不然后每 tick 堆一个）。
+  - 日志行数 ≤ 会话数×3；夹具自己启动的定时器**全部回收**。
+- **变异体红绿对照 5 个**，各自精确咬住对应断言：pid 当身份（1 红）、忽略 `carrier` 位（1 红）、
+  去掉重试（3 红）、去掉 `will-quit` 交还（3 红）、去掉 `startCarrier` 的 catch（夹具进程直接崩，
+  等价于"异常落在用户宿主"）。
+- Python 单元 **235 项全绿**（隔离 `HOME`/`USERPROFILE` 跑，§7.3 那条凭据红因此消失），新增 9 项，
+  含双写常量钉与"不许用 pid 探活"的源码形状钉；无 `node` 时夹具用例自动 skip。
+- **真机验收待做**，步骤见 9.5。
+
+### 9.5 真机验收步骤（M-3，用户操作）
+
+1. `entry.py --install-mod`（**本轮已执行**，装机条目 sha256 与仓库 `mod/index.ts` 一致）。
+2. 完全退出 Command Code，再普通双击启动（不带任何参数）。必须重启：旧代码的实例还在那个进程里当选 leader。
+3. **连开 5 个新聊天** ⇒ 读数条只应有一条，无重影、无重复胶囊（截图，判据 P-10/§8.6 同源）。
+4. 输入框下方官方小字应为 `CCQ v19 · 服务在推`（服务起着）或 `… · 仅宿主数据`（服务没起）。
+5. 回读判据：`%LOCALAPPDATA%\CommandCodeQuota\mod.log` 里 **1 条** `LOAD … leader=true carrier=claimed`
+   + **4 条** `SLAVE`；`mod.lock` 的 `token` 形如 `<宿主 pid>#1`、`carrier:true`；
+   `entry.py --status` 的 `carrier` 为 `mod`、`mod.age_seconds` 在几秒内。
+6. 撤销：`entry.py --uninstall-mod`（只删 `~/.commandcode/mods/ccq-gauge/`）。
+
+### 9.6 commit
+
+- `9cf94ae` `[feat] One carrier per machine, not one per chat`（M-3 全部代码 + 夹具 + 9 条单元）。
+- 回滚点：`937b0a7`（M-3 开工前的干净树）。
