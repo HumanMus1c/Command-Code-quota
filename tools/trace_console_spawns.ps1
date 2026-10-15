@@ -1,44 +1,101 @@
 <#
-  Diagnostics only: watch for short-lived console children being created, and say who
-  spawned them. Read-only - it registers no system consumer (that needs elevation), just
-  polls process creation at ~50 ms, so a child alive longer than that is caught together
-  with the conhost.exe window that appears with it (conhost IS the flashing window).
+  Diagnostics only. This script STARTS NOTHING - it watches for short-lived console
+  children being created (tasklist/git/cmd/… and the conhost.exe window that appears with
+  them, which IS the flashing window) and records who spawned each one.
 
-  Run it right before opening a chat, then read the output file:
+  It is self-correlating, so you do not have to time anything by hand:
+    - it waits for Command Code to appear and logs  HOST-SEEN
+    - it tails %LOCALAPPDATA%\CommandCodeQuota\mod.log and logs  CHAT-EVENT  for every
+      line the carrier writes there (a new chat shows up as SLAVE / LOAD)
+    - it re-scans process ids while running, so a host that starts later is still matched
+  Read the file afterwards: whatever console spawn sits between two CHAT-EVENT lines is
+  what happened while a chat was being created.
 
     powershell -NoProfile -ExecutionPolicy Bypass -File tools\trace_console_spawns.ps1
-    powershell -NoProfile -ExecutionPolicy Bypass -File tools\trace_console_spawns.ps1 -Seconds 60
+    … -Seconds 300            total budget (default)
+    … -NoWait                 do not wait for Command Code to appear
+    New-Item -ItemType File $env:TEMP\ccq-console-spawns.stop     # stop early
 
-  Stop it early from another shell:  New-Item -ItemType File $env:TEMP\ccq-console-spawns.stop
-
-  Markers:  HOST-CHILD  = spawned by a running Command Code process
-            OUR-SERVICE = spawned by our own --serve/--inject process
+  Markers:  HOST-CHILD  = child of a running Command Code process
+            OUR-SERVICE = child of our own --serve/--inject process
   ASCII on purpose: Windows PowerShell 5.1 reads .ps1 by code page, so non-ASCII text
   without a BOM arrives garbled.
 #>
 [CmdletBinding()]
 param(
-    [int]$Seconds = 90,
+    [int]$Seconds = 300,
+    [int]$WaitForHostSeconds = 120,
+    [switch]$NoWait,
     [string]$OutFile = "",
-    [string]$StopFile = ""
+    [string]$StopFile = "",
+    [string]$ModLog = ""
 )
 
 $ErrorActionPreference = 'Continue'
 if (-not $OutFile) { $OutFile = Join-Path $env:TEMP 'ccq-console-spawns.txt' }
 if (-not $StopFile) { $StopFile = Join-Path $env:TEMP 'ccq-console-spawns.stop' }
+if (-not $ModLog) { $ModLog = Join-Path $env:LOCALAPPDATA 'CommandCodeQuota\mod.log' }
 Remove-Item $OutFile, $StopFile -ErrorAction SilentlyContinue
 
-$watch = 'tasklist', 'netstat', 'git', 'cmd', 'sh', 'bash', 'python', 'pythonw', 'conhost', 'powershell', 'node'
-$deadline = (Get-Date).AddSeconds($Seconds)
+$watch = 'tasklist', 'netstat', 'git', 'cmd', 'sh', 'bash', 'python', 'pythonw', 'conhost', 'powershell', 'node', 'rg'
 $seen = @{}
 $hostPids = @{}
 $ourPids = @{}
+$deadline = (Get-Date).AddSeconds($Seconds)
+$nextRescan = Get-Date
+$logOffset = 0
 
-foreach ($p in Get-CimInstance Win32_Process -ErrorAction SilentlyContinue) {
-    if ($p.Name -like 'Command Code*') { $hostPids[[int]$p.ProcessId] = $true }
-    if ($p.CommandLine -like '*entry.py*') { $ourPids[[int]$p.ProcessId] = $true }
+function Write-Line([string]$text) { $text | Add-Content $OutFile }
+
+function Update-TrackedPids {
+    # Re-scanned while running: the host is usually not up when this starts, and a
+    # one-shot snapshot would then never mark its children.
+    $ErrorActionPreference = 'Continue'
+    foreach ($p in Get-CimInstance Win32_Process -ErrorAction SilentlyContinue) {
+        if ($p.Name -like 'Command Code*') { $hostPids[[int]$p.ProcessId] = $true }
+        if ($p.CommandLine -like '*entry.py*') { $ourPids[[int]$p.ProcessId] = $true }
+    }
 }
-("start {0}  seconds={1}  host-pids=[{2}]  our-service-pids=[{3}]" -f (Get-Date -Format 'HH:mm:ss'), $Seconds, (($hostPids.Keys | Sort-Object) -join ' '), (($ourPids.Keys | Sort-Object) -join ' ')) | Add-Content $OutFile
+
+function Get-NewChatEvents([ref]$offset) {
+    # The carrier's own log is the chat clock: one SLAVE line per new conversation.
+    $ErrorActionPreference = 'Continue'
+    if (-not (Test-Path -LiteralPath $ModLog)) { return }
+    $size = (Get-Item -LiteralPath $ModLog).Length
+    if ($size -le $offset.Value) { if ($size -lt $offset.Value) { $offset.Value = 0 } ; return }
+    $stream = [System.IO.File]::Open($ModLog, 'Open', 'Read', 'ReadWrite')
+    try {
+        $stream.Seek($offset.Value, 'Begin') | Out-Null
+        $reader = New-Object System.IO.StreamReader($stream)
+        while (-not $reader.EndOfStream) {
+            $line = $reader.ReadLine()
+            if ($line -match 'SLAVE |LOAD |STOP |STAND-DOWN |PROMOTE |NAVIGATION ') {
+                Write-Line ("{0}  CHAT-EVENT  {1}" -f (Get-Date -Format 'HH:mm:ss.fff'), ($line -replace '^.*\] ', ''))
+            }
+        }
+        $offset.Value = $stream.Position
+    } catch { } finally { $stream.Dispose() }
+}
+
+Update-TrackedPids
+$logOffset = if (Test-Path -LiteralPath $ModLog) { (Get-Item -LiteralPath $ModLog).Length } else { 0 }
+("start {0}  seconds={1}  host-pids=[{2}]  our-service-pids=[{3}]  modlog={4}" -f (Get-Date -Format 'HH:mm:ss'), $Seconds, (($hostPids.Keys | Sort-Object) -join ' '), (($ourPids.Keys | Sort-Object) -join ' '), $ModLog) | Add-Content $OutFile
+Write-Host "Tracing console spawns for up to $Seconds s -> $OutFile"
+Write-Host "This script starts nothing. Open Command Code and create a few chats; chat moments are marked CHAT-EVENT."
+
+$waitUntil = (Get-Date).AddSeconds($WaitForHostSeconds)
+while (-not $NoWait -and $hostPids.Count -eq 0 -and (Get-Date) -lt $waitUntil) {
+    if (Test-Path $StopFile) { Write-Host "stop requested"; break }
+    Start-Sleep -Milliseconds 500
+    Update-TrackedPids
+}
+if ($hostPids.Count -gt 0) {
+    Write-Line ("{0}  HOST-SEEN  pids=[{1}]" -f (Get-Date -Format 'HH:mm:ss.fff'), (($hostPids.Keys | Sort-Object) -join ' '))
+    Write-Host ("Command Code is up (pids {0}) - now create the chats." -f (($hostPids.Keys | Sort-Object) -join ' '))
+} else {
+    Write-Line ("{0}  HOST-ABSENT  no Command Code process seen; nothing to attribute" -f (Get-Date -Format 'HH:mm:ss.fff'))
+    Write-Host "Command Code never appeared - the log will only show background noise."
+}
 
 while ((Get-Date) -lt $deadline) {
     if (Test-Path $StopFile) { break }
@@ -48,12 +105,12 @@ while ((Get-Date) -lt $deadline) {
         $seen[$id] = $true
         $parentPid = 0
         $parentName = '?'
-        $line = ''
+        $cmd = ''
         try {
             $ci = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
             if ($ci) {
                 $parentPid = [int]$ci.ParentProcessId
-                $line = ($ci.CommandLine -replace '\s+', ' ')
+                $cmd = ($ci.CommandLine -replace '\s+', ' ')
                 $pp = Get-CimInstance Win32_Process -Filter "ProcessId=$parentPid" -ErrorAction SilentlyContinue
                 if ($pp) { $parentName = $pp.Name }
             }
@@ -61,12 +118,13 @@ while ((Get-Date) -lt $deadline) {
         $mark = ''
         if ($hostPids.ContainsKey($parentPid)) { $mark = '  <== HOST-CHILD' }
         elseif ($ourPids.ContainsKey($parentPid)) { $mark = '  <== OUR-SERVICE' }
-        if ($line.Length -gt 110) { $line = $line.Substring(0, 110) }
-        ("{0}  {1,-11} pid={2,-7} parent={3,-7} ({4}) {5}{6}" -f (Get-Date -Format 'HH:mm:ss.fff'), $p.ProcessName, $id, $parentPid, $parentName, $line, $mark) | Add-Content $OutFile
+        if ($cmd.Length -gt 110) { $cmd = $cmd.Substring(0, 110) }
+        Write-Line ("{0}  {1,-11} pid={2,-7} parent={3,-7} ({4}) {5}{6}" -f (Get-Date -Format 'HH:mm:ss.fff'), $p.ProcessName, $id, $parentPid, $parentName, $cmd, $mark)
     }
+    Get-NewChatEvents ([ref]$logOffset)
+    if ((Get-Date) -ge $nextRescan) { Update-TrackedPids; $nextRescan = (Get-Date).AddSeconds(2) }
     Start-Sleep -Milliseconds 50
 }
 
-$byName = $seen.Count
-("done  distinct=$byName") | Add-Content $OutFile
-Write-Output "wrote $OutFile (distinct=$byName)"
+Write-Line ("done  distinct={0}  host-pids=[{1}]" -f $seen.Count, (($hostPids.Keys | Sort-Object) -join ' '))
+Write-Output "wrote $OutFile (distinct=$($seen.Count), chat-events=$((Select-String -Path $OutFile -Pattern 'CHAT-EVENT' -AllMatches | Measure-Object).Count))"
