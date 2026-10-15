@@ -75,7 +75,17 @@ function Get-ServingPid {
     if (-not $status) { return 0 }
     if (-not $status.backend) { return 0 }
     if (-not $status.backend.reachable) { return 0 }
-    return [int]$status.backend.pid
+    # $PID is a read-only automatic variable in PowerShell, so it cannot be the name here.
+    $servingPid = [int]$status.backend.pid
+    if ($servingPid -gt 0) { return $servingPid }
+    # A service older than the pid field cannot name itself. Falling back to the port
+    # owner keeps this from reading "reachable but unknown" as "nothing is running",
+    # which is exactly how a second instance got started alongside the first.
+    $ErrorActionPreference = 'Continue'
+    $owner = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+        Select-Object -First 1 -ExpandProperty OwningProcess
+    if ($owner) { return [int]$owner }
+    return 0
 }
 
 function Test-PidAlive([int]$PidToCheck) {
