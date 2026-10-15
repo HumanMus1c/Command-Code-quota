@@ -60,13 +60,22 @@ function Get-ServiceLogDir {
     return (Join-Path $env:LOCALAPPDATA 'CommandCodeQuota')
 }
 
-function Get-InjectPid {
-    # 判据是 inject.lock 里那个活着的 PID，不是 HTTP 端口：端口只说明"谁在服务"，
-    # 不说明"谁在注入"——历史上正是这一点让多个注入器互相覆盖读数条。
+function Get-ServiceStatus {
+    # Ask the service itself who is serving this port. inject_pid is the wrong question:
+    # while the host's own mod carries the board the DevTools lock is deliberately empty,
+    # so "inject_pid 0" used to read as "nothing is running" and let a second instance
+    # start alongside the first - on the same port, answering requests at random.
     $ErrorActionPreference = 'Continue'
-    $report = & $VenvPy $EntryPy --status 2>$null | Out-String
-    if ($report -match '"inject_pid":\s*([1-9]\d*)') { return [int]$Matches[1] }
-    return 0
+    $raw = & $VenvPy $EntryPy --status 2>$null | Out-String
+    try { return ($raw | ConvertFrom-Json) } catch { return $null }
+}
+
+function Get-ServingPid {
+    $status = Get-ServiceStatus
+    if (-not $status) { return 0 }
+    if (-not $status.backend) { return 0 }
+    if (-not $status.backend.reachable) { return 0 }
+    return [int]$status.backend.pid
 }
 
 function Test-PidAlive([int]$PidToCheck) {
@@ -102,15 +111,15 @@ function Get-InterpreterName([int]$PidToCheck) {
     return ''
 }
 
-$owner = Get-InjectPid
+$owner = Get-ServingPid
 if ($owner -gt 0 -and -not $Restart) {
-    Write-Host "[OK] 本地服务与注入已在运行（PID $owner），未做改动。" -ForegroundColor Green
+    Write-Host "[OK] 本地服务已在运行（PID $owner），未做改动。" -ForegroundColor Green
     exit 0
 }
 if ($owner -gt 0) {
     Write-Host "[..] 正在请 PID $owner 自己退出（等它从进程表消失，最多 15 秒）…" -ForegroundColor Yellow
     if (-not (Stop-RunningService $owner)) {
-        Write-Host "[×] PID $owner 没有退出，已保持原样、没有起第二份。用 --status 查它为什么不停（多半是注入线程卡在超时里）。" -ForegroundColor Red
+        Write-Host "[×] PID $owner 没有退出，已保持原样、没有起第二份。" -ForegroundColor Red
         exit 1
     }
 }
@@ -137,7 +146,7 @@ try {
 }
 
 Start-Sleep -Milliseconds 1500
-$owner = Get-InjectPid
+$owner = Get-ServingPid
 if ($owner -gt 0) {
     # "无窗口"不能靠断言，得看进程表里到底是 pythonw.exe 还是 python.exe：
     # venv 那个壳会重新执行基座控制台解释器，标志传得再对也没用。
@@ -148,9 +157,15 @@ if ($owner -gt 0) {
     if ($windowed) {
         Write-Host "[!] 解释器是 python.exe（控制台子系统）⇒ 会带一个终端窗口。用的不是基座 pythonw：$pythonw" -ForegroundColor Yellow
     }
+    $after = Get-ServiceStatus
+    if ($after -and $after.widget_drift -and $after.widget_drift.drift) {
+        # The board drops every payload whose version is not its own, so a service left
+        # running across a version bump feeds nothing and looks like a rendering bug.
+        Write-Host ("[!] 版本漂移：服务在推 v{0}，磁盘上是 v{1} ⇒ 看板会丢掉每一个推送。跑 -Restart 让它重新加载。" -f $after.widget_drift.served, $after.widget_drift.source) -ForegroundColor Red
+    }
     Write-Host "    看板由宿主自己加载的 mod 挂载，不需要调试端口；这一腿断了才退回调试端口注入。" -ForegroundColor DarkGray
     exit 0
 }
 
-Write-Host "[×] 启动后 --status 里 inject_pid 仍为 0。看 $logDir\service.err.log 与 watchdog.log，并确认 .venv 依赖完整。" -ForegroundColor Yellow
+Write-Host "[×] 启动后 18927 上仍无人应答。看 $logDir\service.err.log 与 watchdog.log，并确认 .venv 依赖完整。" -ForegroundColor Yellow
 exit 1

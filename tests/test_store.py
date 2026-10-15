@@ -10,6 +10,24 @@ from pathlib import Path
 from app.store import Store
 
 
+def today_span_minutes() -> float:
+    """Minutes elapsed since local midnight - the boundary "today" filters on."""
+    now = datetime.now().astimezone()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(0.0, (now - midnight).total_seconds() / 60)
+
+
+def inside_today(minutes: float) -> float:
+    """A nominal age that is guaranteed to still land inside today.
+
+    Hard-coding "50 minutes ago" makes a test fail for the first 50 minutes of every
+    day: the store is right, the fixture is not. This is the flake that showed up as
+    ``total 7 != 8`` at 00:34.
+    """
+    span = today_span_minutes()
+    return 0.0 if span <= 0 else min(float(minutes), span * 0.9)
+
+
 def record(
     record_id: str,
     *,
@@ -75,10 +93,10 @@ class StoreTestCase(unittest.TestCase):
     def test_success_rate_and_failed_count(self) -> None:
         self.store.insert_usage_records(
             [
-                record("ok", minutes_ago=1),
-                record("bad", minutes_ago=2, status="failed"),
-                record("bad2", minutes_ago=3, status="failed"),
-                record("bad3", minutes_ago=4, status="failed"),
+                record("ok", minutes_ago=inside_today(1)),
+                record("bad", minutes_ago=inside_today(2), status="failed"),
+                record("bad2", minutes_ago=inside_today(3), status="failed"),
+                record("bad3", minutes_ago=inside_today(4), status="failed"),
             ]
         )
         totals = self.store.usage_totals("today")
@@ -89,7 +107,7 @@ class StoreTestCase(unittest.TestCase):
     def test_today_range_excludes_old_records(self) -> None:
         self.store.insert_usage_records(
             [
-                record("recent", minutes_ago=5, cost=1.0),
+                record("recent", minutes_ago=inside_today(5), cost=1.0),
                 record("old", minutes_ago=60 * 24 * 3, cost=99.0),
             ]
         )
@@ -112,10 +130,10 @@ class StoreTestCase(unittest.TestCase):
     def test_records_page_filters_and_paginates(self) -> None:
         self.store.insert_usage_records(
             [
-                record(f"a{i}", minutes_ago=i, model="model-a")
+                record(f"a{i}", minutes_ago=inside_today(i), model="model-a")
                 for i in range(1, 8)
             ]
-            + [record("b1", minutes_ago=50, model="model-b")]
+            + [record("b1", minutes_ago=inside_today(50), model="model-b")]
         )
         page1, total = self.store.usage_records_page(page=1, page_size=3, range_key="today")
         self.assertEqual(total, 8)

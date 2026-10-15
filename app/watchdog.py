@@ -684,12 +684,41 @@ def backend_report(port: int = 18927, *, timeout: float = 2.0) -> dict[str, Any]
     except Exception as exc:  # noqa: BLE001 - a diagnostic never raises
         return {"port": port, "reachable": False, "error": type(exc).__name__}
     meta = payload.get("meta") or {}
+    try:
+        server_pid = int(meta.get("pid") or 0)
+    except (TypeError, ValueError):
+        server_pid = 0
     return {
         "port": port,
         "reachable": True,
+        # The serving process identifies itself rather than being guessed from a PID
+        # list: two instances used to share this port (SO_REUSEADDR) and the only way to
+        # see which one was answering was to ask it.
+        "pid": server_pid,
         "mode": "demo" if meta.get("demo") else "live",
         "configured": bool(payload.get("configured")),
         "key_source": str(meta.get("key_source") or ""),
+        "widget_version": str(meta.get("widget_version") or ""),
+    }
+
+
+def _widget_drift(served: str) -> dict[str, Any]:
+    """Compare what the running service says it pushes with the version on disk.
+
+    The served value must come from the service's own answer: importing the constant
+    here would read this process's copy, which is always in step with the disk and so
+    could never report the drift this exists to catch.
+    """
+    from .mod_install import widget_version
+
+    try:
+        on_disk = widget_version()
+    except Exception:  # noqa: BLE001 - an unreadable source is reported, not raised
+        on_disk = ""
+    return {
+        "served": served,
+        "source": on_disk,
+        "drift": bool(served and on_disk and served != on_disk),
     }
 
 
@@ -703,6 +732,7 @@ def status(*, profile: Path | None = None, capture: Callable[[list[str]], str] =
     inject_lock = read_json(runtime_dir() / INJECT_LOCK_NAME) or {}
     owner = host_listener(port, capture=capture)
     mod = mod_report(alive=is_alive)
+    backend = backend_report()
     inject_pid = int(inject_lock.get("pid") or 0)
     inject_alive = bool(inject_pid) and is_alive(inject_pid)
     report: dict[str, Any] = {
@@ -724,8 +754,13 @@ def status(*, profile: Path | None = None, capture: Callable[[list[str]], str] =
         "carrier": "mod" if (mod["push"] and mod["alive"] and mod["fresh"])
         else ("cdp" if inject_alive else "none"),
         "mod": mod,
-        "backend": backend_report(),
+        "backend": backend,
         "widget_source": str(Path(__file__).resolve().parent / "web" / "widget.js"),
+        # The trap this exists for: bump the widget version, reinstall the carrier, but
+        # leave the old service running - it keeps pushing the version it loaded at
+        # startup, the board drops every payload as a mismatch, and the meters go blank
+        # in a way that looks exactly like a rendering bug. Twice now.
+        "widget_drift": _widget_drift(str(backend.get("widget_version") or "")),
     }
     if with_shortcut:
         # Costs a PowerShell round trip, so it is opt-in: only the CLI asks for it.

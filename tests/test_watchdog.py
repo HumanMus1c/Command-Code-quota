@@ -627,6 +627,20 @@ class OneClickReadoutTests(unittest.TestCase):
         # One implementation only: the argument shape lives in the starter, not here.
         self.assertNotIn("Get-ServiceArguments", install)
 
+    def test_the_starter_asks_the_service_who_it_is_not_the_inject_lock(self) -> None:
+        # inject_pid is empty while the host's own mod carries the board, which is a
+        # healthy state - reading it as "nothing runs" is what let a second instance
+        # start and share the port.
+        script = self._text("start-readout.ps1")
+        self.assertIn("Get-ServingPid", script)
+        self.assertIn("backend.pid", script)
+        self.assertNotIn("Get-InjectPid", script)
+
+    def test_the_starter_warns_when_the_served_version_is_not_the_one_on_disk(self) -> None:
+        script = self._text("start-readout.ps1")
+        self.assertIn("widget_drift", script)
+        self.assertIn("-Restart", script)
+
 
 @unittest.skipUnless(os.name == "nt", "the console window is a Windows behaviour")
 class ConsoleHygieneTests(unittest.TestCase):
@@ -658,6 +672,63 @@ class ConsoleHygieneTests(unittest.TestCase):
         source = Path(launch_shortcut.__file__).read_text(encoding="utf-8")
         self.assertIn("from .watchdog import hidden_flags", source)
         self.assertIn("**hidden_flags()", source)
+
+
+class ServiceIdentityTests(unittest.TestCase):
+    """Who is serving this port, and are they serving the version on disk.
+
+    Both checks exist because of a real outage: a second instance bound the same port
+    (SO_REUSEADDR) and a stale v19 server kept answering a v20 board, which dropped
+    every push and looked like a rendering bug.
+    """
+
+    def setUp(self) -> None:
+        import tempfile
+
+        self.dir = Path(tempfile.mkdtemp(prefix="ccq-svcid-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        patcher = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_DATA": str(self.dir)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        from app import server
+
+        self.server = server
+        self.service = server.QuotaService(demo=True)
+        _host, port = server.start_server(host="127.0.0.1", port=0, service=self.service)
+        self.port = port
+        self.addCleanup(server.stop_server)
+        self.addCleanup(self.service.stop)
+
+    def test_the_service_names_its_own_process(self) -> None:
+        report = watchdog.backend_report(port=self.port)
+        self.assertTrue(report["reachable"], report)
+        self.assertEqual(report["pid"], os.getpid())
+        self.assertEqual(report["mode"], "demo")
+
+    def test_the_service_names_the_widget_version_it_pushes(self) -> None:
+        from app import inject
+
+        report = watchdog.backend_report(port=self.port)
+        self.assertEqual(report["widget_version"], inject.WIDGET_VERSION)
+
+    def test_drift_is_reported_against_the_source_on_disk(self) -> None:
+        from app import mod_install
+
+        served = watchdog.backend_report(port=self.port)["widget_version"]
+        honest = watchdog._widget_drift(served)
+        self.assertFalse(honest["drift"], honest)
+        self.assertEqual(honest["source"], mod_install.widget_version())
+        lying = watchdog._widget_drift("0")
+        self.assertTrue(lying["drift"], lying)
+
+    def test_a_second_instance_cannot_share_the_port(self) -> None:
+        with self.assertRaises(self.server.PortInUseError):
+            self.server.start_server(host="127.0.0.1", port=self.port, service=self.service)
+
+    def test_run_foreground_refuses_a_busy_port_instead_of_double_binding(self) -> None:
+        source = Path(self.server.__file__).read_text(encoding="utf-8")
+        self.assertIn("except PortInUseError as exc:", source)
+        self.assertIn("raise SystemExit(2) from exc", source)
 
 
 if __name__ == "__main__":

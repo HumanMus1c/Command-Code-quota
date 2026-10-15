@@ -6,6 +6,7 @@ import json
 import math
 import mimetypes
 import os
+import sys
 import threading
 import time
 import webbrowser
@@ -577,6 +578,7 @@ class QuotaService:
                 "snapshot": self._snapshot,
                 "meta": {
                     "demo": self.demo,
+                    "pid": os.getpid(),
                     "refreshing": self._refreshing,
                     "last_error": self._last_error,
                     "next_refresh_at": self._next_refresh_at,
@@ -586,6 +588,12 @@ class QuotaService:
                     "browser_session_active": bool(self._browser_cookie),
                     "data_dir": self.data_dir,
                     "server_time": _now_ms(),
+                    # The constant this *running process* holds. A payload whose version
+                    # does not match the mounted widget is dropped by the widget, so a
+                    # service left running across a version bump silently stops feeding
+                    # the board - and looks like a rendering bug. --status compares this
+                    # against the source on disk.
+                    "widget_version": _widget_version(),
                     "api_base": settings.get("api_base", DEFAULT_SETTINGS["api_base"]),
                     "usage_synced_at": synced_at,
                     "usage_synced_count": synced_count,
@@ -1129,7 +1137,27 @@ class QuotaService:
             self._stop_callback()
 
 
+class PortInUseError(RuntimeError):
+    """Another instance already serves this port - refuse to share it."""
+
+
+def _widget_version() -> str:
+    """The payload version this process pushes, or "" if that module is unavailable."""
+    try:
+        from .inject import WIDGET_VERSION
+
+        return str(WIDGET_VERSION)
+    except Exception:  # noqa: BLE001 - a diagnostic field never breaks a poll
+        return ""
+
+
 class QuotaHTTPServer(ThreadingHTTPServer):
+    # No SO_REUSEADDR. On Windows that flag lets a second process bind the *same*
+    # port and leaves the kernel to decide which one answers - which is exactly how a
+    # stale instance kept serving v19 payloads to a board that had mounted v20 and was
+    # therefore dropping every push. A busy port has to fail loudly instead.
+    allow_reuse_address = False
+
     def __init__(self, address: tuple[str, int], service: QuotaService) -> None:
         super().__init__(address, QuotaHandler)
         self.service = service
@@ -1396,7 +1424,11 @@ def start_server(
     service: QuotaService,
 ) -> tuple[str, int]:
     global _server, _server_thread
-    _server = QuotaHTTPServer((host, port), service)
+    try:
+        _server = QuotaHTTPServer((host, port), service)
+    except OSError as exc:
+        _server = None
+        raise PortInUseError(f"{host}:{port} 已被另一个实例占用") from exc
     _server_thread = threading.Thread(
         target=_server.serve_forever,
         daemon=True,
@@ -1421,7 +1453,18 @@ def stop_server() -> None:
 def run_foreground(*, host: str, port: int, demo: bool, inject: bool = False,
                    auto_launch: bool = False) -> None:
     service = QuotaService(demo=demo)
-    bound_host, bound_port = start_server(host=host, port=port, service=service)
+    try:
+        bound_host, bound_port = start_server(host=host, port=port, service=service)
+    except PortInUseError as exc:
+        service.stop()
+        print(
+            f"{exc}。先跑 entry.py --status 看是谁在服务，或用 start-readout.ps1 管理那一份；"
+            "不要再起第二个：两个实例同时监听会让请求落到谁身上由内核决定，"
+            "上一轮就是这样把旧版本载荷推给了新版本看板。",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise SystemExit(2) from exc
     service.start_background()
     if auto_launch:
         # One process does all three jobs: serve, inject, and - only at startup, and
