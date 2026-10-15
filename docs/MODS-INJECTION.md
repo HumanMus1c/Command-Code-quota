@@ -215,16 +215,30 @@
 - CLI：`--mod-status` 在真机返回 `installed=false / others=["ccq-probe.ts"]`，
   且**没有**把探针认作自己的目录，也没有往真实 `~/.commandcode/mods/` 写任何东西。
 
+- **M-1 真机验收通过（2026-10-15）**：`--install-mod` 装完后，用户**重启宿主两次**，
+  `mod.log` 各落一条 `LOAD mod=ccq-gauge v=19 inst=<pid>#1 inproc_leader=true file_leader=true
+  payload=78791B sha256:f95762ef4de3 cwd=…`，屏上出现 `CCQ v19 · mod 已加载`（用户："小字加载很稳定，也很快"）。
+  **宿主进程内自报的 payload sha256 前缀与仓库 `app/web/widget.js` 逐字节一致** ⇒ I-1 的"同一串字节"
+  在用户机器上闭环。探针 `ccq-probe.ts` 同时自我了结，`~/.commandcode/mods/` 现在只剩 `ccq-gauge/`。
+- **⚠️ 真机暴露的缺陷（属 M-3 范围，未修）**：两次启动的 pid 不同（3732 → 7392），第二条 LOAD 仍报
+  `file_leader=true` —— 因为 `mod/index.ts` 的接管判据只看"锁里的 pid 不是我 + 时间戳没过期"，
+  **不检查前任持有者是否还活着** ⇒ 跨进程互斥实际不成立（两个宿主真同时存在时会都自认 leader）。
+  进程内 `globalThis` 选主是真有效的（探针实测同 pid 内 8 实例），而宿主本身有
+  `requestSingleInstanceLock` ⇒ 今天没有实害，但 M-3 必须改成**心跳新鲜度**判据。
+  注意**不要用 `os.kill(pid, 0)` 做存活探测**：Windows 下 Python 的 `os.kill` 走 `TerminateProcess`，
+  信号 0 也会**杀掉**目标进程（见 [[windows-powershell-native-call-pitfalls]]）。
+
 ### 7.4 待做（本轮明确没做）
 
-- **红绿对照未取**：新断言目前只有"在真代码上绿"。要证它会红，需在**临时副本**里删掉
-  `widget.js:45-51` 的 dispose 接管块再跑夹具 —— 该动作被自动模式分类器拦下（它把"改副本"读成"改生产代码"）。
-  待做，需一句话授权。
-- **未安装到真机**：`--install-mod` 一次都没跑过，所以 M-1 的验收判据（新聊天出现 `CCQ v19 · mod 已加载`
-  状态行、`mod.log` 出现 `LOAD … inst=… file_leader=true`）**尚未验证**。
-- M-2 注入腿、M-3 定时器单飞（M-1 无定时器，故暂不触发）、M-4 `usage_records` 写入方，均未开始。
-- `mod/index.ts` 的 `dirOfHere()` 用 `fileURLToPath` 语义解析路径，Windows 下盘符大小写与斜杠
-  需真机确认（探针里用的是同一条 pathname 正则，已验证可读）。
+- **红绿对照已取两条，缺一条**：变异体 2（删同版本早退）精确把 `guard: re-injecting…` 弄红
+  （`{"same": false}`，其余 20 条全绿）；变异体 3（只掐异版本接管）精确把 `guard: a newer build…` 弄红
+  （`{"rebuilt": false, "version":"19"}`）。**第三条断言（接管后唤醒仍只有一个绘制者）未被单独证红**：
+  能让它红的变异体（`dispose` 调了但不摘 resize 监听）会同时把既有 `painter:` 一起弄红，两者同源。
+  另：变异体 1（删整个 dispose 块）在*既有*的 `REINJECT` 步就把页面写死（两闭包互相重绘，
+  连读 `MEMBERSHIP` 都 CDP 超时）——它证的是 dispose 块承重与既有断言有牙齿，**不能归因到新断言**。
+- M-2 注入腿、M-3 选主修正（见上）、M-4 `usage_records` 写入方，均未开始。
+- `mod/index.ts` 的 `dirOfHere()` 已随真机加载验证可用（`payload=78791B` 读到了），
+  但**多窗口宿主**（若将来存在）与 `cwd` 为安装目录时的路径解析仍未单独覆盖。
 
 ### 7.5 commit
 
