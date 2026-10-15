@@ -1275,6 +1275,15 @@ class QuotaHandler(BaseHTTPRequestHandler):
             _json_response(self, self.service.live(since_ms=since_ms))
             return
 
+        if path == "/api/payload" and method == "GET":
+            # The mod carrier polls this rather than /api/live so the widget's payload
+            # shape keeps exactly one author: a second field-by-field mapping written
+            # in TypeScript is how a version tag eventually stops matching.
+            from .inject import build_payload
+
+            _json_response(self, build_payload(self.service))
+            return
+
         if path == "/api/dashboard" and method == "GET":
             range_key = (query.get("range") or ["today"])[0]
             _json_response(self, self.service.dashboard(range_key))

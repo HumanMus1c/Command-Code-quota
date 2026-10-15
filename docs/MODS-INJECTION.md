@@ -240,6 +240,59 @@
 - `mod/index.ts` 的 `dirOfHere()` 已随真机加载验证可用（`payload=78791B` 读到了），
   但**多窗口宿主**（若将来存在）与 `cwd` 为安装目录时的路径解析仍未单独覆盖。
 
+## 8. M-2 实施记录（2026-10-15）
+
+### 8.1 三条腿的分工
+
+- **服务侧新增 `GET /api/payload`**（`server.py`）：直接返回 `inject.build_payload(service)`。
+  载体 mod 轮询它而不是 `/api/live` ⇒ **widget 载荷形状只有一个作者**，
+  不会像手抄版本常量那样在两处漂移。
+- **mod 侧两条腿**（`mod/index.ts`）：leader 独占，`pickWindow()` 只认 `type==="window"` 且未销毁的窗口；
+  注入 `payload.js`（自守卫，重复注入即空转）；`did-finish-load` 后把 `mounted` 置假 ⇒ 下个 tick 重注入
+  （监听器按 webContents 用 `WeakSet` 去重，宿主内 `Ctrl+R` 后看板自己回来）；
+  每 2.5 s（与 DevTools 腿同频）fetch `/api/payload` 后 `executeJavaScript(window.__ccqUpdate(…))`。
+- **CDP 腿让位规则**（`watchdog.py`）：`claim_inject_lock()` 先看 `mod_carries_readout()`
+  ——`mod.lock` 里 `push && alive && fresh(≤30s)` 三条同时成立才让位。
+  **这是刻意的保守**：只挂载不推送的载体是降级态，为它停掉另一条腿就是把看板弄差而不是切换。
+  `--status` 新增 `carrier: mod|cdp|none` 与 `mod{}` 块（`inject_mode` 原义不变，仍指 DevTools 锁）。
+
+### 8.2 失败语义（分开计数，绝不混）
+
+- `pageFailures`（`executeJavaScript` 抛错，页面真没了）>4 次 ⇒ `stop()`：清定时器、
+  把 `push/injected` 写成 false ⇒ CDP 腿重新可用。**只有这一种算故障。**
+- `pushFailures`（服务没开）⇒ **只记录，永不停载体**：用户不启服务是常态，此时看板仍显示宿主自取数据。
+  首轮与每 120 轮才写一行，避免刷屏。
+- `setStatus` **只在文本变化时调用**：每次调用都会推一帧 IPC 让宿主重绘那行小字，
+  所以文本里不放时钟（M-1 版曾带时间，已去掉）。
+
+### 8.3 验证
+
+- 单元 **222 项全绿**（隔离 `HOME` 跑；那条凭据红见 §7.3）。新增 7 项：
+  载体让位/不让位/过期让位、`carrier` 三态、`build_payload` 的 8 个键与版本戳、
+  **包装后 payload 仍过 `node --check`**（`try{…}catch{}` 是 mod 加的，语法坏了只会在你宿主里现形）、
+  **端口双写漂移检测**（TS 的 `SERVICE_PORT` 必须等于 `entry.py --port` 默认值）。
+- 夹具 21/21 未重跑（`widget.js` 一个字节没动，`payload_sha256` 与 §7.3 同值 `f95762ef…`）。
+- **真机验收待做**（本轮尚未执行，判据见 §8.5）。
+
+### 8.4 已知顺序缺陷（M-5 必须处理）
+
+让位判定发生在 `claim_inject_lock()` **那一刻**。若服务先启动、mod 还没推上数据，
+CDP 腿会照常拿到 `inject.lock`；之后 mod 变成 push-capable，但那一腿不会回头复查。
+今天无实害（无调试端口时它本来就 attach 不上），但 M-5 把 mod 设为默认时，
+必须让持有者周期性复查 `mod_carries_readout()` 并主动交锁。
+
+### 8.5 真机验收步骤（M-2）
+
+1. **完全退出 Command Code 再普通双击启动**（不带任何参数）。必须重启：
+   M-1 的实例已在该进程里当选 leader，`globalThis` 名额不会换手，新代码不会成为 leader。
+2. 开一个新聊天 ⇒ 输入框上方应出现**完整读数条**，下方官方小字应为 `CCQ v19 · 仅宿主数据`。
+3. 启动本地服务（`start-readout.ps1` 或 `pythonw entry.py --serve`）⇒ 官方小字翻成 `CCQ v19 · 服务在推`，
+   服务侧胶囊（burn/cache/rate/requests/tokens/cost/avg 与月份分母）出值。
+4. 宿主里 `Ctrl+R` 刷新 ⇒ 读数条应在一个 tick（2.5 s）内自己回来。
+5. 回读判据：`mod.log` 应有 `LOAD … leader=true` 与 `INJECT ok`；`mod.lock` 的 `push` 随服务在否翻转；
+   `entry.py --status` 的 `carrier` 应为 `mod`。
+6. 撤销：`entry.py --uninstall-mod`（只删 `~/.commandcode/mods/ccq-gauge/`），重启宿主即回到今天形态。
+
 ### 7.5 commit
 
 - `1c8a196` `[feat] Build the mod carrier the host loads itself, without a debug port`（M-0 + M-1 全部产物）。

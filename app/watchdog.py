@@ -554,6 +554,50 @@ def file_logger(path: Path, clock: Callable[[], float] = time.time) -> Callable[
 
 
 INJECT_LOCK_NAME = "inject.lock"
+MOD_LOCK_NAME = "mod.lock"
+# The host writes its own pid into mod.lock every push cycle, so liveness is exact and
+# this window only has to cover a host that was killed without clearing the file.
+MOD_STALE_SECONDS = 30.0
+
+
+def mod_report(
+    *,
+    now: float | None = None,
+    path: Path | None = None,
+    alive: Callable[[int], bool] = pid_alive,
+) -> dict[str, Any]:
+    """What the host-loaded mod last said about itself, or an all-empty report."""
+    record = read_json(path or (runtime_dir() / MOD_LOCK_NAME)) or {}
+    stamp = record.get("at")
+    try:
+        age = round((time.time() if now is None else now) - float(stamp), 1)
+    except (TypeError, ValueError):
+        age = None
+    try:
+        owner = int(record.get("pid") or -1)
+    except (TypeError, ValueError):
+        owner = -1
+    return {
+        "present": bool(record),
+        "pid": owner if record else 0,
+        "alive": bool(alive(owner)) if record else False,
+        "version": str(record.get("version") or ""),
+        "push": bool(record.get("push")),
+        "injected": bool(record.get("injected")),
+        "age_seconds": age,
+        "fresh": age is not None and age <= MOD_STALE_SECONDS,
+    }
+
+
+def mod_carries_readout(*, alive: Callable[[int], bool] = pid_alive) -> bool:
+    """True when the host itself is mounting the board and pushing service numbers.
+
+    Only a push-capable carrier counts: a mod that mounted the board but cannot reach
+    the local service would drop the service-fed meters, so standing the DevTools leg
+    down for it would be a regression rather than a switch.
+    """
+    report = mod_report(alive=alive)
+    return bool(report["present"] and report["push"] and report["alive"] and report["fresh"])
 
 
 def claim_inject_lock(
@@ -566,6 +610,10 @@ def claim_inject_lock(
     readout and pushing their own numbers over one another. The mode travels with
     the claim so synthetic data can never quietly replace a real reading.
     """
+    if mod_carries_readout(alive=alive):
+        # The host is already carrying the readout from the inside; registering a
+        # second painter over it is the exact failure this lock exists to stop.
+        return None
     path = runtime_dir() / INJECT_LOCK_NAME
     current = read_json(path)
     if current:
@@ -615,19 +663,30 @@ def backend_report(port: int = 18927, *, timeout: float = 2.0) -> dict[str, Any]
 
 
 def status(*, profile: Path | None = None, capture: Callable[[list[str]], str] = _capture,
+           alive: Callable[[int], bool] | None = None,
            with_shortcut: bool = False) -> dict[str, Any]:
     profile = profile or commandcode_profile_dir()
+    is_alive = alive or (lambda pid: pid_alive(pid, capture=capture))
     port = devtools_port(profile)
     lock = read_json(runtime_dir() / LOCK_NAME) or {}
     inject_lock = read_json(runtime_dir() / INJECT_LOCK_NAME) or {}
     owner = host_listener(port, capture=capture)
+    mod = mod_report(alive=is_alive)
+    inject_pid = int(inject_lock.get("pid") or 0)
+    inject_alive = bool(inject_pid) and is_alive(inject_pid)
     report: dict[str, Any] = {
         "host_processes": host_processes(capture=capture),
         "debug_port": port or 0,
         "port_owner_is_host": bool(owner),
-        "watchdog_pid": int(lock.get("pid") or 0) if pid_alive(int(lock.get("pid") or -1), capture=capture) else 0,
+        "watchdog_pid": int(lock.get("pid") or 0) if is_alive(int(lock.get("pid") or -1)) else 0,
         "inject_mode": str(inject_lock.get("mode") or ""),
-        "inject_pid": int(inject_lock.get("pid") or 0) if pid_alive(int(inject_lock.get("pid") or -1), capture=capture) else 0,
+        "inject_pid": inject_pid if inject_alive else 0,
+        # Which leg is actually carrying the board right now. The DevTools lock stays
+        # empty while the host itself mounts the readout, and reading only the lock is
+        # what made a healthy carrier look like a dead injector.
+        "carrier": "mod" if (mod["push"] and mod["alive"] and mod["fresh"])
+        else ("cdp" if inject_alive else "none"),
+        "mod": mod,
         "backend": backend_report(),
         "widget_source": str(Path(__file__).resolve().parent / "web" / "widget.js"),
     }
