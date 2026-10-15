@@ -29,6 +29,12 @@ const CLAIM_RETRY_MS = 10_000;
 // user's machine rather than from a lab.
 const TICK_SLOW_MS = 400;
 const STAMP_SLOW_MS = 150;
+// The carrier's own timer is the cheapest possible main-thread stall gauge: setInterval
+// in the main process fires late when that thread was busy, so a gap of roughly two
+// intervals means something else held the host - and the number lands in the same log as
+// the chat events, which is what makes "opening a chat freezes it for seconds" measurable
+// instead of anecdotal.
+const LOOP_STALL_MS = PUSH_INTERVAL_MS * 2 + 500;
 
 export default async function (cmd: ModApi): Promise<void> {
   const openedAt = Date.now();
@@ -221,6 +227,7 @@ export default async function (cmd: ModApi): Promise<void> {
   let pushFailures = 0;
   let pageFailures = 0;
   let tickFailures = 0;
+  let lastTickAt = 0;
   let lastStatus = "";
 
   const stop = (reason: string): void => {
@@ -274,6 +281,14 @@ export default async function (cmd: ModApi): Promise<void> {
 
     const tick = async (): Promise<void> => {
       const started = Date.now();
+      if (lastTickAt) {
+        // Late arrival of our own timer = the host's main thread was busy elsewhere.
+        const gap = started - lastTickAt;
+        if (gap > LOOP_STALL_MS) {
+          writeLog(`LOOP_STALL ms=${gap} expected=${PUSH_INTERVAL_MS} inst=${token}`);
+        }
+      }
+      lastTickAt = started;
       let win: any;
       try {
         // Both of these talk to Electron outside any other guard, and a rejection that

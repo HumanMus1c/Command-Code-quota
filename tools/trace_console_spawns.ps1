@@ -53,7 +53,9 @@ function Update-TrackedPids {
     $ErrorActionPreference = 'Continue'
     foreach ($p in Get-CimInstance Win32_Process -ErrorAction SilentlyContinue) {
         if ($p.Name -like 'Command Code*') { $hostPids[[int]$p.ProcessId] = $true }
-        if ($p.CommandLine -like '*entry.py*') { $ourPids[[int]$p.ProcessId] = $true }
+        # Match the running service, not any shell that merely mentions entry.py:
+        # a diagnostic shell whose command line contains the path is not our service.
+        if ($p.CommandLine -like '*entry.py*--serve*') { $ourPids[[int]$p.ProcessId] = $true }
     }
 }
 

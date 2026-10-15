@@ -421,7 +421,24 @@ check(
 check("an unstorable claim leaves at most one temp file", tempFiles().length <= 1, `temps=${tempFiles().length}`);
 fs.rmSync(lockPath, { recursive: true, force: true });
 
-const sessions = 16; // 5 in phase A, plus the 11 mod hosts opened one by one in phase B
+// The stall gauge: our timer is the only thing in the host we can use to measure the
+// main thread being held elsewhere - a late tick is the stall. Blocking this loop for
+// ~900 ms with the tiny clock (interval 60 ms, threshold 60*2+500) must produce a line.
+stopAll();
+await settle(100);
+fs.rmSync(lockPath, { force: true });
+await openSession(41414, "index.tiny.mts");
+await settle(200);
+const blockedUntil = Date.now() + 900;
+while (Date.now() < blockedUntil) { /* hold the event loop, like a blocking host task */ }
+await settle(200);
+check(
+  "a blocked main thread is reported as LOOP_STALL",
+  logLines().some((line) => line.includes("LOOP_STALL ms=")),
+  logLines().filter((line) => line.includes("LOOP_STALL")).slice(-1)[0] || "no stall line",
+);
+
+const sessions = 17; // 5 in phase A, plus the 12 mod hosts opened one by one in phase B
 check(
   "the log stays proportional to sessions opened",
   logLines().length <= sessions * 3,

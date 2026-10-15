@@ -44,7 +44,7 @@ class CarrierFixtureTests(unittest.TestCase):
         head = (reply.stdout or "").strip().splitlines()
         summary = json.loads(head[0]) if head else {}
         self.assertTrue(summary.get("ok", False), f"{reply.stdout}\n{reply.stderr[-600:]}")
-        self.assertGreaterEqual(summary.get("total", 0), 28, summary)
+        self.assertGreaterEqual(summary.get("total", 0), 29, summary)
         self.assertEqual(reply.returncode, 0, reply.stderr[-600:])
 
 
@@ -114,6 +114,15 @@ class ClaimJudgementTests(unittest.TestCase):
         # board would never come back after a refresh, and the failure counter never grew.
         body = self.code.split("const attachNavigationHook")[1]
         self.assertLess(body.index('win.webContents.on("did-finish-load"'), body.index("watched.add(win)"))
+
+    def test_the_carrier_can_measure_the_hosts_main_thread_being_held(self) -> None:
+        # "Opening a chat freezes the app" is only arguable once the stall has a number.
+        # A late tick is that number, and it must be derived from the push interval so
+        # the two cannot drift apart.
+        self.assertIn("LOOP_STALL", self.code)
+        match = re.search(r"const LOOP_STALL_MS = ([^;]+);", self.source)
+        self.assertIsNotNone(match, "mod/index.ts no longer derives LOOP_STALL_MS")
+        self.assertIn("PUSH_INTERVAL_MS", match.group(1))
 
 
 class ClaimReportTests(unittest.TestCase):
