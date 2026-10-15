@@ -9,7 +9,7 @@
 (() => {
   "use strict";
 
-  const VERSION = "19";
+  const VERSION = "20";
   const ID = "command-code-quota-widget";
   const POLL_VISIBLE_MS = 2500;
   const POLL_HIDDEN_MS = 15000;
@@ -398,9 +398,15 @@
         ? ` role="progressbar" aria-valuemin="0" aria-valuemax="${trim(max)}"` +
           ` aria-valuenow="${trim(now)}" aria-valuetext="${label} ${trim(now)} / ${trim(max)}"`
         : "";
+    /* A non-finite share must never reach the style: `width:NaN%` is an invalid
+     * declaration, so the fill would fall back to its auto width and paint a *full*
+     * bar for a value we do not have. The unknown state is drawn empty and dimmed -
+     * it says "no data", not "empty" and not "spent". */
+    const known = isFinite(share);
+    const fill = known ? clamp(share, 0, 1) : 0;
     return (
-      `<span class="bar${tone ? " " + tone : ""}"${semantic}>` +
-      `<i style="width:${(clamp(share, 0, 1) * 100).toFixed(1)}%"></i></span>`
+      `<span class="bar${tone ? " " + tone : ""}${known ? "" : " unknown"}"${semantic}>` +
+      `<i style="width:${(fill * 100).toFixed(1)}%"></i></span>`
     );
   }
 
@@ -424,15 +430,20 @@
     `<b>${label}</b><em>${value}</em>${chrome(id)}</span>`;
 
   function meterChip(id, label, used, cap, resetAt, extraClass) {
-    if (!isFinite(cap) || cap <= 0) {
+    /* `number()` first: Number(null) is 0, so a window the host reports without a
+     * balance would otherwise read as "spent nothing" - the fake zero spec D-2 exists
+     * to keep out. An unknown balance draws as `--` with an empty, dimmed bar. */
+    const now = number(used);
+    const max = number(cap);
+    if (!isFinite(max) || max <= 0) {
       return "";
     }
-    const share = used / cap;
-    const tone = share >= 0.95 ? "danger" : share >= 0.85 ? "warn" : "";
+    const share = isFinite(now) ? Math.max(0, now / max) : NaN;
+    const tone = !isFinite(share) ? "" : share >= 0.95 ? "danger" : share >= 0.85 ? "warn" : "";
     return (
       `<span class="chip meter${tone ? " " + tone : ""}" data-metric="${id}"${grab()}>` +
-      `<b>${label}</b><em>${trim(used)}/${trim(cap)}</em>` +
-      bar(share, tone, label, used, cap) +
+      `<b>${label}</b><em>${trim(now)}/${trim(max)}</em>` +
+      bar(share, tone, label, now, max) +
       `<span class="cd">${countdown(resetAt)}</span>${chrome(id)}</span>`
     );
   }
@@ -1338,6 +1349,7 @@
   background:color-mix(in srgb,currentColor 18%,transparent)}
 .bar>i{display:block;height:100%;border-radius:2px;background:var(--ccq-accent,#7c5cf6);
   transition:width .35s ease}
+.bar.unknown{opacity:.3}
 .chip.warn .bar>i{background:var(--ccq-warn,#d97706)}
 .chip.danger .bar>i{background:var(--ccq-danger,#ef4444)}
 .chip.warn em,.chip.danger em{opacity:1}

@@ -44,7 +44,7 @@ class CarrierFixtureTests(unittest.TestCase):
         head = (reply.stdout or "").strip().splitlines()
         summary = json.loads(head[0]) if head else {}
         self.assertTrue(summary.get("ok", False), f"{reply.stdout}\n{reply.stderr[-600:]}")
-        self.assertGreaterEqual(summary.get("total", 0), 29, summary)
+        self.assertGreaterEqual(summary.get("total", 0), 30, summary)
         self.assertEqual(reply.returncode, 0, reply.stderr[-600:])
 
 

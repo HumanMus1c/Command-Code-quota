@@ -427,6 +427,9 @@ fs.rmSync(lockPath, { recursive: true, force: true });
 stopAll();
 await settle(100);
 fs.rmSync(lockPath, { force: true });
+for (const name of tempFiles()) {
+  fs.rmSync(path.join(path.dirname(lockPath), name), { force: true });
+}
 await openSession(41414, "index.tiny.mts");
 await settle(200);
 const blockedUntil = Date.now() + 900;
@@ -436,6 +439,16 @@ check(
   "a blocked main thread is reported as LOOP_STALL",
   logLines().some((line) => line.includes("LOOP_STALL ms=")),
   logLines().filter((line) => line.includes("LOOP_STALL")).slice(-1)[0] || "no stall line",
+);
+
+// The per-tick stamp is the async one: it has to keep the claim fresh over many ticks
+// without queueing writes or leaving a temp file behind for each of them.
+await settle(600);
+const asyncStamp = readLock();
+check(
+  "the async stamp keeps the claim current and leaves no temp files",
+  asyncStamp?.pid === 41414 && Date.now() - Number(asyncStamp?.at || 0) < 1000 && tempFiles().length === 0,
+  JSON.stringify({ pid: asyncStamp?.pid, age: Date.now() - Number(asyncStamp?.at || 0), temps: tempFiles().length }),
 );
 
 const sessions = 17; // 5 in phase A, plus the 12 mod hosts opened one by one in phase B

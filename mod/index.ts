@@ -100,15 +100,15 @@ export default async function (cmd: ModApi): Promise<void> {
    * stand down. */
   let holding = false;
 
+  const stampBody = (patch: Record<string, unknown>): string =>
+    JSON.stringify({ pid: process.pid, token, at: Date.now(), version, carrier: holding, ...patch }, null, 2);
+
   const heartbeat = (patch: Record<string, unknown>): void => {
     const started = Date.now();
     try {
       fs.mkdirSync(runtime, { recursive: true });
       const temp = `${lockPath}.${process.pid}.tmp`;
-      fs.writeFileSync(
-        temp,
-        JSON.stringify({ pid: process.pid, token, at: Date.now(), version, carrier: holding, ...patch }, null, 2),
-      );
+      fs.writeFileSync(temp, stampBody(patch));
       fs.renameSync(temp, lockPath);
     } catch (error: any) {
       writeLog(`LOCK-FAILED ${String(error?.message ?? error)}`);
@@ -118,6 +118,56 @@ export default async function (cmd: ModApi): Promise<void> {
     const ms = Date.now() - started;
     if (ms > STAMP_SLOW_MS) {
       writeLog(`STAMP_SLOW ms=${ms} inst=${token}`);
+    }
+  };
+
+  /* The per-tick stamp goes through the async path: it measured 1.8 s once on the user's
+   * machine (STAMP_SLOW), and that is 1.8 s the host's main thread spent inside our
+   * writeFileSync. Only the writes that must be durable before something else acts -
+   * the claim, the hand-back, the final word on stop() - stay synchronous.
+   *
+   * One write in flight, and a newer state replaces the pending one rather than queueing:
+   * an unbounded promise chain here is exactly the leak this project's discipline is
+   * about, since it runs inside the user's own process. */
+  let pending: Record<string, unknown> | null = null;
+  let stamping = false;
+
+  const stamp = (patch: Record<string, unknown>): void => {
+    pending = patch;
+    void drain();
+  };
+
+  const drain = async (): Promise<void> => {
+    if (stamping) {
+      return;
+    }
+    stamping = true;
+    try {
+      while (pending) {
+        const patch = pending;
+        pending = null;
+        const started = Date.now();
+        const temp = `${lockPath}.${process.pid}.${started}.tmp`;
+        try {
+          await fs.promises.mkdir(runtime, { recursive: true });
+          await fs.promises.writeFile(temp, stampBody(patch));
+          await fs.promises.rename(temp, lockPath);
+        } catch (error: any) {
+          writeLog(`LOCK-FAILED ${String(error?.message ?? error)}`);
+          // A temp left behind by a failed rename would outlive every later tick.
+          try {
+            await fs.promises.rm(temp, { force: true });
+          } catch {
+            // Nothing further to do: the next stamp writes its own file.
+          }
+        }
+        const ms = Date.now() - started;
+        if (ms > STAMP_SLOW_MS) {
+          writeLog(`STAMP_SLOW ms=${ms} inst=${token} async=1`);
+        }
+      }
+    } finally {
+      stamping = false;
     }
   };
 
@@ -360,7 +410,7 @@ export default async function (cmd: ModApi): Promise<void> {
         }
       }
 
-      heartbeat({ push, injected: mounted });
+      stamp({ push, injected: mounted });
       state.push = push;
       state.mounted = mounted;
       // Only re-write when this host's text actually changed: every write pushes an IPC

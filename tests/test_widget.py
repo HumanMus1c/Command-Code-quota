@@ -890,6 +890,35 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     zeroHtml.includes('data-metric="cache"') && /命中<\/b><em>—/.test(zeroHtml),
     zeroHtml.slice(0, 80));
 
+  // ---- a meter whose balance is unknown must not paint a bar at all ----
+  // Two ways this arrives from the host: `used: null`, or the field missing entirely.
+  // Number(null) is 0, so the first used to render "0/3" with an empty bar (a measured
+  // zero we never had); Number(undefined) is NaN, and `width:NaN%` is an invalid
+  // declaration, so the fill fell back to its auto width and painted a FULL bar.
+  const blindOverview = JSON.parse(JSON.stringify(OVERVIEW));
+  blindOverview.windowLimits.fiveHour = { used: null, cap: 3, exceeded: false, resetAt: Date.now() + 2 * 3600e3 };
+  blindOverview.windowLimits.weekly = { cap: 6, exceeded: false, resetAt: Date.now() + 3 * 86400e3 };
+  const blindWorld = composerDoc();
+  const blindRun = run({
+    doc: blindWorld.doc,
+    electronAPI: { accountOverview: async () => ({ success: true, overview: blindOverview }) },
+  });
+  await blindRun.fire("timeout");
+  await tick();
+  const blindHtml = findById(blindWorld.doc.documentElement, "command-code-quota-widget")
+    .shadow.getElementById("row").innerHTML;
+  check("meter: an unknown balance never reaches the style attribute",
+    !/width:NaN%/.test(blindHtml) && (blindHtml.match(/width:([\d.]+)%/g) || []).length >= 2,
+    blindHtml.slice(0, 120));
+  check("meter: unknown balance shows a dash, not a fake zero",
+    /5h<\/b><em>--\/3/.test(blindHtml) && /周<\/b><em>--\/6/.test(blindHtml),
+    blindHtml.slice(0, 200));
+  check("meter: the unknown bar is marked as unknown and drawn empty",
+    (blindHtml.match(/class="bar unknown"><i style="width:0\.0%"/g) || []).length === 2,
+    (blindHtml.match(/class="bar[^"]*"/g) || []).join(","));
+  check("meter: an unknown share claims no progressbar semantics",
+    !/aria-valuenow="NaN"/.test(blindHtml), blindHtml.slice(0, 120));
+
   // ---- occlusion: hiding takes a real pointer hit, and hiding means inert ----
   const covered = composerDoc();
   const floatButton = new El("button");
