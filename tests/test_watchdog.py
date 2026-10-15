@@ -628,5 +628,37 @@ class OneClickReadoutTests(unittest.TestCase):
         self.assertNotIn("Get-ServiceArguments", install)
 
 
+@unittest.skipUnless(os.name == "nt", "the console window is a Windows behaviour")
+class ConsoleHygieneTests(unittest.TestCase):
+    """A service with no console must not hand one to every tool it probes with.
+
+    ``windowsHide`` only applies to ``shell=True`` in this interpreter, so a
+    ``tasklist``/``netstat``/``powershell`` probe from ``pythonw`` pops a window that
+    flashes and closes - which is what the user reported seeing when opening a chat.
+    """
+
+    def test_capture_hides_the_child_console(self) -> None:
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen.update(kwargs)
+            return mock.Mock(stdout="")
+
+        with mock.patch.object(watchdog.subprocess, "run", fake_run):
+            watchdog._capture(["tasklist", "/FI", "PID eq 1"])
+        self.assertIsNotNone(seen.get("startupinfo"), "no STARTUPINFO, so a console is created")
+        self.assertTrue(seen["startupinfo"].dwFlags & watchdog.subprocess.STARTF_USESHOWWINDOW)
+        self.assertEqual(seen["startupinfo"].wShowWindow, watchdog.subprocess.SW_HIDE)
+        self.assertEqual(seen.get("creationflags"), watchdog.subprocess.CREATE_NO_WINDOW)
+
+    def test_the_shortcut_probe_shares_the_same_hiding_helper(self) -> None:
+        # powershell is the slowest of these probes, so its window is the most visible.
+        from app import launch_shortcut
+
+        source = Path(launch_shortcut.__file__).read_text(encoding="utf-8")
+        self.assertIn("from .watchdog import hidden_flags", source)
+        self.assertIn("**hidden_flags()", source)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -44,7 +44,7 @@ class CarrierFixtureTests(unittest.TestCase):
         head = (reply.stdout or "").strip().splitlines()
         summary = json.loads(head[0]) if head else {}
         self.assertTrue(summary.get("ok", False), f"{reply.stdout}\n{reply.stderr[-600:]}")
-        self.assertGreaterEqual(summary.get("total", 0), 26, summary)
+        self.assertGreaterEqual(summary.get("total", 0), 28, summary)
         self.assertEqual(reply.returncode, 0, reply.stderr[-600:])
 
 
@@ -101,6 +101,19 @@ class ClaimJudgementTests(unittest.TestCase):
         self.assertIn('once?.("will-quit", releaseClaim)', self.code)
         self.assertIn("CARRIER_FAILED", self.code)
         self.assertIn("catch (error: any)", self.code)
+
+    def test_nothing_between_ticks_can_reject_unhandled(self) -> None:
+        # The host turns an unhandled rejection into a modal crash dialog
+        # (out/main/index.js:32487), and pickWindow()/attachNavigationHook() call Electron
+        # outside the per-stage guards, so they need the tick-level one.
+        self.assertIn("TICK_FAILED", self.code)
+        self.assertIn("tickFailures > 4", self.code)
+
+    def test_a_window_is_marked_watched_only_after_the_listener_landed(self) -> None:
+        # Marking first let one throwing registration skip that window forever: the
+        # board would never come back after a refresh, and the failure counter never grew.
+        body = self.code.split("const attachNavigationHook")[1]
+        self.assertLess(body.index('win.webContents.on("did-finish-load"'), body.index("watched.add(win)"))
 
 
 class ClaimReportTests(unittest.TestCase):

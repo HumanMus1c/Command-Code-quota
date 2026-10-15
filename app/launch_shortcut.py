@@ -105,9 +105,11 @@ def merge_arguments(arguments: str, wanted: tuple[str, ...] = DEBUG_ARGS) -> str
 
 
 def _run(script: str, capture: Callable[[list[str]], str] | None) -> dict[str, str]:
+    from .watchdog import hidden_flags
+
     argv = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]
     raw = capture(argv) if capture else subprocess.run(
-        argv, capture_output=True, text=True, errors="replace", timeout=30
+        argv, capture_output=True, text=True, errors="replace", timeout=30, **hidden_flags()
     ).stdout
     fields: dict[str, str] = {}
     for line in (raw or "").splitlines():

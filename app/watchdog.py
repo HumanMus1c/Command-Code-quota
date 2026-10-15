@@ -60,10 +60,33 @@ def runtime_dir() -> Path:
     return Path(root) / "CommandCodeQuota"
 
 
+def hidden_startup_info() -> Any:
+    """Hide the console window Windows would otherwise hand to a console child.
+
+    ``windowsHide`` only does anything for ``shell=True`` in this interpreter, and a
+    service started by ``pythonw`` has no console to inherit: without this every
+    ``tasklist``/``netstat`` probe pops a window that flashes and closes.
+    """
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = subprocess.SW_HIDE
+    return info
+
+
+def hidden_flags() -> dict[str, Any]:
+    """The kwargs that keep a spawned console tool from taking over the screen."""
+    if os.name != "nt":
+        return {}
+    return {
+        "startupinfo": hidden_startup_info(),
+        "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    }
+
+
 def _capture(argv: list[str]) -> str:
     try:
         return subprocess.run(
-            argv, capture_output=True, text=True, errors="replace", timeout=10
+            argv, capture_output=True, text=True, errors="replace", timeout=10, **hidden_flags()
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return ""

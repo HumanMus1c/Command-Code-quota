@@ -26,8 +26,13 @@ const localAppData = path.join(work, "localappdata");
 const logPath = path.join(localAppData, "CommandCodeQuota", "mod.log");
 const lockPath = path.join(localAppData, "CommandCodeQuota", "mod.lock");
 
-const counted = { intervals: 0, cleared: 0, evaluates: [], status: [], fetches: 0, navHooks: 0, quits: [] };
+const counted = { intervals: 0, cleared: 0, evaluates: [], status: [], fetches: 0, navHooks: 0, quits: [], rejections: [] };
 const liveTimers = new Set();
+// The whole point for the host: nothing the carrier does may surface as an unhandled
+// rejection, because the desktop app turns one into a modal crash dialog
+// (out/main/index.js:32487 -> showCrashDialog).
+process.on("unhandledRejection", (reason) => counted.rejections.push(String(reason).slice(0, 120)));
+let hostile = false;
 
 const realSetInterval = globalThis.setInterval;
 const realClearInterval = globalThis.clearInterval;
@@ -55,6 +60,9 @@ const panelWindow = {
   webContents: {
     getType: () => "window",
     on: () => {
+      if (hostile) {
+        throw new Error("webContents is gone");
+      }
       counted.navHooks += 1;
       return { dispose: () => {} };
     },
@@ -92,6 +100,14 @@ fs.writeFileSync(path.join(modDir, "index.mts"), shipped);
 // The only difference is the clock the retry runs on, so one run can watch a claim age
 // out without waiting out the shipped 30s window.
 fs.writeFileSync(path.join(modDir, "index.fast.mts"), shipped.replace("const CLAIM_RETRY_MS = 10_000;", "const CLAIM_RETRY_MS = 400;"));
+// A third copy with a fast push clock, so "gives up after five failing ticks" is a
+// quarter-second of wall time instead of a dozen.
+fs.writeFileSync(
+  path.join(modDir, "index.tiny.mts"),
+  shipped
+    .replace("const CLAIM_RETRY_MS = 10_000;", "const CLAIM_RETRY_MS = 400;")
+    .replace("const PUSH_INTERVAL_MS = 2500;", "const PUSH_INTERVAL_MS = 60;"),
+);
 if (!fs.readFileSync(path.join(modDir, "index.fast.mts"), "utf8").includes("CLAIM_RETRY_MS = 400")) {
   process.stdout.write(`${JSON.stringify({ ok: false, total: 1, passed: 0 })}\nFAIL the fixture cannot shorten CLAIM_RETRY_MS\n`);
   process.exitCode = 1;
@@ -354,6 +370,30 @@ check(
 );
 fs.renameSync(`${payloadFile}.held`, payloadFile);
 
+// A window that throws when we ask it to be watched must not become a rejection escaping
+// into the user's host: the carrier logs it and hands the claim back, like any other
+// page it cannot serve.
+stopAll();
+await settle(100);
+fs.rmSync(lockPath, { force: true });
+hostile = true;
+const hostilePid = 31313;
+await openSession(hostilePid, "index.tiny.mts");
+await settle(700);
+hostile = false;
+const hostileLock = readLock();
+check(
+  "a window that throws is logged, not leaked as a rejection",
+  logLines().some((line) => line.includes("TICK_FAILED") && line.includes("webContents is gone")) &&
+    counted.rejections.length === 0,
+  JSON.stringify({ rejections: counted.rejections.slice(0, 2), tickFailed: logLines().filter((l) => l.includes("TICK_FAILED")).length }),
+);
+check(
+  "after five failing ticks the carrier gives the board back",
+  logLines().some((line) => line.includes("STOP tick failing")) && hostileLock?.carrier === false,
+  JSON.stringify({ stop: logLines().filter((l) => l.includes("STOP")).slice(-1)[0], carrier: hostileLock?.carrier }),
+);
+
 // A claim that cannot be stamped is not a claim, and it must not pile up temp files
 // behind a rename that can never land.
 stopAll();
@@ -381,7 +421,7 @@ check(
 check("an unstorable claim leaves at most one temp file", tempFiles().length <= 1, `temps=${tempFiles().length}`);
 fs.rmSync(lockPath, { recursive: true, force: true });
 
-const sessions = 15; // 5 in phase A, plus the 10 mod hosts opened one by one in phase B
+const sessions = 16; // 5 in phase A, plus the 11 mod hosts opened one by one in phase B
 check(
   "the log stays proportional to sessions opened",
   logLines().length <= sessions * 3,

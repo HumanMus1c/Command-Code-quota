@@ -24,8 +24,14 @@ const CARRIER_STALE_MS = 30_000;
 // that died without handing the claim back would leave every later process standing
 // down for the rest of its life, i.e. the board never coming back.
 const CLAIM_RETRY_MS = 10_000;
+// Fingerprints for the report "the app freezes for seconds when a chat opens". Only the
+// slow cases write a line, so the log stays bounded while the number comes from the
+// user's machine rather than from a lab.
+const TICK_SLOW_MS = 400;
+const STAMP_SLOW_MS = 150;
 
 export default async function (cmd: ModApi): Promise<void> {
+  const openedAt = Date.now();
   const fs = await import("node:fs");
   const path = await import("node:path");
   const os = await import("node:os");
@@ -89,6 +95,7 @@ export default async function (cmd: ModApi): Promise<void> {
   let holding = false;
 
   const heartbeat = (patch: Record<string, unknown>): void => {
+    const started = Date.now();
     try {
       fs.mkdirSync(runtime, { recursive: true });
       const temp = `${lockPath}.${process.pid}.tmp`;
@@ -99,6 +106,12 @@ export default async function (cmd: ModApi): Promise<void> {
       fs.renameSync(temp, lockPath);
     } catch (error: any) {
       writeLog(`LOCK-FAILED ${String(error?.message ?? error)}`);
+    }
+    // Sync file writes on the host's main thread are a freeze candidate in their own
+    // right, so the slow ones have to be visible in the same log as everything else.
+    const ms = Date.now() - started;
+    if (ms > STAMP_SLOW_MS) {
+      writeLog(`STAMP_SLOW ms=${ms} inst=${token}`);
     }
   };
 
@@ -167,23 +180,28 @@ export default async function (cmd: ModApi): Promise<void> {
     // takes over after the host restarts - the same rule the DevTools leg already
     // lives by. Logging both versions is what makes "why is the old text still up"
     // answerable from the log alone.
-    writeLog(`SLAVE inst=${token} leader=${registry.leaderToken} mine=${version} leader_version=${registry.leaderVersion || "?"}`);
+    writeLog(`SLAVE inst=${token} leader=${registry.leaderToken} mine=${version} leader_version=${registry.leaderVersion || "?"} factory_ms=${Date.now() - openedAt}`);
     return; // 只有 leader 持有定时器与注入权，其余实例零资源占用
   }
   registry.leaderToken = token;
   registry.leaderVersion = version;
 
   const loadElectron = async (): Promise<any> => {
+    // require() first: it is the route that has been measured to work inside the packaged
+    // host, while `await import("electron")` resolves against the loader's base URL,
+    // walks up from whatever directory that happens to be, and only then fails - on the
+    // user's machine it was climbing into an unrelated repo (`…\Make-GitHub-Great-Again\
+    // electron`) before falling through to the working path.
     const { createRequire } = await import("node:module");
-    try {
-      return await import("electron");
-    } catch (directError: any) {
-      writeLog(`IMPORT_ELECTRON_FAILED ${String(directError?.message ?? directError).slice(0, 140)}`);
-    }
     try {
       return createRequire(import.meta.url)("electron");
     } catch (error: any) {
       writeLog(`REQUIRE_ELECTRON_FAILED ${String(error?.message ?? error).slice(0, 140)}`);
+    }
+    try {
+      return await import("electron");
+    } catch (directError: any) {
+      writeLog(`IMPORT_ELECTRON_FAILED ${String(directError?.message ?? directError).slice(0, 140)}`);
     }
     return null;
   };
@@ -202,6 +220,7 @@ export default async function (cmd: ModApi): Promise<void> {
   let mounted = false;
   let pushFailures = 0;
   let pageFailures = 0;
+  let tickFailures = 0;
   let lastStatus = "";
 
   const stop = (reason: string): void => {
@@ -254,12 +273,28 @@ export default async function (cmd: ModApi): Promise<void> {
     };
 
     const tick = async (): Promise<void> => {
-      const win = pickWindow();
-      if (!win) {
-        stop("window destroyed");
+      const started = Date.now();
+      let win: any;
+      try {
+        // Both of these talk to Electron outside any other guard, and a rejection that
+        // escapes here becomes a modal crash dialog in the user's session
+        // (out/main/index.js:32487 -> showCrashDialog), which is exactly the
+        // "a small window flashes and the app stops responding" report.
+        win = pickWindow();
+        if (!win) {
+          stop("window destroyed");
+          return;
+        }
+        attachNavigationHook(win);
+      } catch (error: any) {
+        tickFailures += 1;
+        writeLog(`TICK_FAILED ${String(error?.message ?? error).slice(0, 160)} fails=${tickFailures}`);
+        if (tickFailures > 4) {
+          stop(`tick failing ${tickFailures}x`);
+        }
         return;
       }
-      attachNavigationHook(win);
+      tickFailures = 0;
 
       try {
         if (!mounted) {
@@ -320,6 +355,10 @@ export default async function (cmd: ModApi): Promise<void> {
         lastStatus = text;
         setStatus(text);
       }
+      const ms = Date.now() - started;
+      if (ms > TICK_SLOW_MS) {
+        writeLog(`TICK_SLOW ms=${ms} inst=${token} mounted=${mounted} push=${push}`);
+      }
     };
 
     // 宿主内刷新（Ctrl+R）后页面是全新的，必须重新注入；监听器按 webContents 只挂一次。
@@ -328,15 +367,18 @@ export default async function (cmd: ModApi): Promise<void> {
       if (watched.has(win)) {
         return;
       }
-      watched.add(win);
       win.webContents.on("did-finish-load", () => {
         mounted = false;
         lastStatus = ""; // 页面是全新的，本 host 的状态行要重发一次
         writeLog(`NAVIGATION inst=${token} -> 下个 tick 重新注入并重发状态`);
       });
+      // Only after the listener is on: marking first made one throwing registration
+      // (a webContents that is dying) permanently skip this window, so the board would
+      // never come back after a refresh in it - and the failure counter never grew.
+      watched.add(win);
     };
 
-    writeLog(`LOAD mod=${cmd.name} v=${version} inst=${token} leader=true carrier=claimed payload=${fs.statSync(payloadPath).size}B cwd=${cmd.cwd}`);
+    writeLog(`LOAD mod=${cmd.name} v=${version} inst=${token} leader=true carrier=claimed payload=${fs.statSync(payloadPath).size}B factory_ms=${Date.now() - openedAt} cwd=${cmd.cwd}`);
     void tick();
     timer = setInterval(() => void tick(), PUSH_INTERVAL_MS);
   };
