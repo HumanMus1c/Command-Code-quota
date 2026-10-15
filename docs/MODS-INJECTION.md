@@ -417,3 +417,69 @@ CDP 腿会照常拿到 `inject.lock`；之后 mod 变成 push-capable，但那�
 
 - `9cf94ae` `[feat] One carrier per machine, not one per chat`（M-3 全部代码 + 夹具 + 9 条单元）。
 - 回滚点：`937b0a7`（M-3 开工前的干净树）。
+
+---
+
+## 10. 真机反馈：新会话冻结 / 闪窗 / 小字变慢（2026-10-15，M-3 装机后）
+
+### 10.1 症状与已取证据（全部只读，未重启宿主、未操控 UI）
+
+用户报告：屏上**无重影、无重复胶囊**（M-3 的屏上判据通过）；但①创建新对话后程序冻结几秒、
+②创建新对话弹出一个闪一下的小窗口、③小字上屏明显慢于 2.5 s。
+
+| 取证项 | 实测 | 怎么取的 |
+| --- | --- | --- |
+| 我们的 mod 每会话成本 | 载入 1.1–2.1 ms + 工厂 2–4.6 ms（M-2 版 1.2–2.1 / 2.4–3.9；**空 mod 基线 0.7–2.0 ms**） | 用宿主自带 jiti 2.7.0 以 `moduleCache:false` 复现 `harness:78694` 的每会话装载路径 |
+| M-3 是否把它拖慢 | **否**（16 KB vs 9.7 KB，载入耗时同档） | 同一夹具对比 `937b0a7:mod/index.ts` |
+| MCP 侧车遗留 | 无。`~/.commandcode/mcp.json`、`~/.commandcode/.mcp.json`、项目 `.mcp.json` 均不存在，`mods/` 里只有 `ccq-gauge` | 直读 |
+| 宿主日志在建会话的三个时刻 | **0 行**（`%APPDATA%\Command Code\logs\main.log` 最后一条是 18:02:24 updater，而会话是 18:12/18:21/18:32 建的） | 直读 |
+| 宿主会不会弹小窗 | 会。`unhandledRejection` → `showCrashDialog` → `dialog.showMessageBox`（`out/main/index.js:32487/32494/542`）；`uncaughtException` → `app.exit(1)`（`:32501/32529/32531`）。**程序没退出 ⇒ 若有弹窗，来源只能是不被 await 的 Promise 拒绝** | 直读宿主 |
+| 宿主会不会为新会话开窗口 | 不会。全仓仅一处 `new BrowserWindow`（`:32579`，`show:false`），调用点是 app.ready / second-instance / activate / File▸New Window / `open-chat-window` IPC，**没有一条是"新建会话"** | 直读宿主 |
+| 服务进程形态 | venv 的 `pythonw.exe` 壳**起的仍是控制台解释器**：pid 29180 `python.exe … entry.py --serve --inject` | CIM 直读（与 [[windows-powershell-native-call-pitfalls]] 里那条同形） |
+| 我们的探针 spawn 是否隐藏窗口 | 否。`windowsHide` 在本解释器**只对 `shell=True` 生效**（`C:\Python\Python313\Lib\subprocess.py:1519-1521`），而 `_capture` 走 `shell=False` ⇒ 父进程没有控制台时，`tasklist`/`netstat`/`powershell` 各被赋予一个新控制台 = 闪一下的窗口 | 直读 stdlib + 本仓代码 |
+
+### 10.2 判定
+
+- **闪窗：是我们的**（服务侧探针 spawn）。它每 ~10 s 跑一次（`carrier_is_carrying()` →
+  `pid_alive()` → `tasklist`），与"创建新对话"只是时间上的巧合。
+- **`unhandledRejection` → 宿主弹窗：我们确实有一条真实逃逸路径**（`void tick()` 浮动 Promise，
+  且 `pickWindow()` / `attachNavigationHook()` 在任何 try 之外）。已封堵。
+- **冻结几秒：目前不能归因于插件**。我们每会话实测是毫秒级，转译路径连空 mod 都要付 ~1 ms，
+  而宿主 `main.log` 在那三个时刻什么都没写。**缺的是你机器上的数**，不是更多的推理 ⇒ 见 10.4 指纹。
+- **小字变慢**：与冻结同一件事的上游症状（同一条主线程），暂不单独立案。
+
+### 10.3 当场修掉（每条都有夹具红绿）
+
+1. `hidden_flags()`（`STARTF_USESHOWWINDOW + SW_HIDE` 与 `CREATE_NO_WINDOW`）接到 `_capture`
+   与 `launch_shortcut._run` 上，单一实现；新增 `ConsoleHygieneTests` 钉住参数。
+2. 载体 `tick()` 全程 guarded：`TICK_FAILED` 落盘、**连续 >4 次交权**（写 `carrier:false` ⇒ CDP 腿可接管），
+   不再有可逃逸的浮动 Promise。夹具新增 `process.on("unhandledRejection")` 并断言**零逃逸**。
+3. `attachNavigationHook` 改成**先挂监听、后记进 WeakSet**。原顺序下一次抛错会让该窗口被永久跳过：
+   刷新后看板不再回来，而且失败计数永远不增长。**这条是夹具自己咬出来的**（修前红、修后绿）。
+4. `loadElectron` 改 `createRequire` 优先：你机器上每次启动都有一条
+   `IMPORT_ELECTRON_FAILED ENOENT …\Make-GitHub-Great-Again\electron`，ESM 那条路先从**无关仓库目录**
+   往上爬才失败——白费一次目录遍历，还留一条吓人的日志。
+
+### 10.4 现场计时指纹（不新增日志行数）
+
+- `LOAD … factory_ms=` 与 `SLAVE … factory_ms=`：每会话本来就有这一行，只是多带一个数。
+- `TICK_SLOW ms=`（>400 ms 才写）、`STAMP_SLOW ms=`（心跳落盘 >150 ms 才写）：
+  同步文件写落在宿主主线程上，本身就是冻结候选，所以慢例必须可见。
+
+### 10.5 待做：区分"插件 vs 程序"的决定性实验（你操作，我读数据）
+
+1. 完全退出宿主再普通启动（新载体已装机）⇒ 连开 5 个会话，**注意闪窗是否还在**。
+   还在 ⇒ 不是我们的探针；没了 ⇒ 已解决。
+2. 我读 `mod.log` 的 `factory_ms=` 分布：若都在几十毫秒内，插件侧清白，冻结归宿主。
+3. 要量化宿主自己的卡顿，用它内置的探针（不需要我们改任何东西）：
+   `powershell -NoProfile -Command "$env:COMMANDCODE_DESKTOP_PERF='1'; Start-Process 'D:\Program Files\Command Code\Command Code.exe'"`
+   启动后连开几个会话，我读 `logs/main.log` 里的 `lagMs` 事件循环延迟环
+   （宿主 `:17885` 读该开关，`:17892-17905` 是环本体）。
+
+### 10.6 验证与 commit
+
+- 夹具 **28 条全绿**；变异体三个各自咬死：监听前记账（1 红）、守卫重新抛出（**夹具进程直接崩**，
+  即"拒绝逃逸"在宿主里的形态）、交权分支删掉（1 红）。
+- Python 单元 **239 项全绿**（隔离 `HOME`/`USERPROFILE`）。
+- commit：`f241b9a` `[fix] Stop the carrier from flashing consoles and leaking rejections into the host`。
+  回滚点：`28279a4`（本轮取证与修复开工前）。
