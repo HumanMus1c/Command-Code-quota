@@ -555,9 +555,10 @@ def file_logger(path: Path, clock: Callable[[], float] = time.time) -> Callable[
 
 INJECT_LOCK_NAME = "inject.lock"
 MOD_LOCK_NAME = "mod.lock"
-# The host writes its own pid into mod.lock every push cycle, so liveness is exact and
-# this window only has to cover a host that was killed without clearing the file.
-MOD_STALE_SECONDS = 30.0
+# The carrier stamps with Date.now(), i.e. epoch milliseconds, and writes its own pid
+# - the host's - so liveness is exact and this window only has to cover a host that was
+# killed without clearing the file.
+MOD_STALE_MS = 30_000
 
 
 def mod_report(
@@ -570,9 +571,12 @@ def mod_report(
     record = read_json(path or (runtime_dir() / MOD_LOCK_NAME)) or {}
     stamp = record.get("at")
     try:
-        age = round((time.time() if now is None else now) - float(stamp), 1)
+        # Milliseconds on both sides: comparing a JS Date.now() stamp against
+        # time.time() yields a huge negative age, which then reads as "fresh"
+        # forever and quietly disables the staleness guard.
+        age_ms = (time.time() * 1000 if now is None else now * 1000) - float(stamp)
     except (TypeError, ValueError):
-        age = None
+        age_ms = None
     try:
         owner = int(record.get("pid") or -1)
     except (TypeError, ValueError):
@@ -584,19 +588,19 @@ def mod_report(
         "version": str(record.get("version") or ""),
         "push": bool(record.get("push")),
         "injected": bool(record.get("injected")),
-        "age_seconds": age,
-        "fresh": age is not None and age <= MOD_STALE_SECONDS,
+        "age_seconds": round(age_ms / 1000, 1) if age_ms is not None else None,
+        "fresh": age_ms is not None and 0 <= age_ms <= MOD_STALE_MS,
     }
 
 
-def mod_carries_readout(*, alive: Callable[[int], bool] = pid_alive) -> bool:
+def mod_carries_readout(*, alive: Callable[[int], bool] | None = None) -> bool:
     """True when the host itself is mounting the board and pushing service numbers.
 
     Only a push-capable carrier counts: a mod that mounted the board but cannot reach
     the local service would drop the service-fed meters, so standing the DevTools leg
     down for it would be a regression rather than a switch.
     """
-    report = mod_report(alive=alive)
+    report = mod_report(alive=alive or pid_alive)
     return bool(report["present"] and report["push"] and report["alive"] and report["fresh"])
 
 

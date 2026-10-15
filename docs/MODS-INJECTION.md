@@ -293,6 +293,35 @@ CDP 腿会照常拿到 `inject.lock`；之后 mod 变成 push-capable，但那�
    `entry.py --status` 的 `carrier` 应为 `mod`。
 6. 撤销：`entry.py --uninstall-mod`（只删 `~/.commandcode/mods/ccq-gauge/`），重启宿主即回到今天形态。
 
+### 8.6 真机首验结果（2026-10-15，用户截图 + 日志）
+
+**通过的部分**：`mod.log` 依次出现 `LOAD … leader=true` → `INJECT ok` → 用户按 `Ctrl+R` 后
+`NAVIGATION … -> 下个 tick 重新注入` → 再次 `INJECT ok`；屏上读数条完整
+（`5h 0/3 · Week 5.75/6 · Month 5.75/10 · Burn 0.00 cr/h · Cost $5.75`，月份分母 10 来自服务套餐 ⇒ 推送链是通的）。
+`--status` 判 `carrier: mod`。**零调试端口下挂载成功**（注：本机快捷方式仍带着 S1 加的端口参数，
+所以"完全无端口"要等 `--uninstall-shortcut` 之后再复验一次）。
+
+**当场暴露并修掉的三个**：
+
+1. **状态行刷新后消失**（用户报的第一条）。官方状态行是**边沿触发**：渲染层挂载时才订阅，
+   主进程只在段变化时推。我上一轮"只在文本变化时 `setStatus`"的优化正好把它打死在刷新后 ——
+   新渲染层收不到任何历史。修法：`did-finish-load` 里先 `setStatus(null)` 并把 `lastStatus` 清空，
+   下个 tick 的写入就成了一次真变化。**教训：省 IPC 的优化撞上有边沿语义的通道时必须补重发。**
+2. **单位 bug：`at` 是 epoch 毫秒，Python 按 epoch 秒比** ⇒ `age ≈ -1.79e12` ⇒ `fresh` **恒真**，
+   过期保护实际失效（今天靠 `alive` 兜住了才没出错）。更难看的是**我的测试也用秒写戳，于是全绿全错**。
+   修法：`MOD_STALE_MS`，两侧都用毫秒，并加 `0 <= age_ms` 排除未来戳；
+   新增 `test_freshness_is_measured_in_the_units_the_carrier_stamps`（按旧实现必红）。
+3. **§8.4 预言的顺序缺陷当场出现并被 §8.2 的新检查解决**：我重启服务时旧服务刚死，mod 短暂写
+   `push:false`，新服务合法拿到 `inject.lock`；几秒后 mod 恢复推送，`serve()` 的周期性
+   `carrier_is_carrying()`（每 4 轮一次，省掉每 2.5 s 一次进程枚举）把它交还 ⇒ 终态
+   `carrier: mod` 且 `inject_pid: 0`。**两条腿同时驱动一块板子的情形没有出现。**
+
+### 8.7 让位开关的测试卫生
+
+`WidgetInjector.__init__(yield_to_carrier=False)` 默认关，只有 `start_injection()`（生产接线）打开。
+**Why**：若默认开，`tests/test_inject.py:503` 那类直接调 `serve()` 的用例，其行为会取决于
+**开发者机器上此刻有没有 mod 在推** —— 与 §7.3 那条凭据红同一类病，别再犯。
+
 ### 7.5 commit
 
 - `1c8a196` `[feat] Build the mod carrier the host loads itself, without a debug port`（M-0 + M-1 全部产物）。

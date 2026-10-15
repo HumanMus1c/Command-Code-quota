@@ -226,10 +226,15 @@ class WidgetInjector:
         profile: Path | None = None,
         payload_builder: Callable[[], dict[str, Any]],
         log: Callable[[str], None] = lambda message: None,
+        yield_to_carrier: bool = False,
     ) -> None:
         self.profile = profile or commandcode_profile_dir()
         self.payload_builder = payload_builder
         self.log = log
+        # Off by default so a unit test never changes behaviour because of whatever
+        # stamp happens to sit in the developer's runtime directory; the production
+        # wiring turns it on.
+        self.yield_to_carrier = yield_to_carrier
         self._sessions: dict[str, dict[str, Any]] = {}
         self._stop = threading.Event()
         # attach() holds this lock while it probes whether a page is still alive,
@@ -237,6 +242,7 @@ class WidgetInjector:
         # to be reentrant or the first reconcile of a live page self-deadlocks.
         self._lock = threading.RLock()
         self.last_error = ""
+        self.yielded = False
         self.host_theme = ""
 
     def _open(self, target: CdpTarget) -> dict[str, Any]:
@@ -391,11 +397,33 @@ class WidgetInjector:
             return {}
         return payload or {}
 
+    def carrier_is_carrying(self) -> bool:
+        """Whether the host-loaded mod is mounting the board and feeding it.
+
+        Checked every cycle, not only when the lock was claimed: the carrier cannot
+        declare itself push-capable before a service exists to push, so a one-time
+        check at startup lets both legs run at once.
+        """
+        from .watchdog import mod_carries_readout
+
+        try:
+            return mod_carries_readout()
+        except Exception:  # noqa: BLE001 - a missing stamp is not a reason to stop
+            return False
+
     def serve(self, stop_event: threading.Event, *, interval: float = 2.5) -> None:
         self._stop = stop_event
         next_attach = 0.0
+        cycle = 0
         while not stop_event.is_set():
             try:
+                # Every fourth cycle: the stamp check asks whether a pid is alive, and
+                # that costs a process enumeration we do not need ten times a minute.
+                if self.yield_to_carrier and cycle % 4 == 0 and self.carrier_is_carrying():
+                    self.detach_all()
+                    self.yielded = True
+                    self.log("读数条已由宿主内的 mod 载体挂载并在推送，本进程停止注入并交还锁。")
+                    return
                 now = time.time()
                 if now >= next_attach:
                     self.attach()
@@ -409,6 +437,7 @@ class WidgetInjector:
             except Exception as exc:  # noqa: BLE001 - the daemon must survive the cycle
                 self.last_error = f"{type(exc).__name__}: {exc}"
                 self.log(f"注入循环异常，继续运行：{self.last_error}")
+            cycle += 1
             stop_event.wait(interval)
 
     def detach_all(self) -> None:
@@ -460,6 +489,7 @@ def start_injection(
     *,
     profile: Path | None = None,
     interval: float = 2.5,
+    yield_to_carrier: bool = True,
     log: Callable[[str], None] | None = None,
 ) -> WidgetInjector:
     def payload() -> dict[str, Any]:
@@ -468,7 +498,8 @@ def start_injection(
         service.host_theme = injector.host_theme or getattr(service, "host_theme", "")
         return build_payload(service)
 
-    injector = WidgetInjector(profile=profile, payload_builder=payload, log=log or (lambda message: None))
+    injector = WidgetInjector(profile=profile, payload_builder=payload, log=log or (lambda message: None),
+                              yield_to_carrier=yield_to_carrier)
     threading.Thread(
         target=injector.serve,
         args=(stop_event,),

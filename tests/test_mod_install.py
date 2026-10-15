@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -201,9 +202,23 @@ class ModLegTests(unittest.TestCase):
         self.lock = watchdog.runtime_dir() / watchdog.MOD_LOCK_NAME
 
     def write_mod_lock(self, **fields: object) -> None:
-        record = {"pid": 4242, "token": "host", "at": time.time(), "version": "19", "push": True, "injected": True}
+        # `at` is epoch milliseconds because that is what Date.now() writes in the
+        # carrier; a seconds-based stamp here would hide a unit bug in both places.
+        record = {"pid": 4242, "token": "host", "at": time.time() * 1000, "version": "19",
+                  "push": True, "injected": True}
         record.update(fields)
         self.lock.write_text(json.dumps(record), encoding="utf-8")
+
+    def test_freshness_is_measured_in_the_units_the_carrier_stamps(self) -> None:
+        def fresh() -> bool:
+            return self.watchdog.mod_report(alive=lambda pid: True)["fresh"]
+
+        self.write_mod_lock()
+        self.assertTrue(fresh())
+        self.write_mod_lock(at=(time.time() - 3600) * 1000)
+        self.assertFalse(fresh())
+        self.write_mod_lock(at=(time.time() + 3600) * 1000)
+        self.assertFalse(fresh(), "a stamp in the future is not the same thing as fresh")
 
     def test_absent_carrier_is_reported_without_probing_any_pid(self) -> None:
         probe = mock.Mock()
@@ -224,9 +239,9 @@ class ModLegTests(unittest.TestCase):
         self.assertIsNotNone(self.watchdog.claim_inject_lock(alive=lambda pid: True))
 
     def test_stale_or_dead_carrier_releases_the_devtools_leg(self) -> None:
-        self.write_mod_lock(at=time.time() - 3600)
+        self.write_mod_lock(at=(time.time() - 3600) * 1000)
         self.assertIsNotNone(self.watchdog.claim_inject_lock(alive=lambda pid: True))
-        self.write_mod_lock(at=time.time())
+        self.write_mod_lock(at=time.time() * 1000)
         self.assertIsNotNone(self.watchdog.claim_inject_lock(alive=lambda pid: False))
 
     def test_carrier_field_names_the_leg_actually_carrying_the_board(self) -> None:
@@ -244,6 +259,36 @@ class ModLegTests(unittest.TestCase):
             json.dumps({"pid": 4242, "token": "svc", "mode": "live"}), encoding="utf-8"
         )
         self.assertEqual(probe_status(), "cdp")
+
+    def test_devtools_leg_notices_a_carrier_that_arrived_after_the_claim(self) -> None:
+        # The lock is claimed at startup, when no service exists yet for the carrier to
+        # reach, so the only way the two legs do not both drive one board is the loop
+        # noticing the carrier later and standing down on its own.
+        from app.inject import WidgetInjector
+
+        self.write_mod_lock()
+        builder = mock.Mock(side_effect=AssertionError("built a payload after yielding"))
+        with mock.patch.object(self.watchdog, "pid_alive", return_value=True):
+            injector = WidgetInjector(profile=self.dir / "profile", payload_builder=builder,
+                                      yield_to_carrier=True)
+            injector.serve(threading.Event(), interval=0.01)
+        self.assertTrue(injector.yielded)
+        builder.assert_not_called()
+
+    def test_carrier_decision_follows_the_stamp(self) -> None:
+        from app.inject import WidgetInjector
+
+        def carrying() -> bool:
+            return WidgetInjector(profile=self.dir / "profile", payload_builder=dict).carrier_is_carrying()
+
+        with mock.patch.object(self.watchdog, "pid_alive", return_value=True):
+            self.assertFalse(carrying())
+            self.write_mod_lock(push=False)
+            self.assertFalse(carrying())
+            self.write_mod_lock()
+            self.assertTrue(carrying())
+            self.write_mod_lock(at=(time.time() - 3600) * 1000)
+            self.assertFalse(carrying())
 
 
 class PayloadContractTests(unittest.TestCase):

@@ -1460,6 +1460,15 @@ def run_foreground(*, host: str, port: int, demo: bool, inject: bool = False,
         # process alive holding both the port and the injection lock.
         while not service.stop_event.is_set():
             time.sleep(0.5)
+            if claim is not None and getattr(getattr(service, "injector", None), "yielded", False):
+                # The carrier only becomes push-capable once a service exists, so the
+                # claim we won at startup can legitimately go stale while we are
+                # running. Holding the lock after standing down would keep --status
+                # reporting a DevTools injector that no longer exists.
+                from .watchdog import release_inject_lock
+
+                release_inject_lock(claim)
+                claim = None
     except KeyboardInterrupt:
         pass
     finally:

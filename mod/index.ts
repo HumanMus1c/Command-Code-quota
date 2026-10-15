@@ -228,7 +228,17 @@ export default async function (cmd: ModApi): Promise<void> {
     watched.add(win);
     win.webContents.on("did-finish-load", () => {
       mounted = false;
-      writeLog(`NAVIGATION inst=${token} -> 下个 tick 重新注入`);
+      /* The status row is edge-triggered: the renderer subscribes on mount and the
+       * main process only pushes when a segment changes, so a fresh page hears
+       * nothing and shows an empty row. Clearing here and re-asserting on the next
+       * tick makes the second write a real change. */
+      lastStatus = "";
+      try {
+        cmd.ui.setStatus(null);
+      } catch {
+        // same as every other status write: presentation only
+      }
+      writeLog(`NAVIGATION inst=${token} -> 下个 tick 重新注入并重发状态`);
     });
   };
 
