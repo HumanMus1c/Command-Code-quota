@@ -303,10 +303,17 @@ CDP 腿会照常拿到 `inject.lock`；之后 mod 变成 push-capable，但那�
 
 **当场暴露并修掉的三个**：
 
-1. **状态行刷新后消失**（用户报的第一条）。官方状态行是**边沿触发**：渲染层挂载时才订阅，
-   主进程只在段变化时推。我上一轮"只在文本变化时 `setStatus`"的优化正好把它打死在刷新后 ——
-   新渲染层收不到任何历史。修法：`did-finish-load` 里先 `setStatus(null)` 并把 `lastStatus` 清空，
-   下个 tick 的写入就成了一次真变化。**教训：省 IPC 的优化撞上有边沿语义的通道时必须补重发。**
+1. **状态行刷新后消失**（用户报的第一条）。**上一轮给的病因是错的**：我判成"边沿触发，新渲染层收不到历史"，
+   并据此加了"清空再重发"。真读宿主实现后推翻：`subscribeModStatus(listener)` 在订阅时**立刻重放**
+   `activeModHost?.statusSegments()`（`harness/dist/index.js:16643-16653`），是**电平触发**；
+   而 `statusSegments` 是**每个 mod host 各一份**（`:16558`），`setActiveModHost()` 每次都会
+   `publishModStatus(host?.statusSegments())`（`:16628-16631`）——**每开一个新聊天就有一个新 host 变成 active**。
+   我却规定"只有 leader 写状态"，而 leader 是**第一个**实例 ⇒ 新 host 的段是空的 ⇒ 行消失；
+   我那次"清空重发"写在**非 active 的 host** 上，所以完全无效（日志里 `NAVIGATION` 与 `INJECT ok` 都在，
+   行却还是空的——这正是"日志全绿而屏上零效果"的教科书样本）。
+   **正解**：**每个实例都写状态行**（文本取自 `globalThis` 上的共享状态，leader 负责更新它），
+   leader 仍独占定时器/注入/推送。附带把 `setStatus` 的静默 `catch` 改成落盘日志——
+   它曾让一次失败的写入看起来像一次成功的。
 2. **单位 bug：`at` 是 epoch 毫秒，Python 按 epoch 秒比** ⇒ `age ≈ -1.79e12` ⇒ `fresh` **恒真**，
    过期保护实际失效（今天靠 `alive` 兜住了才没出错）。更难看的是**我的测试也用秒写戳，于是全绿全错**。
    修法：`MOD_STALE_MS`，两侧都用毫秒，并加 `0 <= age_ms` 排除未来戳；

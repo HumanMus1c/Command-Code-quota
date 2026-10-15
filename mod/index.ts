@@ -44,7 +44,7 @@ export default async function (cmd: ModApi): Promise<void> {
     }
   };
 
-  const registry = (globalThis.__ccqGauge ??= { instances: 0, leaderToken: null });
+  const registry = (globalThis.__ccqGauge ??= { instances: 0, leaderToken: null, state: null });
   registry.instances += 1;
   const token = `${process.pid}#${registry.instances}`;
 
@@ -54,6 +54,24 @@ export default async function (cmd: ModApi): Promise<void> {
   } catch {
     writeLog(`MANIFEST-UNREADABLE inst=${token}`);
   }
+
+  /* Shared, in-process, and read by every instance: the renderer only ever shows the
+   * segments of the *active* mod host, and a new host becomes active on every fresh
+   * chat. So the leader alone cannot keep that row alive - each instance has to write
+   * it, and only the leader owns the timers, the injection and the push. */
+  const state = (registry.state ??= { version, push: false, mounted: false });
+  const statusText = (): string =>
+    `${LABEL} v${state.version} · ${state.push ? "服务在推" : state.mounted ? "仅宿主数据" : "未挂载"}`;
+
+  const setStatus = (text: string): void => {
+    try {
+      cmd.ui.setStatus(text);
+    } catch (error: any) {
+      // Swallowing this silently once made a dead write look like a live row.
+      writeLog(`STATUS_FAILED inst=${token} ${String(error?.message ?? error).slice(0, 120)}`);
+    }
+  };
+  setStatus(statusText());
 
   if (registry.leaderToken) {
     // The incumbent keeps serving for the life of the process, so a newer build only
@@ -120,9 +138,7 @@ export default async function (cmd: ModApi): Promise<void> {
   const electron = await loadElectron();
   if (!electron?.BrowserWindow) {
     writeLog(`NO_ELECTRON inst=${token} -> CDP 腿保持可用（不声明 push）`);
-    try {
-      cmd.ui.setStatus(`${LABEL} v${version} · 取不到 electron，走调试端口注入`);
-    } catch {}
+    setStatus(`${LABEL} v${version} · 取不到 electron，走调试端口注入`);
     heartbeat({ push: false, injected: false, reason: "no-electron" });
     return;
   }
@@ -142,20 +158,6 @@ export default async function (cmd: ModApi): Promise<void> {
       true,
     );
     return Boolean(check);
-  };
-
-  const setStatus = (text: string): void => {
-    // Only when it changes: every call pushes an IPC frame that re-renders the host's
-    // status row, so a ticking clock in the text would repaint the host every cycle.
-    if (text === lastStatus) {
-      return;
-    }
-    lastStatus = text;
-    try {
-      cmd.ui.setStatus(text);
-    } catch {
-      // Presentation only - a refused status write must not become a retry loop.
-    }
   };
 
   const tick = async (): Promise<void> => {
@@ -216,7 +218,15 @@ export default async function (cmd: ModApi): Promise<void> {
     }
 
     heartbeat({ push, injected: mounted });
-    setStatus(`${LABEL} v${version} · ${push ? "服务在推" : mounted ? "仅宿主数据" : "未挂载"}`);
+    state.push = push;
+    state.mounted = mounted;
+    // Only re-write when this host's text actually changed: every write pushes an IPC
+    // frame that repaints the host's status row.
+    const text = statusText();
+    if (text !== lastStatus) {
+      lastStatus = text;
+      setStatus(text);
+    }
   };
 
   // 宿主内刷新（Ctrl+R）后页面是全新的，必须重新注入；监听器按 webContents 只挂一次。
@@ -228,16 +238,7 @@ export default async function (cmd: ModApi): Promise<void> {
     watched.add(win);
     win.webContents.on("did-finish-load", () => {
       mounted = false;
-      /* The status row is edge-triggered: the renderer subscribes on mount and the
-       * main process only pushes when a segment changes, so a fresh page hears
-       * nothing and shows an empty row. Clearing here and re-asserting on the next
-       * tick makes the second write a real change. */
-      lastStatus = "";
-      try {
-        cmd.ui.setStatus(null);
-      } catch {
-        // same as every other status write: presentation only
-      }
+      lastStatus = ""; // 页面是全新的，本 host 的状态行要重发一次
       writeLog(`NAVIGATION inst=${token} -> 下个 tick 重新注入并重发状态`);
     });
   };
