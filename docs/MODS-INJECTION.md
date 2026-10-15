@@ -562,3 +562,51 @@ CDP 腿会照常拿到 `inject.lock`；之后 mod 变成 push-capable，但那�
 port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0）⇒ `mod.present: false`、`carrier: cdp`
 都是正常态，宿主回来并由 mod 推上数据后 CDP 腿会自动交还。
 **冻结与闪窗的判定实验（§10.8 两条）仍未执行**，等宿主下次开起来时做。
+
+---
+
+## 12. 闪窗定性完成、冻结改为可测量（2026-10-15 夜）
+
+### 12.1 追踪器抓到的真凶（一次自相关运行，420 s，202 条生成事件）
+
+```
+21:57:33.583  cmd  parent=22088 (Command Code.exe)  C:\WINDOWS\system32\cmd.exe /c watchman --output-encoding=bser get-sockname   <== HOST-CHILD
+21:57:38.460  CHAT-EVENT  SLAVE inst=22088#2 ... factory_ms=1
+21:57:41.750  cmd  parent=22088 (Command Code.exe)  C:\WINDOWS\system32\cmd.exe /c watchman --output-encoding=bser get-sockname   <== HOST-CHILD
+21:57:47.813  CHAT-EVENT  SLAVE inst=22088#3 ... factory_ms=1
+```
+
+- **闪窗 = 宿主**：每开一个会话，宿主起一次项目文件监视，`@parcel/watcher` 去探测 watchman 后端
+  （`cmd.exe /c watchman … get-sockname`）。`cmd.exe` 是控制台程序 ⇒ 开窗；本机 **watchman 未安装**
+  （`where.exe` 无、无进程）⇒ 探测必然失败但仍花 **106–138 ms**（实测三次）。
+- 宿主侧入口：`out/main/index.js:711126` `startProjectWatch(webContents, projectPath)`，
+  **受自带开关 `DISABLE_FILE_WATCHER=1` 控制**（`desktopFlagOn`，`out/main/index.js:709015` 附近）。
+- **插件侧清白**：同一批 `CHAT-EVENT` 里 `factory_ms=1`，整场追踪 `OUR-SERVICE` 只命中我自己的诊断 shell
+  （已把匹配收紧成 `entry.py*--serve*`）。
+
+### 12.2 我撤回一条夸大结论
+
+上一条消息我说"`.venv` 不在宿主忽略清单里 ⇒ 每会话递归订阅这棵树 ⇒ 主线程被拖住几秒"。
+量化后**站不住**：`.venv` 实测 **941 文件 / 113 目录**，全项目（除 `.git`、`.venv`）仅 106 文件；
+这个量级的订阅撑不起"几秒"。忽略清单确实不含 `.venv`（`WATCH_IGNORED_DIRS` =
+`.git,node_modules,dist,out,.next,.turbo,.cache,coverage,.DS_Store`）是事实，
+但它**不是已证的冻结原因**。⇒ 冻结至今**没有数字**，只有用户体感。
+
+### 12.3 于是把"数字"做进载体：`LOOP_STALL`
+
+载体的 2.5 s 定时器就跑在宿主主进程里 —— **它晚到多久，就是主线程被堵住多久**。
+`tick()` 开头比较与上一次 tick 的间隔，超过 `LOOP_STALL_MS = PUSH_INTERVAL_MS*2 + 500` 就落一行
+`LOOP_STALL ms=… expected=2500 inst=…`，与 `SLAVE/LOAD` 落在同一个 `mod.log` 里 ⇒
+"卡了几秒"与"是不是正好在开对话"从此可以直接读出来，不需要谁去回忆秒表。
+
+夹具新增一条断言（用 `index.tiny.mts`：interval 60 ms ⇒ 阈值 620 ms，人为阻塞事件循环 900 ms 必须产生该行），
+**29 条全绿**；Python **240 项全绿**；构建已装机（`ab73d78`，需重启宿主生效）。
+
+### 12.4 下一步（等一次宿主重启）
+
+1. 重启宿主 → 开 3–5 个对话 → 我读 `mod.log` 的 `LOOP_STALL` 与 `SLAVE` 时刻关系。
+   有 `LOOP_STALL ms≈几千` 且紧跟 `SLAVE` ⇒ 冻结在宿主主线程，且能定位到"开对话那一刻"。
+2. 交叉验证可用宿主自带开关：`COMMANDCODE_DESKTOP_PERF=1` 启动，读 `logs/main.log` 的 `lagMs` 环。
+3. 闪窗的规避手段（择一，都不需要我们改代码）：
+   `DISABLE_FILE_WATCHER=1` 启动宿主（连探测一起省掉，代价是宿主不再自动感知外部文件改动）；
+   或安装 watchman（探测不再失败，但仍会开一次 `cmd` 窗）。
