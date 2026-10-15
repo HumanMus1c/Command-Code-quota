@@ -517,3 +517,48 @@ CDP 腿会照常拿到 `inject.lock`；之后 mod 变成 push-capable，但那�
 2. 一刀切 A/B：把 `~/.commandcode/mods/ccq-gauge` 改名成 `ccq-gauge.off`，重启宿主开 3 个对话。
    不卡 ⇒ 开销确实在"宿主每会话装载 mod"这条路上（含它读+转译我们文件那段，我们可据此缩小载体）；
    仍卡 ⇒ 与插件无关，归宿主。之后改回名字即可。
+
+
+---
+
+## 11. 用户截图定案：那个"独立终端窗口"与"还在开端口"（2026-10-15 晚）
+
+### 11.1 截图就是证据：窗口是我们的服务
+
+窗口里打的是我们自己的横幅（`读数条注入已启动…` / `Command Code Quota: http://127.0.0.1:18927/` /
+`Press Ctrl+C to stop.`）。根因是**这一份服务当年直接用 `.venv\Scripts\pythonw.exe` 起的**：
+那是 PEP 733 重定向壳，会按 `pyvenv.cfg` 的 `executable` 重新执行**基座 `python.exe`（CONSOLE 子系统）**，
+于是"隐藏窗口"被一个真控制台打穿（[[windows-powershell-native-call-pitfalls]] 第 14 条的现场复刻）。
+`start-readout.ps1` 里 `Get-WindowlessPython`（读 `home=` 起基座 `pythonw.exe` + `PYTHONPATH`）早就是为此存在的，
+**但当时没人走这个入口**。⇒ 这一条不需要改产品代码，需要的是**用受支持的入口把这一份服务重启一次**。
+
+### 11.2 "目标程序还在开端口"是 `--status` 的措辞误导，不是事实
+
+- 宿主命令行**没有** `--remote-debugging-port`（快捷方式也早已还原成 `missing-args`）；
+- `%APPDATA%\Command Code\DevToolsActivePort` 里的 `10052` mtime 停在 **13:04**，宿主之后重启过 5 次都没再写它，
+  且 `netstat` 里 **10052 无人监听**；
+- 唯一在监听的是 **18927 = 我们自己的 loopback 服务**（设计如此，看板的服务侧数字走它）。
+
+原 `status()` 把文件里的数字直接报成 `debug_port: 10052`，只靠旁边的 `port_owner_is_host: false` 说明
+"这不是宿主的端口"——读起来就成了"还在开端口"。已改成：**只有"有人监听且监听者就是宿主"才报端口**，
+残留值挪进 `debug_port_stale` 并如实标注。
+
+### 11.3 我给现场添的乱，以及修好的判据
+
+第一次执行 `-Restart` 时起成了**两份服务**：`/api/quit` 之后我用"端口是否空了"判"老实例是否退出"，
+而 `HTTPServer` 允许 `SO_REUSEADDR`（两份可同时监听 18927），`Get-NetTCPConnection` 一旦返回空就把
+"还在监听"谎报成"已释放"。后果正是本项目最忌讳的状态：**两条腿同时抢一块板子**。
+处置：终止老实例（连同那个控制台窗口），新实例独占 18927；判据改成
+**"那个 PID 从进程表消失"**（`Test-PidAlive` 用 `Get-Process`，不碰 CIM 与进程管理，
+沿用 `test_service_starter_checks_the_lock_owner_before_starting` 那条守卫）。
+复跑验证：`/api/quit` 确实能让服务自己退出（PID 34724 自行消失），新实例解释器为 `pythonw`（无窗口）。
+
+⚠️ 同时踩过的另一条：**启动器不能接在管道后面**（`… | tail`）——它派生长驻子进程，
+管道要等句柄释放，调用方就一直挂着（本次真的挂到超时被踢进后台）。要重定向到文件。
+
+### 11.4 当前现场（写完这段时）
+
+服务：仅 `pythonw` PID 29016 监听 18927；`--status` 报 `debug_port: 0 / debug_port_stale: 10052 /
+port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0）⇒ `mod.present: false`、`carrier: cdp`
+都是正常态，宿主回来并由 mod 推上数据后 CDP 腿会自动交还。
+**冻结与闪窗的判定实验（§10.8 两条）仍未执行**，等宿主下次开起来时做。

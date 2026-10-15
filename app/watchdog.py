@@ -707,7 +707,13 @@ def status(*, profile: Path | None = None, capture: Callable[[list[str]], str] =
     inject_alive = bool(inject_pid) and is_alive(inject_pid)
     report: dict[str, Any] = {
         "host_processes": host_processes(capture=capture),
-        "debug_port": port or 0,
+        # A DevToolsActivePort left behind by an older start is not a debugging port.
+        # Reporting the file's number as if it were live is what made a host started
+        # without any flag look like it was still opening one, so the value is gated on
+        # "something is listening and the listener is the host", and the residue stays
+        # visible under a name that says what it is.
+        "debug_port": port if owner else 0,
+        "debug_port_stale": 0 if owner else (port or 0),
         "port_owner_is_host": bool(owner),
         "watchdog_pid": int(lock.get("pid") or 0) if is_alive(int(lock.get("pid") or -1)) else 0,
         "inject_mode": str(inject_lock.get("mode") or ""),

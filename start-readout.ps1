@@ -11,12 +11,17 @@
 用法:
   powershell -ExecutionPolicy Bypass -File .\start-readout.ps1
   powershell -ExecutionPolicy Bypass -File .\start-readout.ps1 -AutoLaunch   # 顺带：宿主完全没运行时带端口拉起一次
+  powershell -ExecutionPolicy Bypass -File .\start-readout.ps1 -Restart      # 换掉在跑的实例（用它自己的 /api/quit，不 Kill）
 退出码: 0 = 已在运行 或 已起来并被 --status 回读到; 1 = 起不来（缺 .venv / 缺 entry.py / 起了但没活）
 #>
 [CmdletBinding()]
 param(
     # 只影响"我们起的那一条命令带不带 --auto-launch"，判定与措辞与 install.ps1 共用本文件。
-    [switch]$AutoLaunch
+    [switch]$AutoLaunch,
+    # 先让在跑的那一份自己退出，再用无窗口方式起重启它。用于换掉"当年用 .venv 壳起的、
+    # 带控制台窗口"的老实例（.venv\Scripts\pythonw.exe 会重新执行基座 python.exe，
+    # 于是给用户弹一个终端窗口）；代价是看板上的服务侧数字中断几秒。
+    [switch]$Restart
 )
 
 $ErrorActionPreference = 'Stop'
@@ -25,6 +30,7 @@ $Repo    = $PSScriptRoot
 $VenvPy  = Join-Path $Repo '.venv\Scripts\python.exe'
 $VenvPyw = Join-Path $Repo '.venv\Scripts\pythonw.exe'
 $EntryPy = Join-Path $Repo 'entry.py'
+$Port    = 18927
 
 if (-not (Test-Path -LiteralPath $VenvPy) -or -not (Test-Path -LiteralPath $EntryPy)) {
     Write-Host "[×] 找不到 .venv 或 entry.py，请先跑 install.ps1。" -ForegroundColor Red
@@ -63,10 +69,50 @@ function Get-InjectPid {
     return 0
 }
 
+function Test-PidAlive([int]$PidToCheck) {
+    $ErrorActionPreference = 'Continue'
+    if ($PidToCheck -le 0) { return $false }
+    return [bool](Get-Process -Id $PidToCheck -ErrorAction SilentlyContinue)
+}
+
+function Stop-RunningService([int]$TargetPid) {
+    # 走服务自己的 /api/quit，不 Kill 进程：它要自己释放 inject.lock 与端口，
+    # 硬杀会把锁留给下一份进程去判"前任还活着"。
+    #
+    # 等的是"那个 PID 不在了"，不是"端口空了"：HTTPServer 允许 SO_REUSEADDR，
+    # 两份实例可以同时监听 18927，而 Get-NetTCPConnection 一旦返回空就会把
+    # "还在监听"谎报成"已释放"——真机上进而起了第二份注入器，两条腿同时抢一块板。
+    $ErrorActionPreference = 'Continue'
+    try {
+        Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$Port/api/quit" -TimeoutSec 5 | Out-Null
+    } catch { }
+    for ($i = 0; $i -lt 60; $i++) {
+        Start-Sleep -Milliseconds 250
+        if (-not (Test-PidAlive $TargetPid)) { return $true }
+    }
+    return $false
+}
+
+function Get-InterpreterName([int]$PidToCheck) {
+    # Get-Process, not CIM: this starter must not reach for process management at all.
+    $ErrorActionPreference = 'Continue'
+    if ($PidToCheck -le 0) { return '' }
+    $name = (Get-Process -Id $PidToCheck -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
+    if ($name) { return [string]$name }
+    return ''
+}
+
 $owner = Get-InjectPid
-if ($owner -gt 0) {
+if ($owner -gt 0 -and -not $Restart) {
     Write-Host "[OK] 本地服务与注入已在运行（PID $owner），未做改动。" -ForegroundColor Green
     exit 0
+}
+if ($owner -gt 0) {
+    Write-Host "[..] 正在请 PID $owner 自己退出（等它从进程表消失，最多 15 秒）…" -ForegroundColor Yellow
+    if (-not (Stop-RunningService $owner)) {
+        Write-Host "[×] PID $owner 没有退出，已保持原样、没有起第二份。用 --status 查它为什么不停（多半是注入线程卡在超时里）。" -ForegroundColor Red
+        exit 1
+    }
 }
 
 # 一个进程干完整三件事：本地服务、注入、（可选）宿主完全没运行时带端口拉起一次。
@@ -93,7 +139,16 @@ try {
 Start-Sleep -Milliseconds 1500
 $owner = Get-InjectPid
 if ($owner -gt 0) {
-    Write-Host "[OK] 读数条服务已静默启动（PID $owner，无窗口）。看板挂载要求宿主带调试端口运行。" -ForegroundColor Green
+    # "无窗口"不能靠断言，得看进程表里到底是 pythonw.exe 还是 python.exe：
+    # venv 那个壳会重新执行基座控制台解释器，标志传得再对也没用。
+    $interpreter = Get-InterpreterName $owner
+    $windowed = ($interpreter -eq 'python')
+    $colour = if ($windowed) { 'Yellow' } else { 'Green' }
+    Write-Host "[OK] 读数条服务已在运行（PID $owner，解释器 $interpreter）。" -ForegroundColor $colour
+    if ($windowed) {
+        Write-Host "[!] 解释器是 python.exe（控制台子系统）⇒ 会带一个终端窗口。用的不是基座 pythonw：$pythonw" -ForegroundColor Yellow
+    }
+    Write-Host "    看板由宿主自己加载的 mod 挂载，不需要调试端口；这一腿断了才退回调试端口注入。" -ForegroundColor DarkGray
     exit 0
 }
 
