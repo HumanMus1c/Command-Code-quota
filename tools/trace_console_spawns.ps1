@@ -43,6 +43,7 @@ $hostPids = @{}
 $ourPids = @{}
 $deadline = (Get-Date).AddSeconds($Seconds)
 $nextRescan = Get-Date
+$nextSweep = Get-Date
 $logOffset = 0
 
 function Write-Line([string]$text) { $text | Add-Content $OutFile }
@@ -71,8 +72,10 @@ function Get-NewChatEvents([ref]$offset) {
         $reader = New-Object System.IO.StreamReader($stream)
         while (-not $reader.EndOfStream) {
             $line = $reader.ReadLine()
-            if ($line -match 'SLAVE |LOAD |STOP |STAND-DOWN |PROMOTE |NAVIGATION ') {
-                Write-Line ("{0}  CHAT-EVENT  {1}" -f (Get-Date -Format 'HH:mm:ss.fff'), ($line -replace '^.*\] ', ''))
+            if ($line -match 'SLAVE |LOAD |STOP |STAND-DOWN |PROMOTE |NAVIGATION |LOOP_STALL |TICK_SLOW |STAMP_SLOW ') {
+                $body = $line -replace '^.*\] ', ''
+            $tag = if ($body -match 'LOOP_STALL|TICK_SLOW|STAMP_SLOW') { 'CARRIER-SLOW' } else { 'CHAT-EVENT' }
+            Write-Line ("{0}  {1}  {2}" -f (Get-Date -Format 'HH:mm:ss.fff'), $tag, $body)
             }
         }
         $offset.Value = $stream.Position
@@ -101,6 +104,21 @@ if ($hostPids.Count -gt 0) {
 
 while ((Get-Date) -lt $deadline) {
     if (Test-Path $StopFile) { break }
+    # Every ~200 ms, sweep ALL processes and report any whose parent is the host -
+    # whatever it is called. A spawnSync that holds the main thread for seconds keeps
+    # its child alive long enough to be caught here even though a fast one would not.
+    if ((Get-Date) -ge $nextSweep) {
+        $nextSweep = (Get-Date).AddMilliseconds(200)
+        foreach ($p in Get-CimInstance Win32_Process -ErrorAction SilentlyContinue) {
+            $id = [int]$p.ProcessId
+            if ($seen.ContainsKey($id)) { continue }
+            if (-not $hostPids.ContainsKey([int]$p.ParentProcessId)) { continue }
+            $seen[$id] = $true
+            $cmd = ($p.CommandLine -replace '\s+', ' ')
+            if ($cmd.Length -gt 150) { $cmd = $cmd.Substring(0, 150) }
+            Write-Line ("{0}  {1,-13} pid={2,-7} parent={3,-7} {4}  <== HOST-CHILD (any)" -f (Get-Date -Format 'HH:mm:ss.fff'), $p.Name, $id, $p.ParentProcessId, $cmd)
+        }
+    }
     foreach ($p in Get-Process -Name $watch -ErrorAction SilentlyContinue) {
         $id = [int]$p.Id
         if ($seen.ContainsKey($id)) { continue }
