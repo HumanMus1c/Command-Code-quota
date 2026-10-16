@@ -68,11 +68,22 @@ const panelWindow = {
     },
     executeJavaScript: (source) => {
       counted.evaluates.push(source);
+      if (source.includes("performanceSnapshot")) {
+        return Promise.resolve(typeof ringReply === "function" ? ringReply() : ringReply);
+      }
       return Promise.resolve(source.startsWith("Boolean(") ? true : undefined);
     },
   },
 };
 globalThis.__ccqTestWindows = [panelWindow];
+/* The ring only exists under the host's diagnostics switch, so the stub answers whatever a
+ * real host would: nothing usable when the switch is off, a lag history when it is on. */
+let ringReply = { ccq: "disabled" };
+// Working set is in kilobytes on this API, which is what the carrier turns into MB.
+globalThis.__ccqTestMetrics = [
+  { pid: 4242, type: "Tab", cpu: { percentCPUUsage: 12.5, idleWakeupsPerSecond: 300 }, memory: { workingSetSize: 220000 } },
+  { pid: 4343, type: "GPU", cpu: { percentCPUUsage: 3, idleWakeupsPerSecond: 90 }, memory: { workingSetSize: 92160 } },
+];
 
 fs.mkdirSync(path.join(modDir, "node_modules", "electron"), { recursive: true });
 fs.writeFileSync(
@@ -86,7 +97,7 @@ fs.writeFileSync(
     "export const app = { once: (event, handler) => {",
     "  (globalThis.__ccqQuit ??= []).push({ pid: process.pid, event, handler });",
     "  return { dispose: () => {} };",
-    "} };",
+    "}, getAppMetrics: () => globalThis.__ccqTestMetrics || [] };",
     "",
   ].join("\n"),
 );
@@ -435,10 +446,51 @@ await settle(200);
 const blockedUntil = Date.now() + 900;
 while (Date.now() < blockedUntil) { /* hold the event loop, like a blocking host task */ }
 await settle(200);
+const windowMatch = shipped.match(/const PROFILE_WINDOW_MS = ([\d_]+);/);
+const captureMatch = shipped.match(/const PROFILE_CAPTURES_MAX = ([\d_]+);/);
+const PROFILE_WINDOW_LIMIT = windowMatch ? Number(windowMatch[1].replace(/_/g, "")) : 0;
+const CAPTURE_BOUND = captureMatch ? Number(captureMatch[1].replace(/_/g, "")) : 0;
+const PROFILE_WINDOW_LIMIT_OK = PROFILE_WINDOW_LIMIT > 0 && PROFILE_WINDOW_LIMIT <= 120_000;
+const CAPTURE_BOUND_OK = CAPTURE_BOUND >= 1 && CAPTURE_BOUND <= 5;
+const stallLines = () => logLines().filter((line) => line.includes("LOOP_STALL ms="));
 check(
   "a blocked main thread is reported as LOOP_STALL",
-  logLines().some((line) => line.includes("LOOP_STALL ms=")),
-  logLines().filter((line) => line.includes("LOOP_STALL")).slice(-1)[0] || "no stall line",
+  stallLines().length > 0,
+  stallLines().slice(-1)[0] || "no stall line",
+);
+/* The witness has to say who was busy, from counters the carrier can read without spawning
+ * anything: its own process CPU, the machine's cores, free memory, and every Electron
+ * process's working set from the host's own metrics call. */
+check(
+  "the stall line carries the witness numbers",
+  stallLines().some(
+    (line) => line.includes("witness main_cpu_ms=") && line.includes("of_wall_ms=") && line.includes("machine_busy="),
+  ),
+  stallLines().slice(-1)[0] || "no stall line",
+);
+check(
+  "the witness names the other Electron processes",
+  stallLines().some((line) => line.includes("electron_ws=tab:215MB+gpu:90MB")),
+  stallLines().slice(-1)[0] || "no stall line",
+);
+check(
+  "a stall with the switch off says so instead of writing a silent ring line",
+  !logLines().some((line) => line.includes("STALL_RING")) &&
+    logLines().some((line) => line.includes("FLAGS inst=") && line.includes("perf=off")),
+  logLines().filter((line) => line.includes("FLAGS")).slice(-1)[0] || "no FLAGS line",
+);
+/* The one leg that can name a function runs for real here: the fixture blocks this very
+ * loop, so a top frame with about the block's length is the green case, and the bound is
+ * what keeps the sampler from running forever. */
+check(
+  "the stall captures a CPU profile with a named top frame",
+  logLines().some((line) => line.includes("PROFILE stop=captured") && line.includes("top=[")),
+  logLines().filter((line) => line.includes("PROFILE")).slice(-1)[0] || "no profile line",
+);
+check(
+  "the profile window is bounded and re-armed by mounts",
+  PROFILE_WINDOW_LIMIT_OK && CAPTURE_BOUND_OK,
+  `window=${PROFILE_WINDOW_LIMIT} captures=${CAPTURE_BOUND}`,
 );
 
 // The per-tick stamp is the async one: it has to keep the claim fresh over many ticks
@@ -451,11 +503,55 @@ check(
   JSON.stringify({ pid: asyncStamp?.pid, age: Date.now() - Number(asyncStamp?.at || 0), temps: tempFiles().length }),
 );
 
-const sessions = 17; // 5 in phase A, plus the 12 mod hosts opened one by one in phase B
+// With the host's diagnostics switch on, the same stall must also read the 20ms ring back
+// out of the page - the ring is the only witness at the resolution the carrier's own timer
+// (2.5s) cannot reach.
+stopAll();
+await settle(100);
+fs.rmSync(lockPath, { force: true });
+process.env.COMMANDCODE_DESKTOP_PERF = "1";
+// Fresh timestamps on every call: the carrier keeps only the samples that fall inside the
+// stall window, and a stub built once would place them all outside it.
+ringReply = () => ({
+  ccq: "ok",
+  intervalMs: 20,
+  procs: 2,
+  events: 5,
+  lag: [
+    { atEpochMs: Date.now() - 500, lagMs: 6980 },
+    { atEpochMs: Date.now() - 60, lagMs: 2 },
+    { atEpochMs: Date.now() - 20, lagMs: 1 },
+  ],
+});
+const ringPid = 42424;
+await openSession(ringPid, "index.tiny.mts");
+await settle(200);
+const ringBlock = Date.now() + 900;
+while (Date.now() < ringBlock) { /* hold the loop again, now with the switch on */ }
+await settle(300);
+const ringLines = () => logLines().filter((line) => line.includes("STALL_RING"));
 check(
-  "the log stays proportional to sessions opened",
-  logLines().length <= sessions * 3,
-  `lines=${logLines().length} sessions=${sessions}`,
+  "the host's 20ms ring is read back after a stall",
+  ringLines().some((line) => line.includes("max_lag_ms=6980") && line.includes("interval_ms=20") && line.includes("samples=3")),
+  ringLines().slice(-1)[0] || "no ring line",
+);
+check(
+  "the ring switch is reported once per process so an absent ring is never silent",
+  logLines().some((line) => line.includes("perf=on")),
+  logLines().filter((line) => line.includes("FLAGS")).slice(-1)[0] || "no FLAGS line",
+);
+delete process.env.COMMANDCODE_DESKTOP_PERF;
+ringReply = { ccq: "disabled" };
+
+const sessions = 18; // 5 in phase A, plus the 13 mod hosts opened one by one in phase B
+const stalls = stallLines().length;
+/* One stall costs the line it always cost plus at most two explaining lines: the profile it
+ * captured (or the loud note that it could not) and the ring it read back. Naming them here
+ * is what keeps "the log is bounded" a claim anybody can check. */
+check(
+  "the log stays proportional to sessions opened and stalls explained",
+  logLines().length <= sessions * 3 + stalls * 3,
+  `lines=${logLines().length} sessions=${sessions} stalls=${stalls}`,
 );
 
 stopAll();

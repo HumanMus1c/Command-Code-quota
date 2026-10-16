@@ -183,5 +183,82 @@ class ClaimReportTests(unittest.TestCase):
         self.assertTrue(parked["fresh"], "the record is still there, it just does not claim")
 
 
+class StallWitnessTests(unittest.TestCase):
+    """What turns "ms=7219" into an answer. The fixture blocks this very loop and reads the
+    lines back; these pins keep the numbers from being dropped by a later edit that the
+    fixture's own clock would not notice."""
+
+    def setUp(self) -> None:
+        self.source = mod_install.MOD_SOURCE.read_text(encoding="utf-8")
+        self.code = code_only(self.source)
+
+    def test_a_stall_says_who_was_burning_cpu(self):
+        # Without this diff the log cannot tell "the host was working" apart from "the host
+        # was waiting", and those are two different bugs with two different owners.
+        self.assertIn("process.cpuUsage()", self.code)
+        self.assertIn("os.cpus()", self.code)
+        self.assertRegex(self.code, r"witness main_cpu_ms=\$\{")
+        self.assertIn("machine_busy=", self.code)
+        self.assertIn("free_mb=", self.code)
+
+    def test_the_stall_names_every_electron_process(self):
+        # "The renderer was the busy one" has to be a reading from the host's own metrics,
+        # not an inference from where the symptom is visible.
+        self.assertIn("getAppMetrics", self.code)
+        self.assertIn("electron_ws=", self.code)
+
+    def test_a_suspended_machine_gets_no_witness(self):
+        # A suspend spans hours of counters: diffing across it would print a number that
+        # means nothing, in a field whose name says it means something.
+        self.assertIn('kind === "LOOP_STALL" ? describeWitness(witness, sample)', self.code)
+        self.assertIn("sleep=suspended", self.code)
+
+    def test_the_carrier_reports_the_hosts_diagnostics_switch(self):
+        # The 20ms ring only exists under the switch, so a stall log without a ring line has
+        # to be readable as "the ring was never there" rather than "the ring found nothing".
+        match = re.search(r'const PERF_SWITCH = "([^"]+)";', self.source)
+        self.assertIsNotNone(match, "mod/index.ts no longer names the diagnostics switch")
+        self.assertEqual(match.group(1), "COMMANDCODE_DESKTOP_PERF")
+        self.assertIn('perf=${perfOn ? "on" : "off"}', self.code)
+        self.assertIn('--desktop-perf', self.code)
+
+    def test_the_ring_is_only_read_when_it_can_exist(self):
+        self.assertIn("performanceSnapshot", self.code)
+        self.assertIn("STALL_RING", self.code)
+        self.assertRegex(self.code, r"if \(!perfOn\) \{\n *return;")
+        # A witness may never delay the push it is watching, nor leave a rejection behind:
+        # the host turns an unhandled rejection into a modal crash dialog.
+        self.assertIn('executeJavaScript(PERF_RING_EXPRESSION, true).catch(() => null)', self.code)
+        self.assertIn("Promise.race([settled, lapse])", self.code)
+        bound = re.search(r"const RING_TIMEOUT_MS = ([\d_]+);", self.source)
+        self.assertIsNotNone(bound, "mod/index.ts no longer bounds the ring read")
+        self.assertLessEqual(int(bound.group(1).replace("_", "")), 5_000)
+
+    def test_the_profiler_is_bounded_and_always_closed(self):
+        # The only leg that can name a function, running inside the user's own process: the
+        # sampler's cost is theirs, so it needs a window, a capture bound, and one close.
+        self.assertIn('("node:inspector")', self.code)
+        self.assertIn('"Profiler.start"', self.code)
+        self.assertIn('"Profiler.stop"', self.code)
+        self.assertIn("active.session.disconnect()", self.code)
+        self.assertIn("void stopProfiler(", self.code)
+        for name, low, high in (
+            ("PROFILE_WINDOW_MS", 1_000, 120_000),
+            ("PROFILE_SAMPLING_US", 1_000, 20_000),
+            ("PROFILE_CAPTURES_MAX", 1, 5),
+        ):
+            match = re.search(rf"const {name} = ([\d_]+);", self.source)
+            self.assertIsNotNone(match, f"mod/index.ts no longer declares {name}")
+            value = int(match.group(1).replace("_", ""))
+            self.assertGreaterEqual(value, low, name)
+            self.assertLessEqual(value, high, name)
+
+    def test_the_sampler_state_is_per_process_not_per_mod_host(self):
+        # jiti re-evaluates the module for every chat, so module scope would hand each view
+        # its own profiler and the bound would not bound anything.
+        self.assertIn("globalThis.__ccqGaugeProfiler ??=", self.code)
+        self.assertNotIn("registry.profiling", self.code)
+
+
 if __name__ == "__main__":
     unittest.main()

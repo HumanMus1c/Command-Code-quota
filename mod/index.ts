@@ -41,6 +41,71 @@ const STAMP_SLOW_MS = 150;
 const LOOP_STALL_MS = PUSH_INTERVAL_MS * 2 + 500;
 // Past a minute the host was suspended, not blocked; the two must not share a name.
 const LOOP_IDLE_MS = 60_000;
+/* "ms=7219" alone cannot be argued with. Three legs turn a stall into an answer about who
+ * held the thread: the witness counters say whether anybody was working at all, the ring
+ * is the host's own 20ms probe read after the fact, and the profiler names the function.
+ * None of them adds a timer, spawns a process, or writes a page unless a stall happened. */
+const PERF_SWITCH = "COMMANDCODE_DESKTOP_PERF";
+const RING_TIMEOUT_MS = 3000;
+const RING_SAMPLES_MAX = 1500; // 30s of the host's ring at its own 20ms cadence
+const PROFILE_WINDOW_MS = 45_000;
+// A freeze recurs inside one session, so one dump per process would describe only the first
+// of them. Three is the bound: after that the sampler stays off until the host restarts.
+const PROFILE_CAPTURES_MAX = 3;
+// 2ms, not 1ms: the sampler runs inside the user's own host, so its cost is theirs too.
+const PROFILE_SAMPLING_US = 2000;
+const PROFILE_FRAMES_MAX = 5;
+
+const inspectorPost = (session: any, method: string, params?: any): Promise<any> =>
+  new Promise((resolve, reject) => {
+    session.post(method, params ?? {}, (error: any, reply: any) => (error ? reject(error) : resolve(reply)));
+  });
+
+/* Self time is timeDeltas[i] microseconds against samples[i]. "(idle)" and "(program)"
+ * are kept on purpose: an idle frame on top of a seven second window is itself the
+ * finding - it means the thread waited instead of worked. */
+const describeProfile = (profile: any): string => {
+  const nodes = new Map((profile?.nodes || []).map((node: any) => [node.id, node]));
+  const self = new Map<number, number>();
+  const samples = profile?.samples || [];
+  for (let index = 0; index < samples.length; index += 1) {
+    const id = Number(samples[index]);
+    self.set(id, (self.get(id) || 0) + (Number(profile?.timeDeltas?.[index]) || 0));
+  }
+  const rows = [...self.entries()]
+    .map(([id, us]) => ({ frame: nodes.get(id)?.callFrame, us }))
+    .filter((row: any) => row.frame)
+    .sort((a: any, b: any) => b.us - a.us)
+    .slice(0, PROFILE_FRAMES_MAX)
+    .map((row: any) =>
+      `${row.frame.functionName || "(anon)"}@${String(row.frame.url || "?").split(/[\\/]/).pop()}:${
+        row.frame.lineNumber
+      } ${Math.round(row.us / 1000)}ms`,
+    );
+  return `frames=${self.size} top=[${rows.join(" | ") || "none"}]`;
+};
+
+/* The host keeps its own 20ms event-loop ring (6000 samples = two minutes) but only starts
+ * it under the diagnostics switch, and the only reader is the renderer-facing IPC bridge.
+ * So the ring is read from the page, once, and only after a stall. */
+const PERF_RING_EXPRESSION = `(async () => {
+  try {
+    const api = window.electronAPI;
+    if (!api || typeof api.performanceSnapshot !== "function") return { ccq: "no-bridge" };
+    const snap = await api.performanceSnapshot();
+    if (!snap || !snap.enabled) return { ccq: "disabled" };
+    const ring = (snap.eventLoopLag && snap.eventLoopLag.samples) || [];
+    return {
+      ccq: "ok",
+      intervalMs: snap.eventLoopLag ? snap.eventLoopLag.intervalMs : 0,
+      lag: ring.slice(-${RING_SAMPLES_MAX}),
+      procs: (snap.processes || []).length,
+      events: (snap.events || []).length,
+    };
+  } catch (error) {
+    return { ccq: "error", message: String((error && error.message) || error).slice(0, 80) };
+  }
+})()`;
 
 export default async function (cmd: ModApi): Promise<void> {
   const openedAt = Date.now();
@@ -70,9 +135,24 @@ export default async function (cmd: ModApi): Promise<void> {
     }
   };
 
-  const registry = (globalThis.__ccqGauge ??= { instances: 0, leaderToken: null, state: null });
+  const registry = (globalThis.__ccqGauge ??= {
+    instances: 0,
+    leaderToken: null,
+    state: null,
+  });
+  /* Sampler bookkeeping is per *process*, not per mod host, and it is deliberately kept in
+   * its own global: one V8 session per host process is the whole budget, and every mount
+   * re-arms the window because the trigger we are chasing is "a view is being created". */
+  const profiler = (globalThis.__ccqGaugeProfiler ??= {
+    until: 0,
+    profiling: null,
+    armed: false,
+    captures: 0,
+    unavailable: false,
+  });
   registry.instances += 1;
   const token = `${process.pid}#${registry.instances}`;
+  profiler.until = Date.now() + PROFILE_WINDOW_MS;
 
   let version = "?";
   try {
@@ -92,10 +172,15 @@ export default async function (cmd: ModApi): Promise<void> {
     "DISABLE_GIT_FSMONITOR",
   ];
   const flagsOn = switchNames.filter((name) => process.env[`CMD_${name}`] === "1").join(",") || "none";
+  /* The diagnostics switch is reported with the same one-line-per-process discipline as the
+   * other five, because the host's 20ms event-loop ring only exists when it was set, and a
+   * stall log with no ring line must be readable as "the ring was never there" rather than
+   * "the ring found nothing". */
+  const perfOn = process.env[PERF_SWITCH] === "1" || (process.argv || []).includes("--desktop-perf");
   // Once per process, not once per window: the switches are a property of the process, and the
   // log has a line budget precisely because it lives inside the user's host.
   if (registry.instances === 1) {
-    writeLog(`FLAGS inst=${token} pid=${process.pid} on=${flagsOn}`);
+    writeLog(`FLAGS inst=${token} pid=${process.pid} on=${flagsOn} perf=${perfOn ? "on" : "off"}`);
   }
 
   /* Shared, in-process, and read by every instance: the renderer only ever shows the
@@ -295,6 +380,114 @@ export default async function (cmd: ModApi): Promise<void> {
   const updateExpression = (payload: unknown): string =>
     `window.__ccqUpdate && window.__ccqUpdate(${JSON.stringify(payload).replace(/</g, "\\u003c")})`;
 
+  /* The only leg that can name a function. V8's sampling profiler is started from inside the
+   * host's own main process, so it needs no debugging port and works on the double-click
+   * path - the only path that has ever frozen. It runs until the first capture, or until the
+   * window the most recent mount opened expires, and never restarts once it has captured. */
+  const loadInspector = async (): Promise<any> => {
+    const { createRequire } = await import("node:module");
+    try {
+      return createRequire(import.meta.url)("node:inspector");
+    } catch (error: any) {
+      writeLog(`INSPECTOR_REQUIRE_FAILED ${String(error?.message ?? error).slice(0, 120)}`);
+    }
+    try {
+      return await import("node:inspector");
+    } catch (directError: any) {
+      writeLog(`INSPECTOR_IMPORT_FAILED ${String(directError?.message ?? directError).slice(0, 120)}`);
+    }
+    return null;
+  };
+
+  const armProfiler = async (): Promise<void> => {
+    if (profiler.profiling || profiler.armed || profiler.captures >= PROFILE_CAPTURES_MAX || profiler.unavailable) {
+      return;
+    }
+    // Off whenever nobody has opened a view for a whole window: the sampler's cost is
+    // charged to the user's process, and the freeze lives next to view creation.
+    if (Date.now() > profiler.until) {
+      return;
+    }
+    profiler.armed = true;
+    try {
+      await openProfiler();
+    } finally {
+      profiler.armed = false;
+    }
+  };
+
+  const openProfiler = async (): Promise<void> => {
+    const inspector = await loadInspector();
+    if (!inspector?.Session) {
+      profiler.unavailable = true;
+      writeLog(`PROFILE_UNAVAILABLE inst=${token} no inspector.Session`);
+      return;
+    }
+    let session: any = null;
+    try {
+      session = new inspector.Session();
+      session.connect();
+      await inspectorPost(session, "Profiler.enable");
+      await inspectorPost(session, "Profiler.setSamplingInterval", { interval: PROFILE_SAMPLING_US });
+      await inspectorPost(session, "Profiler.start");
+    } catch (error: any) {
+      if (session) {
+        try {
+          session.disconnect();
+        } catch {
+          /* it never connected */
+        }
+      }
+      profiler.unavailable = true;
+      writeLog(`PROFILE_FAILED arm inst=${token} ${String(error?.message ?? error).slice(0, 120)}`);
+      return;
+    }
+    profiler.profiling = { session, startedAt: Date.now() };
+    if (Date.now() > profiler.until) {
+      await stopProfiler("expired");
+    }
+  };
+
+  const stopProfiler = async (reason: string): Promise<void> => {
+    const active = profiler.profiling;
+    profiler.profiling = null;
+    if (!active?.session) {
+      // Loud absence: a stall log with no dump must read as "the sampler was not armed",
+      // never as "the sampler saw nothing".
+      if (reason === "captured") {
+        writeLog(
+          `PROFILE none inst=${token} captures=${profiler.captures}` +
+            ` unavailable=${profiler.unavailable ? 1 : 0}` +
+            ` window_left_ms=${Math.max(0, profiler.until - Date.now())}`,
+        );
+      }
+      return;
+    }
+    try {
+      const reply = await inspectorPost(active.session, "Profiler.stop");
+      if (reason === "captured") {
+        writeLog(
+          `PROFILE stop=captured inst=${token} ran_ms=${Date.now() - active.startedAt} ${describeProfile(reply?.profile)}`,
+        );
+        profiler.captures += 1;
+        // A freeze recurs, and the next one should get a window even if nobody opens another
+        // view: re-arming here is what stops the coverage from being mount-shaped.
+        profiler.until = Date.now() + PROFILE_WINDOW_MS;
+      }
+      // An expiry that found nothing is the normal ending, and this log has a line budget:
+      // the stall-time "PROFILE none" line is what reports a window that ran out.
+    } catch (error: any) {
+      writeLog(`PROFILE_FAILED stop=${reason} inst=${token} ${String(error?.message ?? error).slice(0, 120)}`);
+    } finally {
+      // Opened here, closed here: a session left connected is a handle in their process.
+      try {
+        active.session.disconnect();
+      } catch {
+        /* already detached */
+      }
+    }
+  };
+
   let timer: any = undefined;
   let mounted = false;
   let pushFailures = 0;
@@ -308,6 +501,9 @@ export default async function (cmd: ModApi): Promise<void> {
       clearInterval(timer);
       timer = undefined;
     }
+    // Giving up the board must also give up the sampler: an armed profiler with no tick
+    // left to stop it would sit in the user's process until the app closes.
+    void stopProfiler("stopped");
     writeLog(`STOP ${reason} inst=${token}`);
     // The record stays so --status can still answer "was a mod ever here", but with
     // carrier=false neither the DevTools leg nor another process should stand down.
@@ -342,6 +538,92 @@ export default async function (cmd: ModApi): Promise<void> {
 
     const payloadPath = path.join(here, "payload.js");
 
+    /* Cumulative counters, read once per tick and diffed only when a stall needs explaining.
+     * Nothing here spawns a process, hits the network or touches a page. The diff is what
+     * separates the three stories: this process burning CPU, the machine saturated, or
+     * nobody busy at all - which is a synchronous wait inside the host, not contention. */
+    let witness: any = null;
+
+    const sampleWitness = (): any => {
+      const cpu = process.cpuUsage();
+      let busyMs = 0;
+      let idleMs = 0;
+      try {
+        for (const core of os.cpus()) {
+          busyMs += core.times.user + core.times.nice + core.times.sys + core.times.irq;
+          idleMs += core.times.idle;
+        }
+      } catch {
+        /* a machine whose cores cannot be counted still gets its process numbers */
+      }
+      return {
+        at: Date.now(),
+        cpuMs: Math.round((cpu.user + cpu.system) / 1000),
+        busyMs,
+        idleMs,
+        freeMb: Math.round(os.freemem() / 1048576),
+        rssMb: Math.round(process.memoryUsage().rss / 1048576),
+      };
+    };
+
+    const electronMemory = (): string => {
+      try {
+        // Every Electron process of this app, so "the renderer was the busy one" becomes a
+        // reading instead of a guess.
+        const rows = (electron.app?.getAppMetrics?.() || [])
+          .slice(0, 6)
+          .map((metric: any) => `${String(metric?.type || "?").toLowerCase()}:${Math.round((metric?.memory?.workingSetSize || 0) / 1024)}MB`);
+        return rows.join("+") || "none";
+      } catch (error: any) {
+        return `unreadable:${String(error?.message ?? error).slice(0, 30)}`;
+      }
+    };
+
+    const describeWitness = (before: any, now: any): string => {
+      if (!before) {
+        return " witness=first-tick";
+      }
+      const wallMs = Math.max(1, now.at - before.at);
+      const coreMs = Math.max(0, now.busyMs + now.idleMs - before.busyMs - before.idleMs);
+      const share = coreMs ? Math.round(((now.busyMs - before.busyMs) / coreMs) * 100) : -1;
+      return (
+        ` witness main_cpu_ms=${Math.max(0, now.cpuMs - before.cpuMs)} of_wall_ms=${wallMs}` +
+        ` machine_busy=${share < 0 ? "?" : share}% free_mb=${before.freeMb}->${now.freeMb}` +
+        ` rss_mb=${before.rssMb}->${now.rssMb} electron_ws=${electronMemory()} views=${registry.instances}`
+      );
+    };
+
+    const reportRing = async (win: any, fromMs: number, toMs: number): Promise<void> => {
+      if (!perfOn) {
+        return; // FLAGS already says perf=off: without the switch the ring does not exist
+      }
+      let lapse: any = null;
+      try {
+        const settled = win.webContents.executeJavaScript(PERF_RING_EXPRESSION, true).catch(() => null);
+        lapse = new Promise((resolve) => {
+          const handle = setTimeout(() => resolve(null), RING_TIMEOUT_MS);
+          handle.unref?.(); // a witness must never be what keeps the loop awake
+        });
+        const reply: any = await Promise.race([settled, lapse]);
+        if (!reply || reply.ccq !== "ok") {
+          writeLog(`STALL_RING unusable inst=${token} ${JSON.stringify(reply ?? "timeout").slice(0, 90)}`);
+          return;
+        }
+        const samples = Array.isArray(reply.lag) ? reply.lag : [];
+        const inside = samples.filter(
+          (item: any) => Number(item?.atEpochMs) >= fromMs && Number(item?.atEpochMs) <= toMs + RING_TIMEOUT_MS,
+        );
+        const lags = inside.map((item: any) => Number(item?.lagMs) || 0).sort((a: number, b: number) => b - a);
+        writeLog(
+          `STALL_RING inst=${token} window_ms=${toMs - fromMs} interval_ms=${reply.intervalMs}` +
+            ` samples=${inside.length} max_lag_ms=${lags[0] ?? 0}` +
+            ` over_200ms=${lags.filter((value: number) => value > 200).length} procs=${reply.procs} events=${reply.events}`,
+        );
+      } catch (error: any) {
+        writeLog(`STALL_RING failed inst=${token} ${String(error?.message ?? error).slice(0, 100)}`);
+      }
+    };
+
     const inject = async (win: any): Promise<boolean> => {
       const source = fs.readFileSync(payloadPath, "utf8");
       await win.webContents.executeJavaScript(guarded(source), true);
@@ -354,6 +636,8 @@ export default async function (cmd: ModApi): Promise<void> {
 
     const tick = async (): Promise<void> => {
       const started = Date.now();
+      const sample = sampleWitness();
+      let stalled: { from: number; to: number } | null = null;
       if (lastTickAt) {
         // Late arrival of our own timer = the host's main thread was busy elsewhere.
         const gap = started - lastTickAt;
@@ -362,9 +646,19 @@ export default async function (cmd: ModApi): Promise<void> {
           // 29565002 ms stall would poison every count of real freezes taken from this
           // log. Suspended is not blocked, so it gets a name that says so.
           const kind = gap > LOOP_IDLE_MS ? "LOOP_IDLE" : "LOOP_STALL";
-          writeLog(`${kind} ms=${gap} expected=${PUSH_INTERVAL_MS} inst=${token}`);
+          // A suspend also spans hours of counters, so its witness diff would be a lie:
+          // only a real block gets to be explained.
+          const tail = kind === "LOOP_STALL" ? describeWitness(witness, sample) : " sleep=suspended";
+          writeLog(`${kind} ms=${gap} expected=${PUSH_INTERVAL_MS} inst=${token}${tail}`);
+          if (kind === "LOOP_STALL") {
+            stalled = { from: started - gap, to: started };
+            // The block is already over by the time the late timer runs, so whatever the
+            // sampler holds is the answer: stop and dump straight away.
+            void stopProfiler("captured");
+          }
         }
       }
+      witness = sample;
       lastTickAt = started;
       let win: any;
       try {
@@ -387,6 +681,11 @@ export default async function (cmd: ModApi): Promise<void> {
         return;
       }
       tickFailures = 0;
+
+      if (stalled) {
+        // Fire-and-forget: a witness never gets to delay the push it is watching.
+        void reportRing(win, stalled.from, stalled.to);
+      }
 
       try {
         if (!mounted) {
@@ -451,6 +750,16 @@ export default async function (cmd: ModApi): Promise<void> {
       if (text !== lastStatus) {
         lastStatus = text;
         setStatus(text);
+      }
+      /* The sampler follows the mounts, not the clock: armed while views are being opened,
+       * stopped once the window the newest mount opened has expired. Its cost belongs to the
+       * user's process, so it must never be the thing still running an hour later. */
+      if (profiler.profiling) {
+        if (Date.now() > profiler.until) {
+          void stopProfiler("expired");
+        }
+      } else if (!profiler.armed && profiler.captures < PROFILE_CAPTURES_MAX && !profiler.unavailable) {
+        void armProfiler();
       }
       const ms = Date.now() - started;
       if (ms > TICK_SLOW_MS) {
