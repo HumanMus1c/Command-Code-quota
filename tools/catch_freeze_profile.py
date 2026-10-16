@@ -36,6 +36,10 @@ from run_host_flag_ab import inspector_url  # noqa: E402
 from trace_freeze_cdp import report  # noqa: E402
 
 STALL_RE = re.compile(r"\[(?P<ts>[^\]]+)\]\s+LOOP_STALL ms=(?P<ms>\d+)")
+# A negative window is only worth something if the gesture that should trigger the freeze actually
+# happened inside it, so count the carrier's own lines: FLAGS is once per host process, SLAVE is once
+# per conversation view attached, PAGE_SLOW is the renderer failing to answer a write in time.
+TRIGGER_RE = re.compile(r"\b(SLAVE|FLAGS|PAGE_SLOW)\b")
 SAMPLE_US = 1_000
 
 
@@ -44,16 +48,16 @@ def modlog_path() -> Path:
     return Path(base) / "CommandCodeQuota" / "mod.log"
 
 
-def read_stalls(log: Path, offset: int, threshold: float) -> tuple[list[dict], int]:
-    """Return stall lines written since `offset` and the new offset."""
+def read_window(log: Path, offset: int, threshold: float) -> tuple[list[dict], list[str], int, int]:
+    """Return (stalls, trigger lines, lines appended, new offset) for what was written since `offset`."""
     try:
         size = log.stat().st_size
     except OSError:
-        return [], offset
+        return [], [], 0, offset
     if size < offset:  # rotated or truncated: restart from the beginning of the file
         offset = 0
     if size == offset:
-        return [], offset
+        return [], [], 0, offset
     with log.open("r", encoding="utf-8", errors="replace") as handle:
         handle.seek(offset)
         block = handle.read()
@@ -63,7 +67,9 @@ def read_stalls(log: Path, offset: int, threshold: float) -> tuple[list[dict], i
         for match in STALL_RE.finditer(block)
         if int(match.group("ms")) >= threshold
     ]
-    return stalls, new_offset
+    lines = [line.strip() for line in block.splitlines() if line.strip()]
+    triggers = [line[:170] for line in lines if TRIGGER_RE.search(line)]
+    return stalls, triggers, len(lines), new_offset
 
 
 def context_lines(log: Path, needle_ts: str, window: int = 4000) -> list[str]:
@@ -93,7 +99,9 @@ def main() -> int:
     url = inspector_url(3.0 if args.probe else 2.0)
     if not url:
         print("NO NODE INSPECTOR on 127.0.0.1:9339 - the running host was not started with --inspect.")
-        print("One restart fixes it: python tools/run_host_flag_ab.py --relaunch-only")
+        print("To get one: python tools/run_host_flag_ab.py --threads 0")
+        print("(it checks the busy guard, closes the instance with WM_CLOSE, relaunches with --inspect "
+              "and a port, clicks nothing, and leaves it running)")
         return 2
 
     offset = log.stat().st_size if log.exists() else 0
@@ -109,6 +117,8 @@ def main() -> int:
     previous: dict = {}
     note = "profiler was attached while this ran"
     captured: list[dict] = []
+    seen_triggers: list[str] = []
+    seen_lines = 0
 
     try:
         while time.time() < deadline:
@@ -117,8 +127,10 @@ def main() -> int:
             hit: list[dict] = []
             while time.time() < slice_end:
                 time.sleep(0.25)
-                found, offset = read_stalls(log, offset, args.threshold)
+                found, triggers, appended, offset = read_window(log, offset, args.threshold)
                 hit.extend(found)
+                seen_triggers.extend(triggers)
+                seen_lines += appended
             profile = (connection.call("Profiler.stop") or {}).get("profile") or {}
             if args.probe:
                 previous = profile
@@ -130,7 +142,7 @@ def main() -> int:
             if profile.get("nodes"):
                 previous = profile
             print(f"  {chunk:.0f} s, no stall over {args.threshold:.0f} ms yet "
-                  f"({len(previous.get('nodes') or [])} nodes kept as fallback)")
+                  f"(triggers seen in this chunk: {len(triggers)}, total {len(seen_triggers)})")
     except Exception as exc:  # noqa: BLE001 - losing the debugger must not lose the profile
         print(f"  inspector lost mid-run: {str(exc)[:160]}")
     finally:
@@ -145,13 +157,23 @@ def main() -> int:
 
     out.write_text(json.dumps(previous), encoding="utf-8")
     print(f"\nwrote {out} ({out.stat().st_size:,} bytes) - {note}")
-    if captured:
-        for row in captured:
-            print(f"  stall at {row.get('at')} ms={row.get('ms')}")
-            for line in context_lines(log, str(row.get("at", ""))):
-                print(f"    | {line[:170]}")
-    else:
-        print("  (probe: no stall, this file is the sanity check)")
+    for row in captured:
+        print(f"  stall at {row.get('at')} ms={row.get('ms')}")
+        for line in context_lines(log, str(row.get("at", ""))):
+            print(f"    | {line[:170]}")
+    views = sorted({str(row.split("inst=", 1)[1].split()[0]) for row in seen_triggers if "inst=" in row})
+    print(f"\ncarrier lines appended in this window: {seen_lines}; "
+          f"trigger lines: {len(seen_triggers)}; views seen: {views or 'NONE'}")
+    for row in seen_triggers[:6]:
+        print(f"    > {row[:170]}")
+    if not captured:
+        if views:
+            print("  the gesture DID happen and no stall over the threshold was recorded: the main thread "
+                  "stayed responsive while you switched - so LOOP_STALL is not your freeze, look at the "
+                  "renderer/compositor next")
+        else:
+            print("  NOTHING CREATED OR ATTACHED A CONVERSATION IN THIS WINDOW, so the zero stalls mean "
+                  "nothing. Re-run it while actually switching.")
     print("\nmain-thread self time in that window:")
     report(previous, 20)
     return 0
