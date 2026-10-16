@@ -868,7 +868,7 @@
   `test_mod_carrier` 在本轮连跑两次，第一次红、第二次绿——不是我改好的，也不是我改坏的。
 - **新增守卫**：`NoDebuggingPortLeftTests` 用文本扫描钉住"产品面（根目录脚本 + `app/*.py` +
   `entry.py` + `mod/index.ts` + `app/web/*.js`）里不许出现 `--remote-debugging-address` 或
-  `--remote-debugging-port=0"，且 `app/inject.py` 不存在；`tools/` 显式排除。
+  `--remote-debugging-port=0`，且 `app/inject.py` 不存在；`tools/` 显式排除。
   红/绿：把 `--remote-debugging-port=0` 塞回任一入口即变红。
 - **真机（已做，只读）**：`entry.py --status` 现场输出 `carrier: none`、`backend.reachable: true`
   （服务 PID 3540 自报）、`mod.present: true / alive: false / age_seconds: 1540.9` ——
