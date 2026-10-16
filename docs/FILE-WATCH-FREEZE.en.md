@@ -7,15 +7,21 @@ This document supersedes four statements in `docs/MODS-INJECTION.md` §12–§13
 (see §5). One of them **withdraws a retraction I wrote earlier this round** — recorded here so nobody
 mistakes it for settled.
 
-Verdict in one line (**located**, evening of 2026-10-16): **the freeze is the host spawning child
-processes from its Electron main thread at high frequency - 57 `git.exe` per minute measured while
-idle, and 31% of the main thread's wall time spent inside `child_process.spawn` - on top of a
-machine where creating one process costs 35-550 ms. The burst of spawns behind one new conversation
-is exactly the 6.4-8.6 seconds.** The renderer is clean (45.9 s idle out of 50 s), and the watcher,
-the file index, the recursive snapshot, transcript size, paging, the CMD_ switches and our own
+Verdict in one line (**not located** - the previous "located" verdict was withdrawn late on 2026-10-16,
+see §6d): what survives is **phenomenology**. All 11/11 `LOOP_STALL`s of 6.4-8.6 s end exactly where a new
+`webContents` is born (`inst#2…#11`), and they were recorded on the user's long-running instance with
+`FLAGS … on=none`, no switch set at all. The renderer is clean (45.9 s idle out of 50 s), and the watcher
+subscription / recursive snapshot, the file index, transcript size, paging, the CMD_ switches and our own
 carrier were each eliminated by measurement.
-**One half remains open**: why process creation on this machine is that expensive and varies 4x
-between runs - that decides whether the fix is upstream or local (two 30-second experiments in §6d).
+**Two pieces of evidence that were written into the verdict have since collapsed.** (a) "creating one
+process on this machine costs 35-550 ms" was **my own harness contaminating the reading** - a clean retest
+gives p50 20 ms / max 31 ms, and even during a concurrent burst of six new conversations the samples stayed
+at 18-26 ms, so process creation here is **healthy**. (b) The profile showing 31 % of the main thread's wall
+time inside `child_process.spawn` contained **zero stalls**, so it describes the host's idle behaviour
+(57 `git.exe` per minute - still worth reporting upstream) and is not a freeze marker. The arithmetic
+closure derived from (a) - "30-45 spawns x 130-220 ms = 6.4-8.4 s" - is void with it.
+**The only untested variable left** is a real agent turn actually streaming (costs the user quota), and a
+profile captured **during** a freeze on the user's long-running instance (needs one `--inspect` restart).
 
 ---
 
@@ -93,7 +99,7 @@ console hosts). Window 01:50:40–01:57:38 local.
 
 | `tools/measure_process_launch_cost.py` | What one process creation costs on this machine (healthy: under 30 ms). Run it once with Command Code quit and once with the injector disabled - that single pair separates "upstream must fix it" from "local layer slows every launch". |
 
-## 5. Four corrections (annotated in place in `MODS-INJECTION.md`)
+## 5. Corrections (annotated in place in `MODS-INJECTION.md`)
 
 1. **"The host spawns a `cmd /c watchman … get-sockname` child per new chat, and that is the flashing
    window" — the retraction I wrote earlier this round is itself withdrawn; the original finding stands.**
@@ -114,6 +120,19 @@ console hosts). Window 01:50:40–01:57:38 local.
    two variables at once — the flags, and the machine's load (my harness had gone quiet and the host had
    just been restarted). Re-measuring in an isolated instance with **every switch left off** still produced
    no seconds-long stall, so "the flags worked" cannot be separated from "the machine went quiet".
+5. **Self-withdrawn late on 2026-10-16: I wrote "root cause located = main-thread spawning x process
+   creation costing 35-550 ms on this machine", and that verdict is void; both documents now say
+   "not located".** Two failures, both of discipline rather than of data:
+   (a) the 35-550 ms launch-cost readings were taken **while my own harness was walking 400,000 files and
+   launching isolated instances** — I explained a latency symptom with a reading my own load had polluted,
+   which is exactly the two-variable error item 4 criticises, with me as the contaminant this time.
+   A clean retest with the harness idle gives p50 20 ms / max 31 ms, and 18-26 ms even during a concurrent
+   spawn burst of six new conversations, so process creation on this machine is healthy.
+   (b) The profile with 31 % self time in `child_process.spawn` contained **no `LOOP_STALL` at all**, so it
+   cannot link spawning to freezing; it only proves the host really does start 57 `git.exe` per minute while
+   idle (that half is still worth reporting upstream).
+   Lesson: **state whether my own harness was running whenever I report a latency measurement** — I forgot
+   to do that twice in one round.
 
 One defect that would have made the historical log lie is also fixed: an overnight laptop sleep was
 recorded as `LOOP_STALL ms=29565002`. A late tick over 60 s is now `LOOP_IDLE` (suspended is not
@@ -225,35 +244,43 @@ that is already open.
 - Both small and it still feels stuck ⇒ look at the compositor/GPU (this machine's card has a WHEA/TDR
   fault history), which no JS-level gauge can see.
 
-## 6d. The root-cause chain, from the host's own main-process profile
+## 6d. How the "root-cause chain" was written, and how it collapsed (a withdrawal record)
 
 Relaunched with `--inspect=127.0.0.1:9339`, let the tool click New thread four times, and recorded
-the **main process**:
+the **main process**. Two of the five rows below were promoted into a conclusion at the time; each row
+now states whether it still holds:
 
-| Fact | Number | How it was measured |
+| Fact | Number | How it was measured | Standing verdict |
+| --- | --- | --- | --- |
+| Main-thread self time inside `child_process.spawn` | 15,488 ms of 50,000 ms = 31% | Node inspector CPU profile (`ccq-main-*.cpuprofile`) | **Background only, not a freeze marker**: that 50 s window contains **zero** `LOOP_STALL`, so the 31% may simply be what "not frozen" looks like |
+| Renderer in the same window | 45.9 s idle, longest sample gap 13 ms, silence ≤246 ms | page profile + CDP heartbeat | Holds (renderer is clean) |
+| `git.exe` children the host creates while idle | 57 per 60 s | 500 ms census of newly appearing child pids | Holds - the host's idle behaviour, worth reporting upstream |
+| Cost of launching one process here | ~~`whoami` 35-131ms, `where` 174-265ms, `cmd /c ver` 85-261ms, `git --version` 50-211ms, `powershell -c exit` 543ms~~ | `tools/measure_process_launch_cost.py` | **Void - contaminated by my own harness**: those samples were taken while I was walking 400k files and launching isolated instances |
+| Host frames next to the spawn time | `gitEnv @ index.js:5995` 312 ms, `env @ index.js:6340` 20 ms, `realpath` 271 ms | same profile | Holds at the hundreds-of-ms scale, but cannot be inverted into an explanation of the whole freeze |
+
+Clean retests (late on 2026-10-16, same script, same machine, two cells):
+
+| Condition | Readings | Conclusion |
 | --- | --- | --- |
-| Main-thread self time inside `child_process.spawn` | **15,488 ms of 50,000 ms = 31%** | Node inspector CPU profile |
-| Renderer in the same window | 45.9 s idle, longest sample gap 13 ms, silence ≤246 ms | page profile + CDP heartbeat |
-| `git.exe` children the host creates while idle | **57 per 60 s** | 500 ms census of newly appearing child pids |
-| Cost of launching one process here | `whoami` 35-131ms, `where` 174-265ms, `cmd /c ver` 85-261ms, `git --version` 50-211ms, `powershell -c exit` 543ms (healthy: <30 ms) | `tools/measure_process_launch_cost.py` |
-| Host frames next to the spawn time | `gitEnv @ index.js:5995` 312 ms, `env @ index.js:6340` 20 ms, `realpath` 271 ms | same profile |
+| Host running, harness **doing nothing**, `--watch 70 --interval 3` | min 18 ms / **p50 20 ms** / max 31 ms | Process creation on this machine is **healthy** (threshold <30 ms) |
+| Same probe while six new conversations are being created concurrently (`--isolated --private-runtime --threads 6 --seconds-per 5`) | every sample 18-26 ms, p50 21 ms | It does not get expensive during a spawn storm - **the "spawn x costly process creation" chain does not hold** |
 
-The arithmetic closes: a new conversation fires a **batch** of git calls, 30-45 × 130-220 ms ≈
-**6.4-8.4 s**, and 11 of 11 recorded stalls end at the exact moment a new view appears
-(`inst#2…#11`). So the owner is neither the watcher, nor the index, nor transcripts, nor paging, nor
-the flags, nor our carrier: it is **spawning children on the main thread × an abnormally slow process
-creation on this machine**.
+That concurrent run logged the silence after each click itself as `242/206/241/202/227/265 ms`, which also
+confirms §6: **an isolated instance never produces a seconds-long freeze**. So the arithmetic that "closed"
+the case - 30-45 spawns x 130-220 ms ≈ 6.4-8.4 s - was fake; both sides of that equation came from polluted
+samples.
 
-What stays open is only the second half - **why launching a process costs 35-550 ms here, varying 4x
-between two runs** - and it decides who fixes what. Both branches are separated by one 30-second
-command, run twice (nothing needs admin, nothing is installed):
+The three-branch table that used to sit here ("do launches fall back under ~30 ms once Command Code is
+quit?") has lost its premise and is removed. **What is genuinely missing now is two observations**, each
+with its price stated, your call:
 
-| If | Then | Action |
-| --- | --- | --- |
-| launches drop under ~30 ms once Command Code is quit | the cost is mostly the host's own spawn storm feeding itself (scanners/injection triggered repeatedly) | upstream report: "1 git poll per second + spawn on the main thread"; nothing for us to change locally |
-| launches stay above ~100 ms with the app quit | a local security/injection layer slows every process creation | exclusions / disable the injector - a gain well beyond this freeze: every IDE, npm and script gets faster |
-
-    .venv\Scripts\python.exe tools\measure_process_launch_cost.py
+1. **Profile the freeze as it happens**: one restart of your long-running instance with
+   `--inspect=127.0.0.1:9339` (it closes the window you have open), then
+   `.venv\Scripts\python.exe tools\run_host_flag_ab.py --main-profile --click` puts a real 6 seconds onto
+   functions.
+2. **Introduce the last untested variable**: one real agent turn actually streaming (it spends your quota).
+   I have never sent a message, so all nine "idle / clicks only" cells cannot claim to cover the path you
+   use the app on.
 
 ## 7. What is still open, and how to close it
 
@@ -265,9 +292,12 @@ each closable by a host start the user makes themselves (we never restart or dri
    `FLAGS inst=… pid=… on=DISABLE_FILE_WATCHER,DISABLE_FILE_INDEX` ([mod/index.ts:83](../mod/index.ts),
    pinned red/green). The previous A/B was void precisely because nobody could prove the flag arrived;
    from now on that does not depend on memory. Then note the clock when it freezes again (the carrier
-   writes `LOOP_STALL` anyway) and whether anything else was running: every historical stall falls in a
-   window where my own harness was running tests, node fixtures or 50 ms CIM sweeps, and within
-   15-70 s of a host restart.
+   writes `LOOP_STALL` anyway) and whether anything else was running. The correlation is real — every
+   stall I found overlaps a window in which my own harness was running tests, node fixtures or 50 ms CIM
+   sweeps, or falls 15-70 s after a host restart —
+   **but it must not be read backwards as "my harness causes the freeze"**: the user reported a
+   seconds-long freeze with the harness idle, and §5.5 has already shown that I pollute my own readings.
+   The correlation only says "easier for me to observe while I am running"; it fixes no direction.
 2. **Check which root the window carried**: `tools/isolate_host_freeze.py --label peek` prints
    `getCwd()`. Seconds-scale cost only becomes plausible for a giant root (see the extrapolation in §6).
 3. **Bisect the two remaining switches**: one start with only `CMD_DISABLE_AUTO_UPDATE=1` (the update
@@ -307,3 +337,8 @@ each closable by a host start the user makes themselves (we never restart or dri
    flashes when I start a chat". Hiding the window, or caching the probe, fixes it.
    Note: part of the flashing seen here also came from **our own** service and probe consoles, which is
    already fixed by `hidden_flags()` plus exclusive port ownership.
+6. **A row that survived this round's withdrawal**: even while idle the host starts 57 `git.exe` per
+   minute **from its main process**, and the CPU profile attributes 31 % of that window's main-thread self
+   time to `child_process.spawn`. It was **not** proven to cause the 6-8 s freeze (§6d), but "one git poll
+   per second on the main thread, via spawn" is worth re-evaluating on its own — a worker/thread-pool or a
+   configurable poll interval would cut main-thread occupancy on any machine.
