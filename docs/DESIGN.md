@@ -867,9 +867,11 @@
   `LaunchTests`/`ProbeTests`/`StartupLaunchTests`/锁测试。**那 1 条既有失败是 flaky**：同一份
   `test_mod_carrier` 在本轮连跑两次，第一次红、第二次绿——不是我改好的，也不是我改坏的。
 - **新增守卫**：`NoDebuggingPortLeftTests` 用文本扫描钉住"产品面（根目录脚本 + `app/*.py` +
-  `entry.py` + `mod/index.ts` + `app/web/*.js`）里不许出现 `--remote-debugging-address` 或
-  `--remote-debugging-port=0`，且 `app/inject.py` 不存在；`tools/` 显式排除。
-  红/绿：把 `--remote-debugging-port=0` 塞回任一入口即变红。
+  `entry.py` + `mod/index.ts` + `app/web/*.js`）里不许出现 `--remote-debugging-address` 与
+  `--remote-debugging-port=0`，且 `app/inject.py` 不存在。
+  **红/绿已实做**：把 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1` 塞回
+  `entry.py` ⇒ 该守卫立刻变红（offenders = `['entry.py']`），撤回后 181 项复绿。
+  `tools/` 显式排除在扫描之外。
 - **真机（已做，只读）**：`entry.py --status` 现场输出 `carrier: none`、`backend.reachable: true`
   （服务 PID 3540 自报）、`mod.present: true / alive: false / age_seconds: 1540.9` ——
   旧字段 `debug_port`/`inject_pid`/`launch_shortcut` 均已不在，宿主进程数 0 是当刻事实。
@@ -880,6 +882,22 @@
   `/api/backend` 的键里 `host_debug_port`/`injection` 消失、`carrier` 出现；
   `POST /api/quit` ⇒ 进程**自己**退到退出码 0，端口随之关闭，临时目录已删；
   `watchdog.log` 里确实落了"服务启动…widget=20"与"服务退出"两行。
+- **面板抽屉真渲染（已做，headless Edge，不碰你那份宿主）**：另起一份 demo 服务（18998）+
+  `check_widget.launch_browser()` 开无头浏览器，打开 `index.html` 的 设置 → 后端运行，读回的
+  DOM 是 `state=无载体`、`summary=宿主里没有新鲜的载体心跳…`、`carrier=未安装`、`heartbeat=--`、
+  `log=…服务启动：pid=… mode=demo url=http://127.0.0.1:18998/ widget=20`，
+  且 `backend-host-port` / `backend-attached` 两个旧节点**都已不存在** ⇒ 换字段这条在浏览器里真的成立，
+  不只是"标记里有这个 id"。
+  ⚠ 这条检查**第一次跑漏了一个浏览器树**：我把 `shutdown_browser(connection, process, profile)`
+  按位置传成了 `(debug_port, process, profile)`，异常又发生在 `finally` 里 ⇒ 后面的收尾整段没执行。
+  改正后复跑：跑前 msedge 计数 0、跑后 0，profile 目录与临时数据目录都清空，端口不再应答；
+  全机 `entry.py` 进程复查只剩**你自己那份** PID 3540。
+  **教训照旧是"调现成收尾函数必须核签名，别按位置猜"**。
+  ⚠ 顺带一条计数坑：用 `CommandLine -like '*--port*18998*'` 查"还剩几个我的服务"会**匹配到查询自己**
+  （bash/powershell/python 的命令行里就带着那串字）⇒ 判残留要问**端口是否应答**
+  （18998/18999 现在都是 `URLError`）加上按 `Name='python.exe' OR 'pythonw.exe'` 过滤后的进程表。
+
+
 - **待做（必须你操作，我不动你那份宿主与你的服务）**：
   1. 你现在跑着的服务（PID 3540）仍是**拆腿之前**的代码。换新码：
      `powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -Restart`
@@ -908,5 +926,6 @@
 - `a28d707` `[docs] Write the retirement down: one entry, one carrier, one port that is ours`
   （本节 §11 与 §2/§5/§7/§10 的改写都在这条里）
 - 后续文档补正：`5f32b35`（回填上面这几个 hash）、`666c44f`（修一条引号）、
-  `9785c60`（把 M-2 验收步骤里已不存在的脚本名换成现入口，并给冻结工装写明"端口要你自己带"）。
+  `9785c60`（把 M-2 验收步骤里已不存在的脚本名换成现入口，并给冻结工装写明"端口要你自己带"）、
+  `535d5c9`（再补三个漏记的 hash）。
 - 回滚点 `2a97ea1`（改名前的 master）。
