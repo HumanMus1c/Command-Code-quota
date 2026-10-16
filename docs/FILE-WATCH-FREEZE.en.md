@@ -7,21 +7,27 @@ This document supersedes four statements in `docs/MODS-INJECTION.md` §12–§13
 (see §5). One of them **withdraws a retraction I wrote earlier this round** — recorded here so nobody
 mistakes it for settled.
 
-Verdict in one line (**not located** - the previous "located" verdict was withdrawn late on 2026-10-16,
-see §6d): what survives is **phenomenology**. All 11/11 `LOOP_STALL`s of 6.4-8.6 s end exactly where a new
-`webContents` is born (`inst#2…#11`), and they were recorded on the user's long-running instance with
-`FLAGS … on=none`, no switch set at all. The renderer is clean (45.9 s idle out of 50 s), and the watcher
-subscription / recursive snapshot, the file index, transcript size, paging, the CMD_ switches and our own
-carrier were each eliminated by measurement.
+Verdict in one line (**not located**, but the prime suspect is now **machine load** - see §6e; the earlier
+"located" verdict was withdrawn late on 2026-10-16): what survives is **phenomenology**. All 28
+`LOOP_STALL` lines of 6.4-8.6 s belong to just 6 host processes, while six other processes that each opened
+3-11 views **never stalled once** - so "a new view" is a necessary condition, not the switch. The renderer
+is clean (45.9 s idle out of 50 s), and the watcher subscription / recursive snapshot, the file index,
+transcript size, paging, the CMD_ switches and our own carrier were each eliminated by measurement.
+**The newest cell is decisive (§6e)**: the user opened 10 views in 42 s on their own long-running instance
+with **zero** stalls, `factory_ms=0-1`, and a 25 s main-process window whose longest sample gap was 63 ms -
+with my harness stopped. Against that, all five stall bursts of instance 3204 fall inside windows where I
+was running isolated replicas concurrently, walking 400,000 entries and sweeping the process table every
+250-500 ms. **Leading hypothesis, unproven**: system-wide I/O/CPU contention stretches the host's
+serial-per-view main-process path.
 **Two pieces of evidence that were written into the verdict have since collapsed.** (a) "creating one
 process on this machine costs 35-550 ms" was **my own harness contaminating the reading** - a clean retest
 gives p50 20 ms / max 31 ms, and even during a concurrent burst of six new conversations the samples stayed
 at 18-26 ms, so process creation here is **healthy**. (b) The profile showing 31 % of the main thread's wall
 time inside `child_process.spawn` contained **zero stalls**, so it describes the host's idle behaviour
 (57 `git.exe` per minute - still worth reporting upstream) and is not a freeze marker. The arithmetic
-closure derived from (a) - "30-45 spawns x 130-220 ms = 6.4-8.4 s" - is void with it.
-**The only untested variable left** is a real agent turn actually streaming (costs the user quota), and a
-profile captured **during** a freeze on the user's long-running instance (needs one `--inspect` restart).
+closure derived from (a) - "30-45 spawns x 130-220 ms = 6.4-8.4 s" - is void with it. A third casualty:
+"every stall falls 15-70 s after a host restart" - recomputed per process, the latest came 87.8 minutes
+after start.
 
 ---
 
@@ -97,7 +103,9 @@ console hosts). Window 01:50:40–01:57:38 local.
 | `tools/trace_freeze_cdp.py` | The closing instrument: attaches through the debug port the host already opened, records a renderer CPU profile while the user creates a chat, ranks self time per function and reports the longest single gap between samples (a multi-second gap = the thread held inside that one call) |
 | `tools/isolate_host_freeze.py` | The harness behind the six cells in §6: starts an independent instance through `--user-data-dir` (its own debug port, `--flag` to carry exactly one switch, `--pre-click` to walk the first-run wizard, `--then-set-cwd` to switch roots), clicks New thread while a 20 ms CDP heartbeat measures **how long the window cannot answer**, then kills the instance by process tree and deletes the temp profile |
 
-| `tools/measure_process_launch_cost.py` | What one process creation costs on this machine (healthy: under 30 ms). Run it once with Command Code quit and once with the injector disabled - that single pair separates "upstream must fix it" from "local layer slows every launch". |
+| `tools/measure_process_launch_cost.py` | What one process creation costs on this machine (healthy: under 30 ms). Clean value 18-31 ms, p50 20 ms, and 18-26 ms during a concurrent spawn burst; the 35-550 ms I first recorded was my own harness polluting it (§6d). |
+| `tools/stall_history_by_instance.py` | Where the §6e table comes from: reads `mod.log` only, re-keys every stall to its host process and to the offset from that process's first log line. Re-runnable, so the numbers in this document are checkable. |
+| `tools/catch_freeze_profile.py` | Keeps the main-process profile chunk that covers a `LOOP_STALL` as it happens, and counts the trigger lines in the window so an empty window is never mistaken for a negative result (`--probe` is an 8 s self-test). |
 
 ## 5. Corrections (annotated in place in `MODS-INJECTION.md`)
 
@@ -282,22 +290,77 @@ with its price stated, your call:
    I have never sent a message, so all nine "idle / clicks only" cells cannot claim to cover the path you
    use the app on.
 
+**§6e reorders these two**: a live capture catches nothing while there is no freeze to catch, so the load
+A/B (cells B/C in §6e) comes first - it needs no quota, no restart, and controls the variables better than
+either item above, because it changes only the machine load inside one and the same instance.
+
+## 6e. The decisive cell: ten real gestures on a quiet machine, zero stalls (2026-10-16 18:43)
+
+All 28 `LOOP_STALL` lines in `mod.log` were re-keyed by "which host process they belong to, and how long
+after that process first logged they happened". Nobody had computed this table before (local times,
+instances with at least two views):
+
+| Host pid | boot | views | stalls | each stall, offset from that process's start |
+| --- | --- | --- | --- | --- |
+| 17376 | 10-15 18:01:56 | 7 | **0** | - |
+| 26732 | 10-15 19:04:27 | 6 | **0** | - |
+| 22088 | 10-15 21:51:10 | 6 | **0** | - |
+| 31268 | 10-15 23:17:30 | 4 | 5 | +4.9 / +6.9 / +7.7 / +12.0 / +15.6 min |
+| 30112 | 10-16 00:09:45 | 4 | 3 | +1.2 / +1.4 / +1.6 min |
+| 27392 | 10-16 00:59:54 | 3 | 2 | +0.6 / +1.8 min |
+| 3512 | 10-16 01:15:29 | 5 | 4 | +2.1 / +2.5 / +7.6 / +7.7 min |
+| 27712 | 10-16 01:41:46 | 4 | 4 | +0.2 / +0.5 / +1.1 min (plus one at +513 min, which was the laptop sleeping - now logged as `LOOP_IDLE`) |
+| 12208 | 10-16 10:45:35 | 8 | **0** | - |
+| 1156 | 10-16 16:07:52 | 3 | **0** | - |
+| 3204 | 10-16 16:23:49 | 11 | 10 | +0.2 / **+55.5 / +55.6 / +59.4 / +62.5 / +79.7 / +87.8** min |
+| 15468 | 10-16 16:47:25 | 5 | **0** | (isolated replica) |
+| **31820** | 10-16 17:55:41 | **11** | **0** | the user opened **10 views in 42 s** at 18:43:44→18:44:26, `factory_ms=0-1` |
+
+Three hard conclusions:
+
+1. **"Every stall falls 15-70 s after a host restart" is dead** - inside one and the same instance the
+   latest stall came **87.8 minutes** after start (the sentence in §6 is corrected in place).
+2. **View count does not predict stalls**: six instances opened 3-11 views each and never stalled, while
+   3204 stalled 10 times out of 11. So "a new view" is one necessary condition, not the switch.
+3. **The eras that stalled coincide with my own harness**: 3204's five bursts (17:19 / 17:23 / 17:26 /
+   17:43 / 17:51) fall exactly in windows where I was running isolated instances concurrently (four
+   renderer processes each), a 400,000-entry directory walk, and a 250-500 ms full-process CIM sweep.
+   31820's 10-views-in-42-seconds happened at 18:43, with my harness fully stopped since 18:42:13.
+
+**Leading hypothesis now (the sixth, still unproven)**: the freeze is **system-wide I/O/CPU contention**
+stretching the host's per-view path, where every new conversation awaits a serial chain of main-process
+work; on a quiet machine the same gesture costs under 300 ms. This also answers the user's original
+question - "why do I only hit front-end freezes in Command Code?" - because the host is one of the few
+programs here that asks its main process for git / index / watcher information *per view*, which is about
+the most contention-sensitive shape there is.
+
+The experiment that splits it is cheap and its controls are cleaner than any previous round - **same
+instance, same profile, same process with `--inspect` attached; only the machine load changes**:
+
+| Cell | Load | Gesture | Expectation |
+| --- | --- | --- | --- |
+| A (done) | harness idle | user opens/switches 10 views | 0 stalls - already measured |
+| B | a **bounded, named** load from me (400k-entry walk + two isolated replicas creating threads + a 250 ms CIM sweep) while the user opens/switches 10 more | user gesture | stalls return ⇒ hypothesis holds |
+| C | sampled alongside B: disk busy seconds, commit charge, hard faults per second | - | if it holds, names *which* resource is contended |
+
+B and C spend the user's I/O as well as their time, so they are asked for before being run; neither needs
+a restart, a flag, or a sent message.
+
 ## 7. What is still open, and how to close it
 
-Unproven: **which function owns the user's 6.5–8.6 s**. The six cells above exclude subscription,
-snapshot, realpath, git and the probe, and demote "the flags did it" to unproven. Three leads remain,
-each closable by a host start the user makes themselves (we never restart or drive the user's host):
+Unproven: **which function owns the user's 6.5-8.6 s**. The cells above exclude subscription, snapshot,
+realpath, git and the probe, and demote "the flags did it" to unproven. The leads below are all closable
+by a host start the user makes themselves (we never restart or drive the user's host):
 
 1. **Read the switches back first**: the carrier now writes one line per host process into `mod.log` -
    `FLAGS inst=… pid=… on=DISABLE_FILE_WATCHER,DISABLE_FILE_INDEX` ([mod/index.ts:83](../mod/index.ts),
    pinned red/green). The previous A/B was void precisely because nobody could prove the flag arrived;
    from now on that does not depend on memory. Then note the clock when it freezes again (the carrier
-   writes `LOOP_STALL` anyway) and whether anything else was running. The correlation is real — every
-   stall I found overlaps a window in which my own harness was running tests, node fixtures or 50 ms CIM
-   sweeps, or falls 15-70 s after a host restart —
-   **but it must not be read backwards as "my harness causes the freeze"**: the user reported a
-   seconds-long freeze with the harness idle, and §5.5 has already shown that I pollute my own readings.
-   The correlation only says "easier for me to observe while I am running"; it fixes no direction.
+   writes `LOOP_STALL` anyway) and whether anything else was running. The correlation is real - every
+   stall I found overlaps a window in which my own harness was running tests, node fixtures or CIM sweeps -
+   **but it must not be read backwards as "my harness causes the freeze"**: §6e now has a same-instance
+   contrast (10 views, harness idle, zero stalls), so the honest statement is "load is the leading
+   candidate and is testable", not "load is proven".
 2. **Check which root the window carried**: `tools/isolate_host_freeze.py --label peek` prints
    `getCwd()`. Seconds-scale cost only becomes plausible for a giant root (see the extrapolation in §6).
 3. **Bisect the two remaining switches**: one start with only `CMD_DISABLE_AUTO_UPDATE=1` (the update
