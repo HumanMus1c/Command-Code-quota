@@ -125,14 +125,28 @@ Two things are measured: **how long the window cannot answer** (a CDP `Runtime.e
 20 ms; CDP evaluates on the renderer's main thread, so the reply gap *is* the unresponsiveness), and
 **self time per function** from a CPU profile.
 
-| # | Condition | Root the app ended on | Worst renderer gap | Main-thread `LOOP_STALL` |
+| # | Condition that run | Root the app ended on | Worst renderer silence | Main-thread `LOOP_STALL` |
 | --- | --- | --- | --- | --- |
-| 1 | empty profile | none (first-run wizard) | — | — — the control is called **New thread**, and with no project there is nothing to watch |
-| 2 | all switches off | MoePlayer (5,726 entries) | **39 ms** | 0 |
-| 3 | switches off + `setCwd(WinWin)` | reverted by the app to MoePlayer | 231 ms | 0 — `setCwd` does not stick |
-| 4 | switches off **while** the full unittest suite and the node carrier fixture run | MoePlayer | 171 ms | 0 — the load cell did not reach seconds either |
-| 5 | switches off, `setCwd(home)` right after the click | reverted to MoePlayer | **772 / 744 / 675 ms** | 0 — the only near-seconds effect came from **switching roots**, not from creating a thread |
-| 6 | child sampling during cell 5 | — | 225 `Command Code.exe` + 1 `git.exe` sightings | 0 — no `cmd /c watchman` child |
+| 1 | empty profile, stopped on the first-run wizard | none | — | — |
+| 2 | all switches off, clicked New thread directly | MoePlayer (5,726 entries) | 211 ms | 0 |
+| 3 | switches off, `setCwd(WinWin)` before the click | reverted to MoePlayer | **39 ms** | 0 |
+| 4 | switches off, root untouched | MoePlayer | 231 / 218 ms | 0 |
+| 5 | switches off **while** the full unittest suite and the node carrier fixture run | MoePlayer | 171 ms | 0 |
+| 6 | switches off, `setCwd(home)` immediately after the click | reverted to MoePlayer | **772 / 744 / 675 ms** | 0 |
+
+Three readings without which this table gets misread:
+
+- The control is called **New thread**; in cell 1 there is no project root, so `startProjectWatch`
+  returns at `:20656` and no watch exists to measure.
+- **`setCwd` does not stick**: the app reverted to its own remembered project in cells 3 and 6, so all
+  six cells really measured the same root. A giant root could not be attached programmatically - that
+  needs the native "Open folder" dialog, which I did not click on the user's behalf.
+- Cell 2's heartbeat was unthrottled (~0.4 ms between pings, n=50299) while cells 3-6 used 20 ms, so
+  **211 ms vs 39 ms is not "it got faster"**. The only claim this table supports is: **every cell sits in
+  the hundreds-of-milliseconds range; none approaches the 6-8 seconds the user reported.**
+
+In the same window the instance's children were sampled once per second: only its own
+`Command Code.exe` (225 sightings) and **one `git.exe`** - no `cmd /c watchman` child.
 
 For "what would it cost to index the home directory if it ever became the root": one capped recursive
 enumeration on this machine took **26.6 s** for 59,989 directories and 340,012 files (13 unreadable
