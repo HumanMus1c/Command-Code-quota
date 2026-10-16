@@ -20,6 +20,10 @@
 因为我造的负载（磁盘忙 17%、页输入 13,000/s）比这台机器空闲时自己打出的峰值（24%、118,978/s、700 MB/s）还小**，
 自变量没推到预测失效的区间。用户选 **B4：到此收手**，不再加压；仪表（`FLAGS` / `LOOP_STALL` / `LOOP_IDLE` /
 `PAGE_SLOW`）留在载体里，下次自然发生时自己留证据。**当前状态：未定位，不复现，未修。**
+**2026-10-17 01:04 用户自己复测：又冻结了**，且他把终点指在输入框下方那行小字上（看板反而快）；同日补上三格仪表
+`STALL_RING` / `PROFILE` / 见证人尾巴（§6h），并把 `perf=on|off` 加进了 `FLAGS`。
+同轮又否证一条我自己刚立的假设：启动期 `ready-to-show → [thread-index] ready` 的慢态**不预测**冻结。
+**新仪表要用户重启宿主才生效，且宿主须带 `COMMANDCODE_DESKTOP_PERF=1`（已 `setx` 落盘）；实机验证：待做。**
 **两条曾经写进结论的证据已经塌了**：(a) "本机造一个进程要 35–550ms" 是**我自己的工装污染读数**——
 干净复测 p50=20ms、最坏 31ms，连并发跑 6 次新建会话的 spawn 风暴期间也只有 18–26ms，本机进程创建是**健康**的；
 (b) "主线程 31% 时间花在 `child_process.spawn`" 那段 profile 里**一次 stall 都没有**，所以它只是宿主的
@@ -353,21 +357,95 @@ B/C 格连摆两次都撞上**没人操作**：抓包器分别挂了 5.5 分钟�
 顺带一件到此为止都没被解释的事：**同一个实例**（pid 31820，同一 65 会话 profile）今天累计 **26 次视图挂载 0 次 stall**，
 而昨天到今天下午的 pid 3204 是 11 次视图 10 次 stall。差异既不在代码、不在旗标、不在转录大小、也不在我能造出的负载上。
 
+## 6h. 2026-10-17 01:04 复测：卡住的可见终点是输入框下方那行小字；三格仪表同日装上（A/B/C）
+
+**用户报的新事实**：双击启动后仍然冻结，他自己的判断是"看得出在等输入框下方 `Mod status: CCQ · 服务在推`
+那行小字，而看板加载很快"。这是第一次把 6–8 秒的阻塞与**屏幕上看得见的终点**连起来。
+
+### 根因分析（本轮推进到的位置）
+两份日志逐毫秒对齐（宿主 `main.log` 是本地时区，载体 `mod.log` 是 UTC，下表已换成本地）：
+
+| 本地时刻 | 事件 | 出处 |
+| --- | --- | --- |
+| 01:04:40.5 | `Command Code starting — v0.1.55` | 宿主 `main.log` |
+| 01:04:41.7 | `[startup] … main.ready-to-show +617ms (3338ms)` 窗口已可显示 | 宿主 `main.log` |
+| 01:04:49.25 | `[thread-index] ready (66 threads, seeded from already-populated)` | 宿主 `main.log` |
+| 01:04:49.42 | `FLAGS on=none` + `LOAD inst=37752#1 factory_ms=16`（第一个会话的 mod host 装载 ⇒ 小字第一次可写） | `mod.log` |
+| 01:04:49.52 | `INJECT ok`（读数条注入完成） | `mod.log` |
+| 01:04:54.02 | `SLAVE inst=37752#2` | `mod.log` |
+| 01:05:04.18 | **`LOOP_STALL ms=7219`** 主进程事件循环 7.2 秒不应答 | `mod.log` |
+| 01:05:04.29 | `SLAVE inst=37752#3` 新视图的小字才落地（晚 105ms） | `mod.log` |
+| 01:05:10.47 | `RELEASE` + `Command Code quitting` | 两份 |
+
+⇒ 用户的观察与仪表一致：小字行走的是 `setStatus → publishModStatus → IPC_PUSH.MOD_STATUS`，渲染层订阅时
+**电平重放**（见 `reference-commandcode-host-app` 10-15 那条），所以"小字还没出来"就是"主进程还没轮到"的人眼可读版本；
+看板快是应当的——它是独立窗口 + 本地 18927 服务，根本不排在宿主主线程那条队上。
+
+### 本轮新排除（都是当天实测）
+- **不是我们的载体**：`factory_ms=16`，且该进程**零** `TICK_SLOW` / `STAMP_SLOW` / `PAGE_SLOW`。
+- **不是注册根规模**：四个根最大 13,209 文件（WinWin）；本次挂的 `Make-GitHub-Great-Again` 6,932 文件
+  （含 5 个嵌套 `node_modules` 共 4,265 文件），暖态走树 0.5s。
+- **不是 git**：四个根 `git status` 各 180–245ms（`core.fsmonitor`/`untrackedcache` 都已为 true）。
+- **不是转录大小**：激活会话只有 136KB；13MB 那条在 WinWin，不在这次路径上。
+- **⚠ 我自己提出又自己否证的一条**：启动期 `ready-to-show → [thread-index] ready` 是双峰的（1.2–3.4s vs 6.1–7.5s），
+  我一度以为它就是冻结的另一面。把 27 次启动与 `mod.log` 配对后：**6.25s 慢启动开 7 个视图 0 次卡，1.73s 快启动 4 次卡**
+  ⇒ 启动慢**不预测**冻结，这条作废，不许再当线索引用。
+- 用户消息里写的 `v19` 也已核对：装的是 **v20**（manifest 10-16 16:54 构建，日志 `v=20`，`--mod-status` 无漂移）。
+
+### 修复计划 = 三格仪表（本轮只装仪表，不改任何行为）
+| 格 | 给出什么 | 代价 | 边界与失败模式 |
+| --- | --- | --- | --- |
+| A 见证人 | `LOOP_STALL` 行内追加 `witness main_cpu_ms=… of_wall_ms=… machine_busy=…% free_mb=…->… rss_mb=…->… electron_ws=… views=…` | 每 tick 一次 `process.cpuUsage()` + `os.cpus()` + `app.getAppMetrics()`，全是累计量差分；**不 spawn 子进程、不联网、不写页面** | `LOOP_IDLE`（休眠）故意不给见证——差分跨挂起就是说谎 |
+| B 宿主自带的 20ms 环 | `STALL_RING … interval_ms=20 max_lag_ms=… samples=… over_200ms=…`，分辨率是载体自己 2.5 秒的表达不到的 | 卡顿后**一次** `executeJavaScript` 调 `electronAPI.performanceSnapshot()`；要求宿主带 `COMMANDCODE_DESKTOP_PERF=1` 启动（本机已 `setx` 落盘） | 旗标关着就不写这行，改由每进程一次的 `FLAGS … perf=on/off` 说明"环本来就不存在"，避免静默缺席 |
+| C 一次性采样分析器 | `PROFILE stop=captured … top=[函数名@文件:行 Nms，取前 5 帧]`——**唯一能给函数名**的腿，走用户正常双击那条路，不需要调试端口 | V8 采样 2ms；只在"最近有视图挂载"的 45 秒窗内开着 | 每进程最多 3 次采集，`session.disconnect()` 放在 finally；拿不到就写 `PROFILE none captures=N window_left_ms=…`，不许静默 |
+
+**判据先写好**：`main_cpu_ms ≈ ms=` ⇒ 主进程自己在烧 CPU（那就读 C 的顶帧）；`main_cpu_ms ≈ 0` 而 `machine_busy` 也低
+⇒ 是同步等待（I/O 输入输出或 IPC 进程间通信往返），不是争抢；`machine_busy` 高且别的进程 `electron_ws` 暴涨
+⇒ 争抢成立，且知道抢的是谁。
+
+**观察者效应必须写清**：B 的旗标会给宿主主进程加一个宿主自己的 20ms 探针（50 次/秒），C 在挂窗内约 1–3% CPU。
+两者都是为拿归因而付的成本，读数时**不能当零负载基线**。
+
+### 效果验证
+- 工装（这个项目的"编译"格）：`node tools/check_mod_carrier.mjs` **37/37 通过**，其中本轮新增 5 条断言
+  （见证人数值成对、`electron_ws=tab:215MB+gpu:90MB`、环读回 `max_lag_ms=6980`、旗标关时不许写环行、顶帧存在）。
+- 单测：`.venv\Scripts\python.exe -m unittest discover -s tests -t .` **188 项 OK**；`tests.test_mod_carrier` **21 项 OK**
+  （新增 `StallWitnessTests` 7 条）。0 警告 0 失败。
+- 红绿对照（每条变异跑完即复原，最后复跑全绿）：删见证人尾巴 ⇒ 2 条 FAIL；把环判据改坏 ⇒ 环读回 FAIL；
+  删 `stopProfiler("captured")` ⇒ PROFILE FAIL；FLAGS 去掉 `perf=` ⇒ 2 条 FAIL。
+- 安装核对：`entry.py --install-mod` ⇒ `action=updated`，`--mod-status` ⇒ `payload_matches_source=true`、
+  `widget_version=20`（**没升版本 ⇒ 不必重启服务**，开着的那块板子不会被自己的版本守卫拒收）。
+- **实机：待做**。mod 只在宿主启动时被读一次，`setx` 也只在**新进程**里生效 ⇒ 这两格都要用户重启宿主才算落地。
+
+### 读回与撤销
+- 下次复现后读回：`grep -a -E "FLAGS|LOOP_STALL|STALL_RING|PROFILE" "$LOCALAPPDATA/CommandCodeQuota/mod.log" | tail -20`
+  （或 `.venv\Scripts\python.exe tools\stall_history_by_instance.py` 重算历史 stall 分布）。
+- 撤销 B：`reg delete "HKCU\Environment" /v COMMANDCODE_DESKTOP_PERF /f`。
+- 撤销 A/C：`git revert 39a774e` 后重新 `--install-mod` 并重启宿主。
+- 改动前检查点：`539e791`（工作树当时干净）；精确回滚 `git reset --hard 539e791`。
+
+### 本轮总结
+用户那句"在等输入框下方的小字"把主进程阻塞变成了肉眼可见的终点，并顺带把载体日志与宿主 `[startup]` 链第一次
+对齐到毫秒；代价是又否证了我自己刚立的一条假设（启动慢度）。冻结本身**仍未定位、未修**，
+但现在有三格互不相干的仪表盯着同一次卡顿：谁在烧 CPU、宿主自己的 20ms 时间轴、以及函数名。
+
+### commit 提交记录
+- `39a774e` `[diag] Explain a freeze instead of only timing it`（A/B/C 三格 + 工装 5 条断言 + `StallWitnessTests` 7 条）
+
 ## 7. 还差什么，以及怎么关掉它
 
 未证：**用户那 6.5–8.6 秒究竟在哪个函数里**。上面六格已经把"订阅/快照/realpath/git/探针"全部排除，
 并把"旗标是原因"降级为未证。剩下三个可查方向，都能由用户自己启动一次宿主完成（我们不碰、不重启用户正在用的宿主）：
 
 1. **先读回旗标本身**：载体现在每个宿主进程启动时往 `mod.log` 写一行
-   `FLAGS inst=… pid=… on=DISABLE_FILE_WATCHER,DISABLE_FILE_INDEX`（[mod/index.ts:83](../mod/index.ts) 起，红绿已钉）。
+   `FLAGS inst=… pid=… on=<生效的 CMD_ 开关> perf=on/off`（[mod/index.ts:183](../mod/index.ts) 起，红绿已钉；
+   `perf=` 是 2026-10-17 加的第 6 格，它决定 20ms 滞后环是否存在）。
    上一轮 A/B 作废就是因为没人能证明旗标真的带上了；以后不用靠记忆。
-   下次卡住时记下几点几分（`LOOP_STALL` 会自动留数），同时说一声"当时有没有别的程序在跑"。
-   相关性确实存在（我查到的 stall 时段全部重叠在我跑测试/夹具/CIM 采样 + 走树的窗口里），
-   **但这句不能反着读成"冻结是我造成的"**：§6e 现在有了同实例对照（同一进程、同一 profile，工装静默时
-   42 秒内 10 个视图、0 次 stall），所以诚实的表述是"**负载是头号嫌疑且可以测**"，不是"负载已证明"。
-   另外"重启后 15–70 秒"那半句已作废（最晚一次距启动 87.8 分钟）。
+   **2026-10-17 之后这一格已经有仪表代劳**：卡住的时刻不必再靠手记，`LOOP_STALL` 行自带见证人、
+   `STALL_RING` 给宿主自己的 20ms 轴、`PROFILE` 给函数名（判据见 §6h）。
 2. **看那时窗口挂的是哪个根**：`.venv\Scripts\python.exe tools\isolate_host_freeze.py --label peek`
-   会打印 `getCwd()`；若根是主目录或某个巨型仓库，索引/监视的量级才可能达到秒级（见 §6 折算）。
+   会打印 `getCwd()`。**但这条的假设已在 §6h 被实测削弱**：四个注册根最大 13,209 文件、暖态走树 0.5s、
+   `git status` 180–245ms，都凑不出 6–8 秒；只有根是主目录规模时才值得再看。
 3. **二分剩下两个旗标**：只带 `CMD_DISABLE_AUTO_UPDATE=1` 起一次（自动更新窗口与多条 stall 同秒），
    再只带 `CMD_DISABLE_FILE_INDEX=1` 起一次；每格用
    `.venv\Scripts\python.exe tools\trace_freeze_cdp.py --seconds 14` 录渲染层 profile。
@@ -393,8 +471,12 @@ B/C 格连摆两次都撞上**没人操作**：抓包器分别挂了 5.5 分钟�
    形态即可。
 3. `enableFastGitStatus` 会往**用户的仓库**写 `core.fsmonitor` / `core.untrackedcache`，
    且不受文件监视旗标控制；这是持久副作用，值得在文档里说明或默认关闭。
-4. 自带的 `--desktop-perf` 事件循环滞后环（20ms）没有对外读取通道（`performance-snapshot` 只对渲染层开放），
-   建议在日志里周期性落盘，用户就能自己交出证据。
+4. 自带的 `--desktop-perf` 事件循环滞后环（20ms、6000 样本＝两分钟）**有**对外通道：
+   preload 暴露了 `electronAPI.performanceSnapshot()`（`out/preload/index.js`，主进程侧 handler
+   `registerAppStateIpc` → `getMainPerformanceSnapshot()`）。⚠ 本条原先写成"没有对外读取通道"，
+   那句是错的，2026-10-17 已用真 bundle 核对并改为此处描述。真正的缺口是两点：
+   ①**旗标关着就没有环**（返回 `enabled:false` 且不带 `eventLoopLag`），②**只在渲染层要时才现算**，
+   不周期性落盘。建议：默认保留滞后环并周期性写进 `main.log`，用户就能自己交出"几点几分卡了多久"的证据。
 5. watchman 后端探测走 `popen` ⇒ Windows 上是**未隐藏控制台的** `cmd.exe /c watchman …`
    （实测父进程＝宿主主进程，每次新建会话一条，失败也要 106–138ms）。在没装 watchman 的机器上，
    这就是"新建对话闪一下一个小窗口"的来源；改成隐藏窗口或缓存探测结果即可。

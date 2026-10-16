@@ -422,6 +422,92 @@ profile) accumulated **26 view attachments today with zero stalls**, while pid 3
 afternoon stalled 10 times out of 11. The difference is not in the code, not in the flags, not in transcript
 size - and not in any load I was able to produce.
 
+## 6h. 2026-10-17 01:04 retest: the visible end point of the freeze is the status row under the composer, and three gauges went in the same day
+
+**The user's new fact**: after a double-click start it still froze, and their own reading was "you can see it is
+waiting for the little `Mod status: CCQ · 服务在推` row under the input box, while the board loads fast". That is
+the first time the 6-8 s block has a **marker a person can see on screen**.
+
+### Root-cause analysis (where this round got to)
+The two logs line up to the millisecond (host `main.log` is local, carrier `mod.log` is UTC; local below):
+
+| Local | Event | Source |
+| --- | --- | --- |
+| 01:04:40.5 | `Command Code starting — v0.1.55` | host `main.log` |
+| 01:04:41.7 | `[startup] … main.ready-to-show +617ms (3338ms)` - window is showable | host `main.log` |
+| 01:04:49.25 | `[thread-index] ready (66 threads…)` | host `main.log` |
+| 01:04:49.42 | `FLAGS on=none` + `LOAD inst=37752#1 factory_ms=16` (first session's mod host ⇒ the row becomes writable) | `mod.log` |
+| 01:04:49.52 | `INJECT ok` (readout mounted) | `mod.log` |
+| 01:04:54.02 | `SLAVE inst=37752#2` | `mod.log` |
+| 01:05:04.18 | **`LOOP_STALL ms=7219`** - the main process did not answer for 7.2 s | `mod.log` |
+| 01:05:04.29 | `SLAVE inst=37752#3` - the new view's row lands 105 ms later | `mod.log` |
+| 01:05:10.47 | `RELEASE` + `Command Code quitting` | both |
+
+The status row travels `setStatus → publishModStatus → IPC_PUSH.MOD_STATUS` and is replayed level-triggered on
+subscribe, so "the row has not appeared yet" is a human-readable form of "the main process has not reached it".
+The board being fast is expected: it is a separate window over the local 18927 service and never queues behind
+the host's main thread.
+
+### Excluded this round (all measured today)
+- **Not our carrier**: `factory_ms=16`, and that process logged **zero** `TICK_SLOW` / `STAMP_SLOW` / `PAGE_SLOW`.
+- **Not the registered roots**: largest is 13,209 files (WinWin); the one mounted today, Make-GitHub-Great-Again,
+  has 6,932 files (5 nested `node_modules`, 4,265 files inside them) and walks in 0.5 s warm.
+- **Not git**: `git status` is 180-245 ms per root (with `core.fsmonitor` and `untrackedcache` already on).
+- **Not transcript size**: the active session is 136 KB; the 13 MB one lives in WinWin, off this path.
+- **⚠ A hypothesis I raised and then killed myself**: the startup gap `ready-to-show → [thread-index] ready`
+  is bimodal (1.2-3.4 s vs 6.1-7.5 s) and I took it for the freeze's other face. Pairing 27 launches against
+  `mod.log`: a 6.25 s slow start opened 7 views with **zero stalls**, a 1.73 s fast start had **4 stalls**
+  ⇒ slow startup does **not** predict the freeze; the idea is withdrawn, do not cite it as a lead.
+- The `v19` in the user's message was checked too: what is installed is **v20** (manifest built 10-16 16:54,
+  log says `v=20`, `--mod-status` reports no drift).
+
+### The plan = three gauges (this round installs instruments and changes no behaviour)
+| Gauge | What it adds | Cost | Bounds and failure modes |
+| --- | --- | --- | --- |
+| A witness | appends to the `LOOP_STALL` line: `witness main_cpu_ms=… of_wall_ms=… machine_busy=…% free_mb=…->… rss_mb=…->… electron_ws=… views=…` | one `process.cpuUsage()` + `os.cpus()` + `app.getAppMetrics()` per tick, all cumulative diffs; **no spawn, no network, no page write** | `LOOP_IDLE` (suspend) deliberately gets no witness - a diff across a sleep is a lie |
+| B the host's own 20 ms ring | `STALL_RING … interval_ms=20 max_lag_ms=… samples=… over_200ms=…`, resolution the carrier's 2.5 s clock cannot reach | **one** `executeJavaScript` calling `electronAPI.performanceSnapshot()` after a stall; requires the host to start with `COMMANDCODE_DESKTOP_PERF=1` (set on this machine via `setx`) | with the switch off the line is not written at all; the once-per-process `FLAGS … perf=on/off` says "the ring never existed" instead of leaving a silent absence |
+| C one-shot sampling profiler | `PROFILE stop=captured … top=[fn@file:line Nms\|…]` - the **only** leg that names a function, and it runs on the plain double-click path with no debugging port | V8 sampling at 2 ms, opened only inside a 45 s window that every mount re-arms | at most 3 captures per process; `session.disconnect()` in `finally`; when nothing was armed it writes `PROFILE none captures=N window_left_ms=…` rather than staying quiet |
+
+**Judgement written down in advance**: `main_cpu_ms ≈ ms` ⇒ the main process was burning CPU (read C's top frame);
+`main_cpu_ms ≈ 0` with low `machine_busy` ⇒ a synchronous wait (I/O or an IPC round trip), not contention;
+high `machine_busy` with another Electron process ballooning `electron_ws` ⇒ contention, and it names who.
+
+**Observer effect, stated plainly**: the B switch adds the host's own 20 ms probe (50/s) to its main process and C
+costs roughly 1-3% CPU while armed. Both are paid for attribution - neither reading may be treated as a
+zero-load baseline.
+
+### Verification
+- Fixture (this project's "compile" cell): `node tools/check_mod_carrier.mjs` **37/37**, of which 5 assertions are
+  new (witness fields paired, `electron_ws=tab:215MB+gpu:90MB`, ring read back with `max_lag_ms=6980`, no ring
+  line while the switch is off, and a named top frame present).
+- Unit tests: `.venv\Scripts\python.exe -m unittest discover -s tests -t .` **188 OK**; `tests.test_mod_carrier`
+  **21 OK** (new `StallWitnessTests`, 7 cases). No warnings, no failures.
+- Red/green: deleting the witness tail ⇒ 2 FAILs; breaking the ring gate ⇒ ring FAIL; deleting
+  `stopProfiler("captured")` ⇒ PROFILE FAIL; dropping `perf=` from FLAGS ⇒ 2 FAILs. Each mutation was reverted and
+  the run re-greened.
+- Install check: `entry.py --install-mod` ⇒ `action=updated`; `--mod-status` ⇒ `payload_matches_source=true`,
+  `widget_version=20` (**no version bump, so the service does not need a restart** - an open board would not be
+  rejected by its own version guard).
+- **On the real machine: still to do.** The host reads `~/.commandcode/mods` only at start and `setx` only reaches
+  new processes, so both cells land on the user's next host restart.
+
+### Reading it back and undoing it
+- After the next freeze: `grep -a -E "FLAGS|LOOP_STALL|STALL_RING|PROFILE" "$LOCALAPPDATA/CommandCodeQuota/mod.log" | tail -20`,
+  or recompute history with `.venv\Scripts\python.exe tools\stall_history_by_instance.py`.
+- Undo B: `reg delete "HKCU\Environment" /v COMMANDCODE_DESKTOP_PERF /f`.
+- Undo A/C: `git revert 39a774e`, re-run `--install-mod`, restart the host.
+- Pre-change checkpoint: `539e791` (tree was clean); exact rollback `git reset --hard 539e791`.
+
+### Summary of the round
+The single sentence "it is waiting for the little row under the composer" turned a main-process block into
+something visible on screen, and for the first time let the carrier log and the host's `[startup]` chain be aligned
+to the millisecond - at the price of killing a hypothesis I had just raised. The freeze is **still unfound and
+unfixed**, but three independent gauges now watch the same stall: who burned CPU, the host's own 20 ms timeline,
+and the function name.
+
+### Commits
+- `39a774e` `[diag] Explain a freeze instead of only timing it` (gauges A/B/C, 5 fixture assertions, 7 carrier tests)
+
 ## 7. What is still open, and how to close it
 
 Unproven: **which function owns the user's 6.5-8.6 s**. The cells above exclude subscription, snapshot,
@@ -429,16 +515,21 @@ realpath, git and the probe, and demote "the flags did it" to unproven. The lead
 by a host start the user makes themselves (we never restart or drive the user's host):
 
 1. **Read the switches back first**: the carrier now writes one line per host process into `mod.log` -
-   `FLAGS inst=… pid=… on=DISABLE_FILE_WATCHER,DISABLE_FILE_INDEX` ([mod/index.ts:83](../mod/index.ts),
-   pinned red/green). The previous A/B was void precisely because nobody could prove the flag arrived;
-   from now on that does not depend on memory. Then note the clock when it freezes again (the carrier
-   writes `LOOP_STALL` anyway) and whether anything else was running. The correlation is real - every
-   stall I found overlaps a window in which my own harness was running tests, node fixtures or CIM sweeps -
-   **but it must not be read backwards as "my harness causes the freeze"**: §6e now has a same-instance
-   contrast (10 views, harness idle, zero stalls), so the honest statement is "load is the leading
-   candidate and is testable", not "load is proven".
+   `FLAGS inst=… pid=… on=<which CMD_ switches were in effect> perf=on|off`
+   ([mod/index.ts:183](../mod/index.ts), pinned red/green; the `perf=` field is the sixth cell, added 2026-10-17,
+   and it decides whether the 20 ms ring exists at all). The previous A/B was void precisely because nobody could
+   prove the flag arrived; from now on that does not depend on memory.
+   **Since §6h the clock no longer has to be written down by hand either**: the `LOOP_STALL` line carries its own
+   witness, `STALL_RING` hands over the host's 20 ms timeline and `PROFILE` names the function.
+   The correlation is still real - every stall I found overlaps a window in which my own harness was running
+   tests, node fixtures or CIM sweeps - **but it must not be read backwards as "my harness causes the freeze"**:
+   §6e has a same-instance contrast (10 views, harness idle, zero stalls), so the honest statement is "load is the
+   leading candidate and is testable", not "load is proven". The "15-70 s after a restart" half-sentence is
+   withdrawn (the latest stall came 87.8 minutes after start).
 2. **Check which root the window carried**: `tools/isolate_host_freeze.py --label peek` prints
-   `getCwd()`. Seconds-scale cost only becomes plausible for a giant root (see the extrapolation in §6).
+   `getCwd()`. **§6h weakened this lead**: the four registered roots are at most 13,209 files, a warm walk costs
+   0.5 s and `git status` costs 180-245 ms, so none of them reaches seconds unless the root really is
+   home-directory scale.
 3. **Bisect the two remaining switches**: one start with only `CMD_DISABLE_AUTO_UPDATE=1` (the update
    window shares seconds with several stalls), one with only `CMD_DISABLE_FILE_INDEX=1`, recording the
    renderer each time with `.venv\Scripts\python.exe tools\trace_freeze_cdp.py --seconds 14`.
@@ -467,9 +558,13 @@ by a host start the user makes themselves (we never restart or drive the user's 
 3. `enableFastGitStatus` writes `core.fsmonitor` / `core.untrackedcache` **into the user's repositories**
    and is not covered by the file-watcher flags. That is a persistent side effect and deserves either a
    documented default-off or an opt-in.
-4. The bundled `--desktop-perf` 20 ms event-loop lag ring has no external reader (`performance-snapshot`
-   is exposed only to the renderer). Periodically flushing it to the log would let users hand over
-   evidence themselves.
+4. The bundled `--desktop-perf` 20 ms event-loop lag ring (6,000 samples = two minutes) **does** have an
+   external reader: the preload exposes `electronAPI.performanceSnapshot()` (main-side handler
+   `registerAppStateIpc` → `getMainPerformanceSnapshot()`). ⚠ This point previously claimed the opposite and
+   was wrong; corrected on 2026-10-17 after reading the installed bundle. The real gaps are (a) no ring at
+   all when the switch is off - the snapshot then returns `enabled:false` with no `eventLoopLag` - and (b) it
+   is only computed when a renderer asks, never flushed. Keep the ring by default and write it to `main.log`
+   periodically, so a user can hand over "what froze, when, for how long" without any tooling.
 5. The watchman backend probe goes through `popen`, which on Windows means **an unhidden**
    `cmd.exe /c watchman …` (measured: parent = the host's main process, one per new chat, 106–138 ms even
    though it fails on a machine without watchman). On such a machine that is the "small window that
