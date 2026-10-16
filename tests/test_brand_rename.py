@@ -32,10 +32,10 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     "tools/check_widget.py": ("goat-widget-harness", "goat-height-trace", "goat-"),
     "uninstall.ps1": ("GOATGaugeWatchdog",),               # anchor for the legacy Run value
     "install.ps1": ("GOATGaugeWatchdog",),                  # reports the leftover under its real name
-    "start-readout.ps1": ("GOATGAUGE_",),                   # the log dir must honour the alias too
+    "open-panel.ps1": ("GOATGAUGE_",),                      # the log dir must honour the alias too
 }
 CODE_ROOTS = ("app", "tools")
-CODE_FILES = ("entry.py", "install.ps1", "uninstall.ps1", "start-readout.ps1", "quota-launch.cmd")
+CODE_FILES = ("entry.py", "install.ps1", "uninstall.ps1", "open-panel.ps1", "panel-window.cmd")
 
 
 class RetiredNameSweepTests(unittest.TestCase):

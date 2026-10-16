@@ -26,8 +26,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from app.inject import CdpConnection, InjectError  # noqa: E402
+# The DevTools client lives with the rigs now: the product stopped attaching to a
+# debugging port when the CDP leg was retired (docs/DESIGN.md §11).
+from host_cdp import CdpConnection, InjectError  # noqa: E402
 
 BROWSERS = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
