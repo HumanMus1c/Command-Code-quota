@@ -625,6 +625,9 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 > 仍然成立的部分：载体侧清白（`factory_ms=0–1`）、忽略名单只挡顶层而嵌套 `node_modules` 与
 > `.commandcode/` 都会被监视（行为学实测）、宿主会把 `core.fsmonitor` 写进用户的仓库、
 > `get-sockname` 字符串只在 `watcher.node` 里。
+> **2026-10-16 四次补充**：在用户**自己的实例**上去掉全部旗标（载体自报 `FLAGS … on=none`）复测，
+> 普通根 214/42/42/41ms、最大根 WinWin（15,797 条）36/37ms，主进程 stall 为 0
+> ⇒ 监视与索引这条路径被正面否证，见 `FILE-WATCH-FREEZE.zh.md` §6b。
 
 ### 13.1 结论
 

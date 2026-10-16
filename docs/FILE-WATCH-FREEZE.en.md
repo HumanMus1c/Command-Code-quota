@@ -159,6 +159,35 @@ The host's own `main.log` (recovered from the seeded copy) adds one more lead: s
 `updater checking → up-to-date`; the 01:00:32 stall falls in the 01:00:21→01:00:33 window), and
 **every stall falls within 15–70 s of a host restart**.
 
+## 6b. Two cells with the switches removed, in **the user's own instance** (decisive)
+
+`tools/run_host_flag_ab.py` first checks that no agent turn is in flight (no `node/git/bash/rg` under the
+host tree), then closes the running instance with `taskkill` *without* `/F` — WM_CLOSE, the app's own quit
+path — relaunches it with every `CMD_/CC_` variable stripped and a debugging port on the command line
+(the shortcut is untouched), measures, and **leaves the instance running**.
+
+The proof that the flags really were absent comes from the carrier itself, not from memory:
+
+```
+[2026-10-16T08:07:52.402Z] FLAGS inst=1156#1 pid=1156 on=none
+```
+
+`on=none` means file watcher, file index, auto-update, realpath cache and fsmonitor were **all enabled**.
+
+| Cell | Project root | Root size | Worst renderer silence per new thread | Main-thread stall |
+| --- | --- | --- | --- | --- |
+| A | antigrative-dashboard (the session starts on the home dir, lands here on the first click) | 723 entries | 214 / 42 / 42 / 41 ms | 0 |
+| B | **WinWin** (sidebar project switch, confirmed by `getCwd()`) | **15,797 entries** | 36 / 37 ms | 0 |
+
+CPU profiles agree: longest single sample gap 84 ms (A) and 37 ms (B); no function exceeds 50 ms of self
+time anywhere.
+
+⇒ Six isolated cells plus two real-instance cells, all with the switches **off**, never reproduce a
+seconds-long stall - including on the biggest root the user actually works in.
+"The watcher/index freezes new chats" is now **positively disproved on the user's own instance**. The one
+thing still unexplained is what starved the host during those 17 recorded stalls, and every one of them
+falls inside a window where my own harness was running.
+
 ## 7. What is still open, and how to close it
 
 Unproven: **which function owns the user's 6.5–8.6 s**. The six cells above exclude subscription,
