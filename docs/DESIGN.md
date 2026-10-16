@@ -1,8 +1,12 @@
 # Command Code Quota × Command Code 宿主适配设计规范
 
-本规范只覆盖**注入到 Command Code 桌面应用的读数条**这一种形态。独立 Web 面板（`app/web/index.html`、
-`app.js`、`manifest.webmanifest`、`sw.js`、`app/chrome_mode.py`）已按 2026-10-11 的决定废弃，
-不得在新代码里重新引入对它们的依赖。
+本规范覆盖**注入到 Command Code 桌面应用的读数条**与**本机服务/面板**两块。
+
+形态决定（2026-10-11）曾把独立 Web 面板（`app/web/index.html`、`app.js`、`manifest.webmanifest`、
+`sw.js`、`app/chrome_mode.py`）判为废弃。**2026-10-16 改判并落地**：独立面板窗口是本项目**唯一的手动
+入口**（`panel-window.cmd` → `open-panel.ps1`），读数条由宿主自己加载的 mod 挂载；Chrome 凭据模式
+（`app/chrome_mode.py`，9333）作为**浏览器会话捕获**保留，不再是日常入口。同一天拆掉了宿主的
+`--remote-debugging-port` 那条腿（本文 §5 与 `docs/MODS-INJECTION.md` §14）。
 
 格式约定：每条结论后标注 **\[实测\]**（本机命令/文件读取直接得出）、**\[静态\]**（读宿主构建产物推断）、
 **\[未验证\]**（尚无真机证据，禁止据此报告"跑通"）。
@@ -29,7 +33,7 @@
 | **官方状态行（`cmd.ui.setStatus`）实测边界** | `cmd.ui.capabilities` 在桌面端 = `{"status":true}`；渲染层活跃 chunk `workspace-screen-kFWYEgxD.js` 有 `<div data-mod-status>`（`flex h-5 text-[12px] text-ink-subtle`，段间 `·`，`title` 汇总），主进程 `watchModStatus`（`out/main/index.js:13015`）经 IPC `cmd:push:mod-status` 推送、文本先过 `plainModText` **剥掉 ANSI** ⇒ 无颜色、无自定义样式。实测**约 1.5 s 后**才上屏（t=0 读到 0 行）；**一个 mod 名只占一段、后来者覆盖**（同进程 8 个实例，屏上仅 `CCQ inst=8` 一段，用户截图确认）⇒ 只能当"mod 活着"的单行兜底，**不能**当多指标读数条 | \[实测\] |
 | **Mods 的三条纪律性坑** | ① 新会话里 mod 工厂**先于 composer 挂载**执行（一次 `composer:0`、注入被 skip）⇒ 必须带等待/重试，不能假设锚点已在。② 每个会话一个实例 ⇒ 同进程 N 份工厂执行与 N 套定时器 ⇒ 运行时必须**选主/单飞**。③ `createRequire(import.meta.url)("electron")` **不在文档承诺的 `cmd.*` 契约内**（`ModApi` 自称 Experimental），属装载器实现细节：更新可能换掉 jiti 配置或加沙箱把它断掉，届时只剩官方面 | \[实测\] |
 | 数据桥 | `window.electronAPI`：`accountOverview(options)` / `sessionStats(sessionId)` / `sessionContextBreakdown(sessionId)` / `getAppState()`，通道名 `account-overview`/`session-stats`/`session-context-breakdown` | `out/preload/index.js`、`out/main/index.js` \[静态\]，方法均可调用 \[实测\] |
-| **接口信封** | 每次调用返回的是信封而不是裸对象：`accountOverview → {success, overview}`、`getAppState → {success, state}`、`sessionStats → {success, stats}`、失败为 `{success:false, error:string}`。**不剥壳就恒得 undefined** | `--probe` 真机回读 \[实测\] |
+| **接口信封** | 每次调用返回的是信封而不是裸对象：`accountOverview → {success, overview}`、`getAppState → {success, state}`、`sessionStats → {success, stats}`、失败为 `{success:false, error:string}`。**不剥壳就恒得 undefined** | 真机回读 \[实测\]；工具现在是 `tools/probe_host_bridge.py`（原先是 `entry.py --probe`，随端口腿撤除搬进工装，需要你自己带端口起宿主） |
 | `overview` 字段 | `user{id,name,email,userName,org?}` · `identity{kind,name,login,image}` · `credits{monthlyCredits,purchasedCredits,freeCredits,belowThreshold,creditThreshold,availableCredits?}` · `subscription{planId,status,currentPeriodStart,currentPeriodEnd}` · `usage{totalCount,completedCount,failedCount,totalTokens,totalTokensIn,totalTokensOut,totalCredits,totalCost,averageCost,successRate,models[]}` · `windowLimits{limited,exceeded,fiveHour{used,cap,exceeded,resetAt:number(ms)},weekly{同}}` | \[实测\] |
 | `stats` 字段 | `sessionStats(threadId) → {branches:number, messages:number, contextUsage{current,limit}, tokens{input,output,cacheRead,cacheWrite}}` ⇒ **没有任何时长或时间戳字段**，命中率可由 `cacheRead/(input+cacheRead)` 算，tok/s 与 cr/h **不能由单次宿主调用得出** | \[实测\] |
 | `sessionContextBreakdown` | 对当前活动线程返回 `{success:false, error:string}` ⇒ 不可依赖 | \[实测，仅此一线程\] |
@@ -50,13 +54,19 @@
 
 ## 2. 注入边界
 
-- **N-1 唯一通道是 CDP（Chrome DevTools Protocol，浏览器调试协议）运行时注入**：`Page.addScriptToEvaluateOnNewDocument`
-  + `Runtime.evaluate`。页面 CSP 的 `script-src 'self' + hash` 会拒绝注入的 `<script>` 元素，但 CDP 求值不受页面 CSP 约束。
+- **N-1 唯一通道是宿主自己加载的 mod（2026-10-16 改）**：`~/.commandcode/mods/ccq-gauge/` 由宿主主进程的
+  `preloadMods`/`loadMods` 装载，mod 内用 `createRequire(import.meta.url)("electron")` 拿到
+  `BrowserWindow`，对渲染进程 `executeJavaScript`。**页面 CSP 的 `script-src 'self' + hash` 会拒绝注入的
+  `<script>` 元素**，而主进程求值不受页面 CSP 约束——这一点和旧的 CDP 通道同理，但**不再需要宿主开端口**。
+  ~~原来的 N-1 是"唯一通道是 CDP 运行时注入（`Page.addScriptToEvaluateOnNewDocument` + `Runtime.evaluate`）"~~，
+  那条腿已于 2026-10-16 拆除（§11），Mods 面在 0.1.54 实测可用后一直是主路。
 - **N-2 永不修改宿主安装目录，也永不修改宿主 CSP。** 上游 Antigrative Dashboard 曾保留这条路
   （`compat/patch-loader.py` 写 `APP.write_bytes`），今天已降级为显式 `--legacy-loader`、硬锁单一宿主版本、
   且**默认安装会主动回滚该补丁**。这条路会把插件绑死在宿主的一个版本号上。本机还额外需要 UAC 提权（§1 ACL）。
 - **N-3 挂载守卫按 protocol 而不是 origin 比较。** `file://` 文档的 `location.origin` 是 `"null"`，
-  按 origin 比较会既不挂载又零报错（`app/inject.py:66-79` 的 `origin_of()` 已按此实现）。
+  按 origin 比较会既不挂载又零报错。这条现在归载体（`mod/index.ts` 的目标筛选与
+  `tools/host_cdp.py:origin_of` 仍按此实现），产品注入腿拆除后它不再是运行时代码，但**仍是读宿主页面时必须
+  知道的性质**。
 - **N-4 全页只允许一份读数条**，且必须在 open Shadow DOM 内（`widget.js:851` `attachShadow({mode:"open"})`）。
   样式走 `style.textContent`（`style-src` 已允许 `'unsafe-inline'`），不注入宿主 `<head>`。
   **"一份"的判据是闭包所有权，不是节点存在性**：每个闭包只允许绘制自己 `build()` 出来的那个节点
@@ -78,15 +88,20 @@
     `visibility:hidden;pointer-events:none`，读屏仍会念出一条看不见的条、Tab 仍可能落进隐藏胶囊。
     **README 声称的"并置 `inert`"与代码不符**（`widget.js` 全文 `inert` 零命中），以本条为准：要么补齐代码，
     要么修正 README，二者不得继续分叉。
-- **N-6 调试端口最小暴露**：宿主侧只用 `--remote-debugging-port=0 --remote-debugging-address=127.0.0.1`
-  （随机端口 + 显式环回）。实际端口**只能**从 `%APPDATA%\Command Code\DevToolsActivePort` 首行读取
-  （`inject.py:87-97`），禁止在脚本里写死端口号。发现与请求必须绕过系统代理，且拒绝任何非环回的
-  `webSocketDebuggerUrl`（`inject.py:120`）。
-- **N-7 卸载即无痕**：`__ccqDispose()` 移除节点、观察器与定时器；`Page.removeScriptToEvaluateOnNewDocument`
-  注销预加载。注册归属发起它的 socket，故守护进程退出后不会在后续导航中复活。
+- **N-6 宿主侧不再有调试端口（2026-10-16 改）**：原规则是"只用 `--remote-debugging-port=0
+  --remote-debugging-address=127.0.0.1`，端口只能从 `DevToolsActivePort` 首行读，请求绕过系统代理，
+  拒绝非环回的 `webSocketDebuggerUrl`"。那条腿整个拆了，所以**产品代码里连读端口这件事都没有了**；
+  上面四条约束随 DevTools 客户端一起搬到 `tools/host_cdp.py`（冻结调查的工装还在用它们，
+  且只在用户自己手工带端口启动宿主时才有意义）。写死端口号这条禁令对新代码同样有效：
+  本机服务固定 `18927` 是**我们自己的**环回服务，不是宿主的端口。
+- **N-7 卸载即无痕**：`__ccqDispose()` 移除节点、观察器与定时器；载体本身由
+  `entry.py --uninstall-mod` 从 `~/.commandcode/mods/ccq-gauge/` 删除，且只删它自己建的那个目录。
+  ~~`Page.removeScriptToEvaluateOnNewDocument` 注销预加载~~ —— 那是 DevTools 注册，归属发起它的 socket，
+  随那条腿一起没了。
 - **N-8 DevTools 握手必须不带 Origin**：Chromium 150 对携带 Origin 的 WebSocket 升级回 403。
-  解法是 `websocket.create_connection(..., suppress_origin=True)`（`inject.py:148`），
-  **禁止**改用 `--remote-allow-origins=*` 或按端口白名单放行——那等于把宿主窗口交给本机任意网页进程脚本化。
+  解法是 `websocket.create_connection(..., suppress_origin=True)`（现在在 `tools/host_cdp.py`），
+  **禁止**改用 `--remote-allow-origins=*` 或按端口白名单放行——那等于把窗口交给本机任意网页进程脚本化。
+  凭据模式的 Chrome（`app/chrome_mode.py`，9333）仍受这条约束。
 
 ## 3. 锚点与歧义
 
@@ -169,39 +184,45 @@
   逐键列出自述会把 13 个 ID 写上磁盘。所以自述必须做键归一：不符合 `^[A-Za-z][A-Za-z0-9]{0,24}$`
   的键、或键数超过 20 的对象，只输出 `{__map__: 数量, __value__: 值类型}`，不输出键名。
 
-## 5. 生命周期（守护进程）
+## 5. 生命周期（无窗口服务 + 宿主自带的载体）
 
-- **L-1 一个常驻守护，登录后由 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 拉起**（`pythonw`，无窗口）。
-  宿主没有 Antigravity 那样的官方插件容器（`sidecar` + `restart_policy`）可以外包生命周期，所以只能自持。
-- **L-2 状态机跟随宿主**：`等待宿主` → `等待端口文件` → `已 attach` → `宿主退出/端口消失 → detach 回等待`。
-  宿主缺席时禁止做任何 CDP 请求。无端口时**静默等待**，不重启宿主、不弹通知；带端口启动是一条显式的
-  `quota-launch.cmd`（照抄上游 `ide/manage.py:37-47`：detached spawn + `CREATE_NO_WINDOW`）。
-- **L-3 单实例**：用户数据目录持 `watchdog.lock`（PID + 端口 + 启动时间）。抢不到锁的新实例**立刻退出**，
-  绝不杀无关进程。两个守护并存会各自注册一次预加载脚本，表现为读数条重复或互相覆盖。
-- **L-4 判活禁止依赖 HTTP 端点**：主判据是锁文件 + 端口归属 + 进程名。`/api/state` 与 `/api/quit`
-  确实存在（`--status` 的 `gauge.reachable` 就是走它），但**只能证明 HTTP 线程活着**——
-  2026-10-12 的实证：服务可达、`--status` 全绿，注入线程却早已因一次 `OSError` 死掉，用户重启宿主后看不到看板。
-  ⇒ "注入是否活着"只能看 `inject.lock` 持有者的日志里有没有后续 `attached`，不得拿 `reachable` 顶替。
-- **L-8 后台线程不得因单次传输异常终止**：`WidgetInjector.serve()` 的每一轮与 `attach()` 本身都要
-  兜住任意异常（不只是 `InjectError`），转成 `last_error` + 一条日志后继续下一轮；
-  注入线程的 `log` 必须与守护进程写同一个文件（`%LOCALAPPDATA%\CommandCodeQuota\watchdog.log`），
-  因为 `pythonw` 没有控制台——**无控制台 + 无落盘 = 失败不可见**。
-  回归用例：`test_serve_keeps_looping_after_a_failing_cycle`、
-  `test_attach_swallows_a_transport_error_instead_of_dying`（红/绿在 `git archive` 基线副本上做过）。
-- **L-5 幂等**：同一份源码重复注入不得产生第二个节点；源码指纹变化时才清理并替换（`WIDGET_VERSION`
-  `inject.py:24` 与 `widget.js` 内部版本必须同步，不一致的 payload 直接丢弃）。
+- **L-0 只有一个手动入口**：`panel-window.cmd` → `open-panel.ps1`。「要不要起服务」的判定只有这一份，
+  `install.ps1` 用 `-BackendOnly` 复用同一段。两份实现各自漂移是 2026-10-15 `--watch`/`--follow`
+  那个静默死亡事故的形状，所以这条排在最前。
+- **L-1 不注册登录自启**：读数条只跟随 Command Code 启停，所以每次开机后那一次双击就是全部仪式。
+  旧版本注册过的 HKCU Run 值与「启动」文件夹 .lnk 由 `uninstall.ps1` 负责清除
+  ——**撤掉一个功能必须同时留一条清除路径**。
+- **L-2 承载方是宿主自己加载的 mod**：`~/.commandcode/mods/ccq-gauge/` 在主进程内把同一份
+  `widget.js` 求值进页面，每 2.5 秒向 `127.0.0.1:18927/api/payload` 取一次服务侧数字。
+  **服务不再 attach 宿主**，所以宿主带不带调试端口与看板在不在毫无关系；`entry.py --watch`、
+  `--launch`、`--detach`、`--probe`、`--install-shortcut` 与 `quota-launch.cmd` /
+  `tools/start-widget.ps1` 一并撤除（2026-10-16）。
+- **L-3 一份服务**：判据是"谁在服务 18927"，服务通过 `/api/state` 的 `meta.pid` 自报身份；
+  `QuotaHTTPServer.allow_reuse_address = False` 让第二个实例**绑不上**，而不是与第一个共用端口由内核派发请求。
+  ~~`watchdog.lock` / `inject.lock`~~：两条锁都为 DevTools 腿存在，已随之删除。
+- **L-4 判活分层，不许互相顶替**：HTTP 可达只证明服务线程活着；"看板是否真在被承载"只能看宿主自己写的
+  `mod.lock` 戳（PID + `Date.now()` 毫秒 + `carrier`/`push`/`injected` 位）。戳的年龄必须按毫秒比较——
+  秒与毫秒混比会得到巨大负数，于是"永远新鲜"，过期守卫静默失效（回归用例
+  `test_a_stamp_measured_in_the_wrong_unit_is_never_fresh`）。
+- **L-5 幂等与版本**：`app/web/widget.js` 里的 `const VERSION` 是**唯一**版本源；服务在启动时读一次，
+  随每个载荷发出，看板丢弃版本不符的载荷。⇒ 改了 widget 却留着旧服务进程 = 每个载荷都被丢 =
+  看起来像渲染 bug。`--status` 的 `widget_drift` 与面板 设置 → 后端运行 的那条红字就是抓这个的。
+  ~~`inject.py:24` 那份手抄常量必须与 `widget.js` 同步~~ —— 那个常量随 DevTools 腿一起没了，
+  现在没有可漂移的第二份。
   幂等**不等于"什么都不做"**：`window.__ccqWidgetVersion` 与版本一致但节点已被宿主摘掉时，
-  重注入必须走 N-4 的接管路径（先 dispose 再建），而不是"再挂一个闭包"或"领养别人的节点"。
-- **L-6 写用户数据目录必须原子且不越界**（当前代码**尚未**满足：`watchdog.py` 与 `install.ps1` 尚未落地，
-  现有 `credentials.py` 的 DPAPI 写入同样要按本条复核）：
+  重新挂载必须走 N-4 的接管路径（先 dispose 再建），而不是"再挂一个闭包"或"领养别人的节点"。
+- **L-8 后台线程不得因单次传输异常终止**：服务侧的后台刷新线程每一轮都要兜住任意异常，转成
+  `last_error` + 一条日志后继续下一轮（原来这条钉的是 `WidgetInjector.serve()`，那个类已随腿删除）。
+  `pythonw` 没有控制台，**无控制台 + 无落盘 = 失败不可见**：`run_foreground` 必须往
+  `%LOCALAPPDATA%\CommandCodeQuota\watchdog.log` 写"服务启动/服务退出"两行，面板尾的就是它。
+- **L-6 写用户数据目录必须原子且不越界**：
   - 一律"**同目录 temp 文件写完 → `os.replace`**"，禁止就地截断重写（上游同一做法：`manage.py:36-40`）；
     同目录才保证同卷，rename 才是原子的。
   - 落盘路径必须先 `resolve()` 再校验仍在 `%LOCALAPPDATA%\CommandCodeQuota\` 之内；**拒绝符号链接与越界目录**
     （上游：`manage.py:42-46,155-159`）。
   - 读侧对损坏 JSON / 半写文件按"忽略该文件"处理并继续运行，**实时显示不得因持久化失败而中断**，
     但要注明"未保存"（上游：`docs/ROBUSTNESS.md:29` 那一行故障矩阵）。
-  - `watchdog.lock` 内容 = PID + 实际随机端口 + 启动时间；抢占失败的新实例立即退出（见 L-3），
-    也绝不用写锁以外的方式判活（见 L-4）。
+  - `mod.lock` 由载体自己写（PID + 毫秒戳 + 承载位），Python 侧只读；读侧的年龄判定见 L-4。
   - 任何被本插件写到宿主目录或用户目录的文件都必须出现在 `uninstall.ps1` 的清理清单里；
     宿主安装目录**不在其中**（见 N-2）。
 
@@ -301,8 +322,8 @@
 | 情况 | 防护 / 恢复 | 验证方式 |
 | --- | --- | --- |
 | 同一 profile 被反复起浏览器（每次点"登录"一个进程，无人回收） | `open_chrome()` 起前先探 `_cdp_alive()`：热 profile 那次只是移交 URL 的临时启动器，`wait(10s)` 收掉；真成了实例或移交不动才把句柄交回调用方 | `test_chrome_mode.OpenChromeLifecycleTestCase` 四条；红/绿：同一批用例跑 `git archive` 基线 ⇒ 回收那条**红** |
-| 宿主正常启动（无端口） | 守护静默等待，不重启宿主 | `watchdog` 状态自述 + 锁文件 |
-| 端口文件消失 / 换端口 | 每轮重新读首行，端口变则重连 | `test_inject.py` 端口变化用例 |
+| 宿主正常启动（无端口） | 与看板无关：承载方是宿主自己加载的 mod，服务不 attach 宿主 | `--status` 的 `carrier` 只由 `mod.lock` 戳决定（`CarrierReportTests`） |
+| 载体戳半写 / 停摆后残留 | 年龄按毫秒比；`carrier`/`push` 与 `present` 分家，尸体不算承载 | `test_a_stamp_measured_in_the_wrong_unit_is_never_fresh`、`test_a_stopped_carrier_is_visible_as_a_record_that_is_not_carrying` |
 | 脚本早于 `.cc-composer` 执行 | 心跳重试挂载 | 预览页 `?late=1` 夹具 |
 | 拖动被浏览器当成文本选择，整块板面涂成选区色 | 编辑态 `user-select:none`，`:host{cursor:default}` 归一光标（见 P-12） | 夹具两条真鼠标输入断言（CDP `Input.dispatchMouseEvent`，v18 上红） |
 | 宿主重渲染拆掉节点 | MutationObserver + 1 秒心跳重新锚定；重挂前按 N-4 领养校验，只认自己建的节点 | `test_widget.py`、`check_widget.py` |
@@ -319,9 +340,9 @@
 | 进度条无语义 | `role="progressbar"` + `aria-valuenow/min/max` + `aria-valuetext`（**待实现**，见 P-8） | 无障碍树断言 |
 | 窗口变窄 / 中英切换 / 换主题 | 阶梯降级 → `blocked`；语言与主题心跳重绘 | 预览页三按钮夹具 |
 | 数据缺失 | 不渲染胶囊（禁止折算成 0） | `test_live.py` + D-2 |
-| 两个守护并存 | 锁文件抢占，失败方立即退出 | 手动并发 + 锁文件单测 |
+| 两个服务实例抢同一个端口 | `allow_reuse_address = False` ⇒ 第二份直接绑不上并退 2；启动器读服务自报的 PID 判活，不猜 | `test_a_second_instance_cannot_share_the_port`、`test_run_foreground_refuses_a_busy_port_instead_of_double_binding` |
 | 宿主自动更新改了 DOM | 识别不了就不挂载，并留自述，不猜锚点 | 真机回归清单 |
-| 卸载 | `__ccqDispose()` + `removeScriptToEvaluateOnNewDocument` + 删 Run 键 | dispose 前后宿主样式一致 |
+| 卸载 | `__ccqDispose()` + `entry.py --uninstall-mod`（只删我们建的 `ccq-gauge/`）+ 清 Run 键/「启动」条目残留 | dispose 前后宿主样式一致；`test_brand_rename.py` 的清除锚断言 |
 
 | 验证工装跑完留下 headless 浏览器（吃满内存与磁盘） | `shutdown_browser()`：CDP `Browser.close` → 等它自己退出 → 只在不退时 `taskkill /T /F` 杀整棵进程树 → 带重试删 profile；启动加 `--disable-session-crashed-bubble`/`--hide-crash-restore-bubble` 断掉崩溃自重启；`prune_stale_profiles()` 每次运行前清自家 6 小时无写入且端口无人应答的残留（SIGKILL 到不了 `finally`） | 修复前后各跑一次并计数：基线 `git archive` 副本 +1 profile/+7 进程，工作树 +0/+0（异常路径同验）；清扫后 C 盘回收 25.4GB |
 
@@ -735,29 +756,32 @@
 ## 10. 安装与卸载的边界
 
 - `install.ps1`：探测解释器 → 建项目内 `.venv` → 装 `websocket-client`（官方 → 清华 → 阿里逐个回退，
-  **绝不关闭 TLS 校验**）→ **不注册任何登录自启** → 立即拉起一次（`entry.py --serve --inject`，
-  一个进程同时干服务与注入）→ 打印状态。**幂等**，重复执行只补齐。
+  **绝不关闭 TLS 校验**）→ **不注册任何登录自启** → 立即拉起一次（`open-panel.ps1 -BackendOnly`，
+  与双击入口共用同一段判定）→ 打印状态。**幂等**，重复执行只补齐。`-WithMod` 是唯一会写到仓库之外的
+  开关（`~/.commandcode/mods/ccq-gauge/`），`-WithShortcut` 已随端口腿撤除。
 - `uninstall.ps1`：清掉**旧版本**留下的两处登录自启（HKCU Run 键值 + 「启动」文件夹里指向本仓库的
-  `Command Code Quota Server.lnk`）→ 停服务与守护 → `__ccqDispose()` → 删 `.venv`。两处都先核对指向，
-  同名但属于别处的值/链接原样保留。`%LOCALAPPDATA%\CommandCodeQuota\` 默认保留，`-Purge` 才删。
+  `Command Code Quota Server.lnk`）→ 停服务 → 请 `/api/quit` → 卸载我们自己的 mod → 还原它改过的 `.lnk`
+  → 删 `.venv`。两处都先核对指向，同名但属于别处的值/链接原样保留。
+  `%LOCALAPPDATA%\CommandCodeQuota\` 默认保留，`-Purge` 才删。
   不碰宿主安装目录、不碰宿主 CSP。
 - **A-9 读数条只跟随宿主，不跟随登录**：安装器不得写 Run 键、`tools/make-shortcut.ps1` 不得放「启动」
   条目。这条由 `tests/test_watchdog.py::NoLoginAutostartTests` 用**读脚本文本**的方式锁住——注册发生在
   PowerShell 里，任何 Python 单测都碰不到它，唯一拦得住回潮的方式就是把脚本本身当被测对象。
-  **代价要写清**：机器重启后读数条不会自己回来，得跑 `launch.ps1 -ServerOnly` 或
-  `entry.py --serve --inject`。**撤掉一个功能必须同时留一条清除路径**，否则老版本注册过的机器上，
+  **代价要写清**：机器重启后读数条不会自己回来，得双击 `panel-window.cmd`（或
+  `open-panel.ps1 -BackendOnly` 只起服务）。**撤掉一个功能必须同时留一条清除路径**，否则老版本注册过的机器上，
   那个条目会一直生效而当前代码里再没有任何东西认识它。
-- **L-7 启动命令必须是"完整形态"**：只跑 `--watch` 时服务缺席，后果是**静默降级**而非报错——
-  月份分母从套餐上限 `mplan`(10) 退成"本周期实测最大余量" `mest`(7.16)（屏上 `0/7.16`），
-  且 `gen`/`rate` 这类按 D-7 只由服务供给的指标永远不出现。2026-10-12 真机实测踩中：
-  `fp` 尾部 `src=-+host+sample+mest` ⇒ 无推送。`--watch` 保留为"只要 D2 纯宿主自给、不开 HTTP 端口"的
-  可选降级模式，但**不是**拉起时该用的形态（自 2026-10-13 起也没有任何自动拉起，见 A-9）。
+- **L-7 启动命令必须是"完整形态"**：历史规则（2026-10-12 真机踩中）。当时只跑 `--watch` 会让服务缺席，后果是
+  **静默降级**而非报错——月份分母从套餐上限 `mplan`(10) 退成"本周期实测最大余量" `mest`(7.16)（屏上
+  `0/7.16`），且 `gen`/`rate` 这类按 D-7 只由服务供给的指标永远不出现；`fp` 尾部
+  `src=-+host+sample+mest` ⇒ 无推送。~~`--watch` 保留为"只要 D2 纯宿主自给、不开 HTTP 端口"的可选降级
+  模式~~ —— 那个模式整条随端口腿删除（2026-10-16），现在只剩"服务在跑 / 没在跑"两种状态，
+  所以这条的可迁移结论是：**指标的来源分层要在屏上自述，缺层的形态必须能被读到，而不是被猜**。
   `--port` 默认值同步改成 18927（`--status` 探测的就是它，
   默认 0 会让自检永远报 `reachable: false`）。
 - 两者都**不**创建/改写 Command Code 的**安装目录**，也不新建开始菜单项；带端口启动是一条独立命令，
   是否使用由用户决定。唯一的例外是下面 S1：`-WithShortcut` 会改**已存在的启动快捷方式**（含机器级那一个），
   且默认关闭、可逐字还原。
-- **S1（可选，默认关）：`install.ps1 -WithShortcut` 允许改"当前用户自己账户下"的那一个 `.lnk`。**
+- **S1（已撤除 2026-10-16，以下当时是硬约束）：`install.ps1 -WithShortcut` 允许改"当前用户自己账户下"的那一个 `.lnk`。**
   这是上游文档给所有用户的同款做法（`README.zh-CN.md:63`「将参数加到快捷方式目标末尾」）。硬约束：
   ① 只写 `Arguments` 一个字段，且**只追加缺失的开关**（幂等，重复执行不叠加）；
   ② 首次改动前把原值写进 `%LOCALAPPDATA%\CommandCodeQuota\launch-shortcut.json`，并**再存一份 `.lnk` 字节副本**
@@ -770,17 +794,114 @@
   install 与 uninstall **对称地各请求一次**（只在真的被拒时才提权）。
   失败模式必须写清：**已有无端口实例在跑时，带参数的启动只会聚焦旧窗口**（宿主 `requestSingleInstanceLock`），
   这条与上游 `ide/README.md:45` 的说明一致。
-- **S2（可选，默认关）：`install.ps1 -AutoLaunch` 让**本次**拉起那一次判定里，若宿主完全没运行就带端口拉起。**
+- **S2（已撤除 2026-10-16）：`install.ps1 -AutoLaunch` 让**本次**拉起那一次判定里，若宿主完全没运行就带端口拉起。**
   语义是**只判定一次**：第一眼看到宿主在跑（哪怕没端口）就永久放弃拉起，否则用户主动退出 Command Code 后
   会被后台重新打开——那不再叫"跟随宿主"。2026-10-13 起它只作用于安装器立即启动的那一个进程
-  （不再有"开机那一次"，见 A-9）。该逻辑抽成 `watchdog.follow_startup_launch()`，由
-  `entry.py --serve --inject --auto-launch` 与降级模式 `--watch --auto-launch` **共用**，判定与措辞只有一处。
+  （不再有"开机那一次"，见 A-9）。~~该逻辑抽成 `watchdog.follow_startup_launch()`，由
+  `entry.py --serve --inject --auto-launch` 与降级模式 `--watch --auto-launch` **共用**，判定与措辞只有一处。~~
+  ——两个调用方与那个函数一起在端口腿撤除时删除；可迁移的结论仍是"决定只许有一处"。
 - **仍然禁止**：IFEO（Image File Execution Options）一类启动劫持。实测宿主的 GPU/网络/渲染子进程
   都是**同一个 exe** 带 `--type=…` 派生（`tasklist` 实据），而 IFEO 在 CreateProcess 层生效 ⇒ 它会拦下
   每一个子进程，写错就是宿主起不来；且它不随宿主更新消失，卸载器也不知道它存在 ⇒ 启动器一旦丢失，
   应用直接打不开。收益（覆盖绕过快捷方式的启动）与失败代价不成比例。
-- **Run 键里那条命令必须被证明"能解析"，而不是"写着对"**：`pythonw` 无控制台，argparse 报错等于静默死亡。
-  公开标志名（`--watch`）与守护进程内部标志名（`--follow`）之间的翻译是一张跨文件契约，
-  只能靠一条把两侧串起来的测试守住（`tests/test_watchdog.py::EntryCLITests`）。
-  验收判据是 `--status` 里 `inject_pid != 0` 且 `gauge.reachable = true`（只看到 `watchdog_pid` 不足以证明
-  服务在跑——那正是 L-7 的残缺形态）；看不到进程就当没启动。
+- **命令行标志必须被证明"能解析、且真的接到实现上"，而不是"写着对"**：`pythonw` 无控制台，argparse
+  报错等于静默死亡；更糟的是"标志解析成功但没人接"——它同样零症状。
+  公开标志名（当年的 `--watch`）与内部实现名（`--follow`）之间的翻译是一张跨文件契约，
+  只能靠一条把两侧串起来的测试守住（现在是 `tests/test_watchdog.py::EntryCLITests`：
+  每个保留标志都断言它接到了实现，每个撤除标志都断言 argparse **拒收**）。
+  ~~验收判据是 `--status` 里 `inject_pid != 0` 且 `gauge.reachable = true`~~（端口腿撤除后这两个字段不存在）
+  ⇒ 现在的判据是 `backend.reachable = true` **且** `carrier` 说出是谁在承载；只看到服务活着不足以证明
+  看板在被挂载，那正是 L-4 的旧教训。
+
+---
+
+## 11. 拆掉宿主的调试端口腿（2026-10-16，M-6 执行记录）
+
+### 11.1 根因分析（为什么是现在，为什么是这条腿）
+
+- 触发点是冻结调查的结论，不是这条腿自己的故障。`docs/CHAT-SWITCH-FREEZE.zh.md` 逐项排除了
+  文件监视、索引、转录大小、内存换页、旗标与我们自己的载体；**能站住的只有现象学**，头号嫌疑换成
+  系统级 I/O 与 CPU 争抢把宿主"每视图串行 await"的路径放大（未证）。⇒ "读数条可能冻住宿主"这个
+  担忧已经出局，为它保留的一整套端口机制不再有理由继续占着入口与文档。
+- 这条腿的成本是**用户看得见**的：`quota-launch.cmd` 要带端口拉起宿主，`tools/start-widget.ps1` 会
+  **关闭并重启宿主**（打断正在用的会话），`--install-shortcut` 会改用户自己的 `.lnk`，
+  宿主的环回调试端口对本机任意进程都是一个可脚本化入口。
+- 双入口的措辞漂移已经真机出过事故（§11 of MODS-INJECTION：`--status` 把残留的 `DevToolsActivePort`
+  报成"还在开端口"，用户据此认定程序私自开端口）。判定只剩一份，这类歧义没有落脚处。
+
+### 11.2 修复计划（用户拍板的三项，逐条点名做了什么）
+
+1. **只拆宿主调试端口那条腿**（用户选项，明说保留 Chrome 凭据模式）：删
+   `app/inject.py`（DevTools 客户端 + `WidgetInjector` + `detach` + `start_injection`）、
+   `watchdog` 的 `LAUNCH_ARGS`/`launch_host`/`_spawn_detached`/`follow_startup_launch`/`follow`/
+   `host_listener`/`parse_listening_pid`/`probe_host`/`find_host_exe`、
+   `claim_inject_lock`/`release_inject_lock`/`watchdog.lock`/`inject.lock`、
+   `app/launch_shortcut.py` 的 `apply`/`merge_arguments`/`has_all`/`inspect`，
+   `entry.py` 的 `--launch --watch --detach --probe --install-shortcut --auto-launch --inject`，
+   以及 `chrome_mode` 的 `inject=` 分支。
+2. **只保留独立控制面板窗口入口**（用户选项：三个旧入口全删，chrome_mode 实现留下）：删
+   `quota-launch.cmd`、`launch.ps1`、`start_chrome.bat`、`start_server.bat`、`tools/start-widget.ps1`，
+   并把 `start-readout.ps1` 的"确保后端"整段**内联进 `open-panel.ps1`**（用户选项：内联成一份），
+   新增 `-BackendOnly` 给 `install.ps1` 复用。`tools/make-shortcut.ps1` 的桌面快捷方式改指
+   `open-panel.ps1`（保留"隐藏窗口的 powershell 而非 cmd"这条任务栏行为）。
+3. **文档改名**（用户选项）：`docs/FILE-WATCH-FREEZE.{zh,en}.md` → `docs/CHAT-SWITCH-FREEZE.{zh,en}.md`，
+   标题改为「Command Code 切换对话程序冻结」，两份都加了命名说明；`MODS-INJECTION.md` 的 8 处引用
+   与 `tools/` 两处注释同步。
+
+**明确没拆的（各自都有理由，不是遗漏）**：
+
+| 保留项 | 为什么留 |
+| --- | --- |
+| `app/chrome_mode.py` 与 Chrome 的 9333 | 用户选项 A 明说保留凭据模式。它是**Chrome 的**端口，不是宿主的 |
+| `app/launch_shortcut.py`（只剩还原路径） | 撤掉一个"改过用户机器"的功能必须留清除路径：老机器上的 `.lnk` 可能仍带着端口参数，卸载器要能逐字还原 |
+| `tools/host_cdp.py` + `tools/probe_host_bridge.py` | DevTools 客户端搬进工装，冻结调查的四个工装（`isolate_host_freeze`/`run_host_flag_ab`/`trace_freeze_cdp`/`catch_freeze_profile`）与 `check_widget`/`trace_height` 仍可跑；否则删代码会把证据一起删掉 |
+| 本机服务 `127.0.0.1:18927` | mod 载体唯一的取数通道（`mod/index.ts:409` 轮询 `/api/payload`），也是面板的服务器 |
+| `/api/live` 的 `host.theme` | 写入方（DevTools 问渲染进程明暗态）没了，预览页按既有回落到简洁浅色——**这是一处已知降级**，见 11.4 |
+
+### 11.3 效果验证
+
+- **无人值守（已做）**：`python -m unittest discover -s tests` ⇒ **181 项全绿**。
+  基线是本轮改动前实测的 **249 项 / 1 条既有失败**（`test_mod_carrier` 的
+  "log stays proportional to sessions opened"，`lines=52 sessions=17`）。少掉的 68 项来自删除的
+  `test_inject.py`、`test_launch_shortcut.py` 与 `test_watchdog.py` 里端口腿的 `FollowTests`/
+  `LaunchTests`/`ProbeTests`/`StartupLaunchTests`/锁测试。**那 1 条既有失败是 flaky**：同一份
+  `test_mod_carrier` 在本轮连跑两次，第一次红、第二次绿——不是我改好的，也不是我改坏的。
+- **新增守卫**：`NoDebuggingPortLeftTests` 用文本扫描钉住"产品面（根目录脚本 + `app/*.py` +
+  `entry.py` + `mod/index.ts` + `app/web/*.js`）里不许出现 `--remote-debugging-address` 或
+  `--remote-debugging-port=0"，且 `app/inject.py` 不存在；`tools/` 显式排除。
+  红/绿：把 `--remote-debugging-port=0` 塞回任一入口即变红。
+- **真机（已做，只读）**：`entry.py --status` 现场输出 `carrier: none`、`backend.reachable: true`
+  （服务 PID 3540 自报）、`mod.present: true / alive: false / age_seconds: 1540.9` ——
+  旧字段 `debug_port`/`inject_pid`/`launch_shortcut` 均已不在，宿主进程数 0 是当刻事实。
+  `open-panel.ps1 -BackendOnly` 退出码 0，打印"已在运行（PID 3540），未做改动"，没有起第二份。
+  PowerShell AST 解析 `open-panel.ps1` ⇒ 0 错误（BOM 已补回，PS 5.1 按 GBK 解析中文那条坑）。
+- **私有实例端到端（已做，零残留）**：临时数据目录 + `--port 18999` 起一份服务，读
+  `/api/state`、`/api/payload`、`/api/backend` ⇒ 载荷键集不变、`payload.version = "20"`、
+  `/api/backend` 的键里 `host_debug_port`/`injection` 消失、`carrier` 出现；
+  `POST /api/quit` ⇒ 进程**自己**退到退出码 0，端口随之关闭，临时目录已删；
+  `watchdog.log` 里确实落了"服务启动…widget=20"与"服务退出"两行。
+- **待做（必须你操作，我不动你那份宿主与你的服务）**：
+  1. 你现在跑着的服务（PID 3540）仍是**拆腿之前**的代码。换新码：
+     `powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -Restart`
+     （代价：面板上的服务侧数字中断几秒；`/api/quit` 走的优雅退出，已实测）。
+  2. 屏上验收：面板 设置 → 后端运行 应显示"读数条载体/载体心跳"两行而**没有**"宿主调试端口/已挂载页面"；
+     以及双击 `panel-window.cmd` 在**服务已在跑**与**服务没在跑**两种起点下都能开出窗口。
+  3. 读数条是否仍在宿主里挂着：新建/切换一次对话后看输入框上方那一行（载体断供时它不会自己回来）。
+
+### 11.4 本轮总结
+
+- 入口从 6 个减到 1 个（`panel-window.cmd`），"确保后端"的判定从 2 份减到 1 份，产品代码里
+  不再有读宿主端口、带端口拉起宿主、attach 宿主渲染进程的代码。看板唯一的承载方是宿主自己加载的 mod。
+- 两条**已知降级**必须摆在明面上：① 预览页"跟随宿主明暗态"这一档不再有写入方，恒回落到简洁浅色；
+  ② 浏览器会话过期后，捕获只能靠显式 `python entry.py --chrome`（那个入口还在，但不再是双击可达的），
+  而 mod 目前只**拉** `/api/payload`、不**推**每请求记录（M-4 未落地），所以会话失效时
+  每请求记录与缓存命中率会断供——这不是本轮引入的，是 M-4 的账。
+- 一处**没按"最小 diff"办**的取舍：`start-readout.ps1` 是内联进 `open-panel.ps1` 的，不是保留成
+  两个文件。用户选项写的是"内联成一份"，代价是 `open-panel.ps1` 从 76 行涨到 240 行；
+  换来的是"要不要起服务"在仓库里只有一处措辞。
+
+### 11.5 commit
+
+- `421aeaa` `[docs] Rename the freeze report after the watcher: it is a chat-switch freeze`
+- `36d78f4` `[fix] Retire the debugging-port leg: one entry, and the mod carries the board`
+- 本节与 §5/§7/§10 的改写随本条文档提交（回滚点 `2a97ea1`，即改名前的 master）。

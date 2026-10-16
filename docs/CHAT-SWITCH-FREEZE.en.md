@@ -108,6 +108,11 @@ console hosts). Window 01:50:40–01:57:38 local.
 
 ## 4. New tools
 
+> Note (2026-10-16): the product's DevTools leg has been removed (`docs/DESIGN.md` §11). The rigs
+> below still run - the host debugging-port client they use moved to `tools/host_cdp.py`, and
+> `find_host_exe` lives there too. The precondition is unchanged: **you start the host yourself with
+> `--remote-debugging-port`**; no script in this repo will do it for you any more.
+
 | Tool | Purpose |
 | --- | --- |
 | `tools/measure_file_watch_cost.mjs` | Source of every number above, including the behavioural ignore fixture |

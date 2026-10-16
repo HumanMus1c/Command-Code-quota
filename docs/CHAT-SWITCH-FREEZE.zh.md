@@ -86,6 +86,10 @@
 
 ## 4. 新工具
 
+> 2026-10-16 注：产品侧的 DevTools 腿已拆除（`docs/DESIGN.md` §11），下表这些工装照旧能跑——
+> 它们用的宿主调试端口客户端搬到了 `tools/host_cdp.py`，`find_host_exe` 也在那里。
+> 前提没变：**要你自己带 `--remote-debugging-port` 手工启动宿主**，仓库里再没有任何脚本会替你启动它。
+
 | 工具 | 用途 |
 | --- | --- |
 | `tools/measure_file_watch_cost.mjs` | 上面全部数字的来源；含忽略名单行为学夹具。跑法见文件头 |

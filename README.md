@@ -33,35 +33,55 @@ rate, cache read/write volume, and per-model hit rate.
 
 ## Run
 
-Double-click `start_chrome.bat`, or run:
+Double-click **`panel-window.cmd`**. It is the only manual entry: it makes sure the
+local service is running, then opens the dashboard as its own application window —
+through the installed PWA when there is one (so the window keeps its own icon and
+taskbar identity), otherwise as a Chrome or Edge window without an address bar.
+
+Nothing registers at login: the readout follows Command Code, so starting the service
+stays a deliberate action. After a reboot, that one double-click is the whole ritual.
+
+The same script takes two switches, and `install.ps1` uses the first one so that
+"is the service already running" is decided in exactly one file:
 
 ```powershell
-python entry.py --chrome
+powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -BackendOnly   # service only, no window
+powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -Restart       # replace a stale instance
 ```
 
-The first run opens a dedicated Chrome profile at the Command Code sign-in
-page. Sign in once in that window. Command Code Quota then captures the authenticated
-browser session through Chrome DevTools, saves it encrypted on disk, and starts
-refreshing the dashboard automatically. The dashboard opens in the same Chrome
-profile.
+Closing the panel window does **not** stop the backend. To stop it, use
+设置 → 后端运行 → 退出 inside the panel.
 
-If you prefer not to use browser sign-in, the onboarding screen also accepts a
-Command Code API key.
-
-To run only the local server:
+The backend is a plain local server. It binds `127.0.0.1:18927` and refuses to share
+that port with a second instance:
 
 ```powershell
 python -m pip install -r requirements.txt
 python entry.py --serve --port 18927
 ```
 
-Then open `http://127.0.0.1:18927`.
-
-Use `--demo` to preview the UI without an API key:
+Then open `http://127.0.0.1:18927`. Use `--demo` to preview the UI without an API key:
 
 ```powershell
-python entry.py --chrome --demo
+python entry.py --serve --demo
 ```
+
+### Capturing a browser session
+
+Command Code only exposes per-request usage records to a signed-in browser, and the
+capture path is a dedicated Chrome profile read over its own DevTools port (9333).
+That is the only place a debugging port still exists in this project — it is Chrome's
+port, not Command Code's:
+
+```powershell
+python entry.py --chrome
+```
+
+The first run opens that profile at the Command Code sign-in page. Sign in once in
+that window; Command Code Quota captures the authenticated browser session through
+Chrome DevTools, saves it encrypted on disk, and starts refreshing the dashboard.
+If you prefer not to use browser sign-in, the onboarding screen also accepts a
+Command Code API key.
 
 ## Desktop shortcut
 
@@ -69,28 +89,14 @@ python entry.py --chrome --demo
 powershell -ExecutionPolicy Bypass -File .\tools\make-shortcut.ps1
 ```
 
-This creates a **Command Code Quota (Chrome)** shortcut on the desktop together with
+This creates a **Command Code Quota** shortcut on the desktop together with
 `assets/command-code-quota.ico`. It registers nothing that runs at login — the readout
 follows Command Code, so starting the local server stays a deliberate action.
 
-The shortcut targets a hidden `powershell.exe` running `launch.ps1` rather than
+The shortcut targets a hidden `powershell.exe` running `open-panel.ps1` rather than
 `cmd.exe`, which is what makes it behave well on the taskbar: no black console
-flash on launch, and the shortcut keeps its own icon when pinned.
-
-`launch.ps1` starts or reuses the local server, waits for it to become ready,
-and then opens the installed PWA through its Chrome app identity. If the PWA is
-not installed yet, it falls back to a regular Chrome app window. This ordering
-prevents the taskbar shortcut from opening the dashboard before the local
-server is available.
-
-In `-ServerOnly` mode, the same launcher starts only the local server and never
-opens a browser window — use it when you want the readout without a dashboard.
-
-The normal launcher is also self-healing. It opens the PWA first so the
-dedicated Chrome profile exposes its authenticated session through DevTools,
-then waits briefly for the dashboard session to recover. If the running server
-is still stuck unauthenticated, the launcher exits that server cleanly, starts
-a fresh one, and retries once.
+flash on launch, and the shortcut keeps its own icon when pinned. It is the same
+script behind `panel-window.cmd`, so there is one start decision, not two.
 
 To pin it: right-click the desktop shortcut, then **Pin to taskbar**
 (on Windows 11 choose *Show more options* first).
@@ -108,8 +114,9 @@ and its own window identity.
 
 Because the installed app talks to `http://127.0.0.1:18927`, it needs the local
 server running. Nothing starts that server at login on purpose: run
-`.\launch.ps1 -ServerOnly`, or `python entry.py --serve --inject`, when you want
-the readout — it then follows Command Code for as long as that process lives.
+`.\open-panel.ps1 -BackendOnly`, or `python entry.py --serve`, when you want the
+readout without opening the dashboard — it then follows Command Code for as long as
+that process lives.
 
 ## Credential lookup
 
@@ -270,11 +277,11 @@ TOKEN、费用与均价。末端的
 
 预览页的主题按以下优先级决定，页面上直接标出当前来源：`?theme=light|dark` > 手动点过
 的按钮（存 `localStorage`）> **Command Code 自己的主题** > 简洁浅色。宿主主题不是
-从它的 leveldb 里抠出来的（那是 snappy 分片，改版即碎），而是注入器通过 DevTools 协议向
-活动渲染进程问一次 `documentElement` 的明暗态，回写进 `/api/live` 的 `host.theme`；这一项
-只在宿主带调试端口在跑时存在，取不到就回到简洁浅色——**不跟随操作系统配色**，因为演示页
-要对标的是 Command Code，而 Command Code 的主题是它自己的设置项，与系统明暗无关。
-每一档都按当前状态重新解析，所以「宿主停止上报主题」这类来源消失会把页面带回下一档，
+从它的 leveldb 里抠出来的（那是 snappy 分片，改版即碎）。**注意（2026-10-16）**：原先
+"跟随宿主"这一档是靠注入器经 DevTools 向活动渲染进程问一次 `documentElement` 的明暗态、
+再回写进 `/api/live` 的 `host.theme`；那条腿已随调试端口通路一起拆除，所以现在没有写入方，
+预览页恒回落到简洁浅色——读数条本身不受影响（它在页面内直接读宿主的 CSS 变量与 `dark` 类）。
+每一档都按当前状态重新解析，所以"来源消失"会把页面带回下一档，
 而不是钉死在上一次的值上。手动选过之后宿主再切主题不会覆盖它，点「跟随宿主」可重新交还。
 
 读数条文案跟随宿主语言：宿主在启动与切换语言时改写 `<html lang>`，`zh-*` 用中文，
@@ -283,17 +290,21 @@ TOKEN、费用与均价。末端的
 没有图表，没有多色调，数字一律等宽对齐。
 
 Command Code 是 Electron 应用，页面 CSP 为 `script-src 'self' …`，注入的 `<script>`
-会被拒绝，因此读数条通过 DevTools 协议求值进页面，数据也不再回拉 HTTP：
+会被拒绝。读数条也不走 DevTools：它由**宿主自己加载的 mod** 挂载——`entry.py --install-mod`
+把载荷写进 `~/.commandcode/mods/ccq-gauge/`（不在宿主安装目录里，所以自动更新抹不掉它），
+宿主在主进程内把同一份 `app/web/widget.js` 求值进页面。
 
 - 额度与用量走宿主自己的 IPC 桥 `window.electronAPI.accountOverview()`，即应用正在
   显示的那份数据，不额外产生上游请求；
-- 生成速度、吞吐、燃烧率与命中率由本机服务算好后经 `window.__ccqUpdate(payload)`
-  推入；生成速度按请求实际流式时长（`Σ duration_ms`）归一，而不是按首末记录
-  的墙钟跨度——后者会把空闲间隙算进分母，把速度低估一个量级；
+- 生成速度、吞吐、燃烧率与命中率由本机服务算好后由载体经 `window.__ccqUpdate(payload)`
+  交进去（载体每 2.5 秒向 `127.0.0.1:18927/api/payload` 取一次）；生成速度按请求实际流式
+  时长（`Σ duration_ms`）归一，而不是按首末记录的墙钟跨度——后者会把空闲间隙算进分母，
+  把速度低估一个量级；
 - 读数条挂在 `.cc-composer` 的同一 flex 列里、位于其前一个兄弟位置，是真实布局节点
   而不是浮层；空间不足时先丢弃右侧可选指标，再不行就整体 `visibility:hidden` 并置
   `inert`，绝不覆盖宿主按钮；
-- 宿主重渲染后由 MutationObserver 与 1 秒心跳重新锚定，且保证全页只有一份；
+- 宿主重渲染后由 MutationObserver 与 1 秒心跳重新锚定，且保证全页只有一份；同一进程里
+  多个会话各建一个实例时**选主单飞**，不会留下 N 套定时器；
 - 页面隐藏时轮询自动降频，回到前台立即补一帧。
 
 想先确认读数条的位置、配色与降级行为而不重启宿主，可以打开内置预览页：它复刻
@@ -302,47 +313,44 @@ Command Code 输入框的 DOM 结构与主题变量，跑的就是同一份 `app
 ```powershell
 python entry.py --serve --port 18927 --demo
 # 然后打开 http://127.0.0.1:18927/widget-preview.html
-# 加 ?late=1 可复现真实注入顺序：脚本先于宿主 composer 执行，读数条靠心跳重试挂载
+# 加 ?late=1 可复现真实挂载顺序：脚本先于宿主 composer 执行，读数条靠心跳重试挂载
 ```
 
 预览页里的读数来自模拟的宿主接口与真实计算出的 `/api/live` 派生指标；它只用于看效果，
-不是注入通道。
+不是挂载通道。
 
-日常一键（推荐）：**双击 `quota-launch.cmd`**。它做两件事——带调试端口确保 Command Code 在跑（已在跑就
-只聚焦旧窗口，绝不重启你的会话），然后确保本地服务与注入这一份进程在跑。**后端不占任何终端窗口**
-（`pythonw` 静默启动，stdout/stderr 落到数据目录的 `service.*.log`），它的"控制台"搬到了面板里：
-**设置 → 后端运行**，那里能看到 PID、模式、本地端口、宿主调试端口、已挂载页面数、最近一次注入异常，
-以及 `watchdog.log` 的末尾若干行；停止用同一段里的"退出"按钮。登录自启已按"只跟随 Command Code
-启停"撤除，所以**每次开机后点这一次**就是全部的仪式。单独起服务用：
+### 日常一键（推荐）
+
+**双击 `panel-window.cmd`**（或 `powershell -File .\open-panel.ps1`）。它做两件事：先确保
+本地服务在跑（判据是"谁在服务这个端口"，服务会自己报 PID 与模式），再用应用窗口打开仪表盘——
+装过 PWA 就走 `--app-id`（独立图标与窗口归属），否则用 Chrome/Edge 的 `--app=` 开一个无地址栏
+窗口。**后端不占任何终端窗口**（`pythonw` 静默启动，stdout/stderr 落到数据目录的
+`service.*.log`），它的"控制台"搬到了面板里：**设置 → 后端运行**，那里能看到 PID、模式、本地
+端口、载荷版本、宿主载体（mod）的 PID 与心跳年龄，以及 `watchdog.log` 的末尾若干行；停止用同一段
+里的"退出"按钮。登录自启已按"只跟随 Command Code 启停"撤除，所以**每次开机后点这一次**就是全部
+的仪式。`install.ps1` 走的是同一段判定（`open-panel.ps1 -BackendOnly`），不是第二份实现。
+
+这个窗口**不带** `--remote-debugging-port`，也**不带** `--remote-allow-origins`——面板只是看
+数据，不该给本机任何页面驱动它的入口。关掉面板窗口**不会**停后端（读数条还挂在 Command Code
+上），要停后端用面板里的 设置 → 退出。
+
+读数条与面板都不再需要 Command Code 带调试端口启动。原来那几个用途已经被撤掉，不要再找它们：
+`quota-launch.cmd`（带端口拉起宿主）、`start-readout.ps1`（单独起服务，已并进 `open-panel.ps1`）、
+`start_server.bat` / `start_chrome.bat`、`launch.ps1`（Chrome 凭据模式的窗口）、
+`tools/start-widget.ps1`（关宿主再带端口重启并注入）。凭据捕获只剩
+`python entry.py --chrome` 这一条显式命令。
+
+`--status` 也只回答还剩的问题：有几个宿主进程、谁在服务、宿主里的载体多久没心跳了。它以前
+会报"宿主调试端口"，那个数字来自一个可能过期的 `DevToolsActivePort` 文件，读起来像"程序还在
+开端口"。
+
+要在宿主上回读接口结构（宿主更新后先看这个，能抓到信封字段改名这类静默破坏），需要你自己带
+`--remote-debugging-port` 启动一次宿主，然后：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\start-readout.ps1
+& .\.venv\Scripts\python.exe tools\probe_host_bridge.py
 ```
 
-它先读 `entry.py --status` 里的 `inject_pid`（判据是注入锁的持有者，不是 HTTP 端口——端口只说明谁在服务，
-不说明谁在注入），已有实例就原样退出，不会起第二份互相覆盖。`install.ps1` 走的是同一个脚本，不是第二份实现。
-
-**要独立的面板窗口：双击 `panel-window.cmd`**（或 `powershell -File .\open-panel.ps1`）。它先调用
-`start-readout.ps1` 确保后端在跑，再用应用窗口打开仪表盘：装过 PWA 就走 `--app-id`（独立图标与窗口归属），
-否则用 Chrome/Edge 的 `--app=` 开一个无地址栏窗口。这个窗口**不带** `--remote-debugging-port`，也**不带**
-`--remote-allow-origins`——面板只是看数据，不该给本机任何页面驱动它的入口。关掉面板窗口**不会**停后端
-（读数条还挂在 Command Code 上），要停后端用面板里的 设置 → 退出。
-
-`launch.ps1` 是另一件事：它服务的是 Chrome 凭据模式（那个窗口同时是 Cookie Watcher 的读取来源，
-所以带 9333 调试端口），日常看面板请用 `panel-window.cmd`。
-
-下面这条是另一条路：它会**关闭并重启宿主**（所以会打断你正在用的会话），只在宿主没带端口启动、而你又
-不想手动重启时使用：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\tools\start-widget.ps1
-# 宿主已在调试端口上时只注入: 加 -AttachOnly；用演示数据验证: 加 -Demo
-powershell -ExecutionPolicy Bypass -File .\tools\start-widget.ps1 -Detach
-```
-
-Command Code 启用了单实例锁，且默认不监听任何端口，所以要带
-`--remote-debugging-port` 重启它才能注入；脚本会先征求确认再关闭宿主。调试端口只监听
-`127.0.0.1`，但本机任意进程都能借此脚本化该窗口，不用时请用 `-Detach` 或正常重启。
 读数条锚定在 `.cc-composer` 这类语义化类名上——宿主带中英文两套语言包，
 `aria-label` 与占位文案会随语言变化，不能作为锚点。
 

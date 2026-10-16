@@ -39,17 +39,21 @@
 ## 2. 架构改动
 
 ```
-现状：pythonw entry.py --serve --inject ──CDP──► 宿主 renderer ──► widget.js
-                                                   ▲
-                          宿主必须带 --remote-debugging-port 启动（快捷方式补丁 / 端口归属判定）
+拆腿前：pythonw entry.py --serve --inject ──CDP──► 宿主 renderer ──► widget.js
+                                              ▲
+                     宿主必须带 --remote-debugging-port 启动（快捷方式补丁 / 端口归属判定）
 
-目标：宿主自己加载 ~/.commandcode/mods/ccq-gauge/index.ts
-          │
-          ├─ 读同目录 payload.js（= widget.js 的构建产物）→ executeJavaScript 注入
-          ├─ 读 %LOCALAPPDATA%\CommandCodeQuota\server.port → loopback fetch /api/live → __ccqUpdate 推
-          ├─ hooks.onTurnEnd{usage} → POST /api/usage/local（补上 usage_records 的写入方）
-          └─ 取不到 electron / 服务不在 → 退化为 setStatus 单行兜底 + 纯宿主自给
-      外部 CDP 注入器：保留，作为 mod 不可用时的备用投递腿
+现在（2026-10-16，M-6 已执行）：pythonw entry.py --serve（127.0.0.1:18927，不 attach 宿主）
+      ▲                                   │
+      │ 面板窗口唯一入口 panel-window.cmd │ mod/index.ts（宿主主进程自己加载）
+      └── open-panel.ps1 确保后端          ├─ 读同目录 payload.js（= widget.js 的构建产物）→ executeJavaScript 挂载
+                                          ├─ 轮询 /api/payload（2.5 s）→ window.__ccqUpdate 推入服务侧数字
+                                          ├─ 心跳戳 %LOCALAPPDATA%\CommandCodeQuota\mod.lock（PID + 毫秒 + carrier/push）
+                                          └─ 取不到 electron / 服务不在 → 退化为 setStatus 单行兜底 + 纯宿主自给
+      ~~外部 CDP 注入器：保留，作为 mod 不可用时的备用投递腿~~ —— 该腿已拆，**没有备用投递通道**；
+      mod 断供时唯一动作是 `entry.py --install-mod` 重装。DevTools 客户端搬进 `tools/host_cdp.py` 供工装使用。
+      M-4 的 `hooks.onTurnEnd{usage} → POST /api/usage/local` **仍未实现**，所以每请求记录还是只能由
+      浏览器会话（Chrome 9333 那条凭据腿）供给。
 ```
 
 **mod 不需要等 composer 挂载**：实测 mod 工厂先于 `.cc-composer` 存在（一次 `composer:0`），
@@ -127,19 +131,24 @@
   且 `requests>=2`；`usage_records` 行数增长与轮次一致，`prune()` 后回落。
 - 回滚：mod 侧一个开关（不注册该 hook）；服务侧新端点无人调用即无影响。
 
-### M-5 判据达成后，把 mod 设为默认、CDP 转备用
+### M-5 判据达成后，把 mod 设为默认、CDP 转备用 —— **已达成（2026-10-16 直接跳到 M-6）**
 
-- 改：`watchdog.follow()` 先看 mod 是否已上报心跳（`mod.lock` 持有者 + `mod.log` 新鲜度），
+- 原计划：`watchdog.follow()` 先看 mod 是否已上报心跳（`mod.lock` 持有者 + `mod.log` 新鲜度），
   在则**不再 attach CDP**；不在才走现路。`--install-shortcut` 从推荐降级为可选。
-- 验收：`--status` 的 `inject_mode` 区分 `mod|cdp|none`，三条路径各有回归用例。
-- 回滚：一个开关回到"CDP 优先"。
+- 实际：M-3 之后 `claim_inject_lock()` 已经在"载体在推就让位"，而 2026-10-16 用户直接批准 M-6，
+  所以这一阶段的"降级为备用"被跳过——**没有备用腿了**。`--status` 的 `inject_mode` 随之删除，
+  `carrier` 只剩 `mod|none` 两态（三条路径的回归用例简化为两条，见 `tests/test_watchdog.py::CarrierReportTests`）。
 
-### M-6（**本轮明确不做**，需另行批准）拆除 CDP 通路
+### M-6 拆除 CDP 通路 —— **已执行（2026-10-16，用户点头）**
 
-`app/inject.py`、`app/launch_shortcut.py`、`DEBUG_ARGS`/`LAUNCH_ARGS` 及
-`tests/test_inject.py`、`tests/test_watchdog.py:344`、`tests/test_launch_shortcut.py` 的端口断言 ——
-**只要 M-6 没做，这些全部原样保留**。它们是 I-1 的另一条腿，也是 mod 断供（宿主换 jiti 配置 / 加沙箱）
-时唯一的退路。删它们要等 mod 通路稳定运行且用户明确点头。
+- 计划里写"本轮明确不做，需另行批准"，并列出保留清单：`app/inject.py`、`app/launch_shortcut.py`、
+  `DEBUG_ARGS`/`LAUNCH_ARGS` 及 `tests/test_inject.py`、`tests/test_watchdog.py:344`、
+  `tests/test_launch_shortcut.py` 的端口断言。用户以"清理端口启动流程和实现，以及本地脚本，
+  只保留独立控制面板窗口入口"批准。执行范围、**故意保留的四项**与验证记录见
+  `docs/DESIGN.md` §11 与本文 §14。
+- 计划里那条退路的代价要说清：删掉 CDP 腿之后，mod 断供（宿主换 jiti 配置 / 加沙箱 / 更新覆盖装载）
+  时**没有第二条投递通道**，只能靠 `entry.py --install-mod` 重装；风险表第一行的缓解措施
+  "I-1 双通道 ⇒ 自动退回 CDP"自 2026-10-16 起不再成立。
 
 ## 4. 风险与失败模式
 
@@ -721,3 +730,24 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 - `7a75220` `c62e720` 端口不再允许两实例共享（`SO_REUSEADDR` 关掉）、服务自报 pid 与所推版本、
   `--status` 新增 `widget_drift`、starter 改问"谁在服务"而不是看 `inject_pid`。
 - `fd4fef3` 追踪器升级为"抓宿主的全部子进程 + 把停窗行引到同一时间线"。
+
+---
+
+## 14. M-6 执行：宿主调试端口腿拆除（2026-10-16）
+
+完整五要素记录在 `docs/DESIGN.md` §11（根因分析 / 修复计划 / 效果验证 / 本轮总结 / commit）。
+这里只留 mod 视角必须知道的三件事：
+
+1. **承载方只剩 mod**。`claim_inject_lock()`、`WidgetInjector`、`follow()`、`launch_host()`、
+   `probe_host()` 与 `inject.lock`/`watchdog.lock` 一起删除；`--status` 不再有 `inject_mode`/
+   `inject_pid`/`debug_port` 这些字段，`carrier` 只剩 `mod|none`。面板 设置 → 后端运行
+   原来那两行"宿主调试端口/已挂载页面"换成"读数条载体/载体心跳"。
+2. **§4 风险表第一行的缓解措施作废**。"createRequire("electron") 断供 ⇒ I-1 双通道自动退回 CDP"
+   不再成立；断供时的动作是 `entry.py --install-mod` 重装，且 `--mod-status` 会报载荷与源码的
+   sha256 漂移。这一条是本决策**主动接受的代价**，不是遗漏。
+3. **让位语义变了**。以前"载体在推 ⇒ CDP 腿让位"；现在没有第二条腿可让，`mod.lock` 只剩
+   "宿主内多实例选主"这一个用途（`docs/DESIGN.md` L-3/L-4）。让位进程带 10 s 重试那条（§9.3）不变。
+
+入口收敛：`panel-window.cmd`（→ `open-panel.ps1`，内含唯一一份"确保后端"判定，`-BackendOnly` 给
+`install.ps1` 复用，`-Restart` 换掉陈旧实例）。`quota-launch.cmd`、`start-readout.ps1`、`launch.ps1`、
+`start_chrome.bat`、`start_server.bat`、`tools/start-widget.ps1` 全部删除。
