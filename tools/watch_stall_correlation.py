@@ -24,6 +24,9 @@ STALL_PATTERN = re.compile(r"\[(\d{4}-\d{2}-\d{2}T[\d:.]+Z)\] (LOOP_STALL|LOOP_I
 INTERESTING = re.compile(r"Command Code|git|node|bash|rg|python|conhost|cmd", re.I)
 
 
+VIEW_PATTERN = re.compile(r"inst=(\d+#\d+)")
+
+
 def log_path() -> Path:
     return Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "CommandCodeQuota" / "mod.log"
 
@@ -98,6 +101,10 @@ def main() -> int:
 
     events = []
     series: list = []
+    # A window in which nobody created a view proves nothing about stalls. Count the views, so
+    # "zero stalls" can never again be read as "no stalls happen" (this cost two rounds today).
+    seen_views: set = set()
+    triggers: list = []
     baseline = {"ticks": 0, "with_git": 0, "names": {}}
     last_census = 0.0
     deadline = time.time() + args.seconds
@@ -115,6 +122,10 @@ def main() -> int:
             offset += len(blob)
             chunk = blob.decode("utf-8", errors="replace")
             for line in chunk.splitlines():
+                view = VIEW_PATTERN.search(line)
+                if view and view.group(1) not in seen_views:
+                    seen_views.add(view.group(1))
+                    triggers.append((time.strftime("%H:%M:%S"), view.group(1), line[:60]))
                 match = STALL_PATTERN.search(line)
                 if not match:
                     continue
@@ -139,7 +150,12 @@ def main() -> int:
             series.append((time.strftime("%H:%M:%S"), free_gb,
                            sum(1 for name, _ in kids if name in ("git.exe", "cmd.exe"))))
 
-    print(f"\nstalls captured: {len(events)}")
+    print(f"new views during the window (the trigger): {len(triggers)}")
+    for stamp, token, line in triggers[:10]:
+        print(f"    {stamp}  {token}  {line}")
+    if not triggers:
+        print("    NONE - nobody created or attached a conversation, so the stall count below means nothing")
+    print(f"stalls captured: {len(events)}")
     for at, kind, ms, kids in events:
         git = [started for name, started in kids if name == "git.exe"]
         print(f"    {at} {kind} ms={ms} git_children={len(git)} started={git}")
