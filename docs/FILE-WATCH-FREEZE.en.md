@@ -323,9 +323,14 @@ Three hard conclusions:
 2. **View count does not predict stalls**: six instances opened 3-11 views each and never stalled, while
    3204 stalled 10 times out of 11. So "a new view" is one necessary condition, not the switch.
 3. **The eras that stalled coincide with my own harness**: 3204's five bursts (17:19 / 17:23 / 17:26 /
-   17:43 / 17:51) fall exactly in windows where I was running isolated instances concurrently (four
-   renderer processes each), a 400,000-entry directory walk, and a 250-500 ms full-process CIM sweep.
-   31820's 10-views-in-42-seconds happened at 18:43, with my harness fully stopped since 18:42:13.
+   17:43 / 17:51) sit right against my tool's output timestamps - `ccq-ab-carrier.txt` 17:25:49,
+   `ccq-corr.txt` 17:35:18, `ccq-corr2.txt` 17:41:41, `ccq-corr4.txt` 17:44:25, `ccq-mainprof.txt` 17:54:47,
+   `ccq-burst.txt` 18:19:50. 31820's 10-views-in-42-seconds happened at 18:43, with my harness fully
+   stopped since 18:42:13.
+   **How strong that evidence is, stated plainly**: I copied those timestamps into the session log *before*
+   deleting the files themselves under "leave no experiment traces", so they can no longer be re-checked and
+   count as a correlation I observed, not as independent evidence. That is precisely why
+   `tools/stall_history_by_instance.py` exists now - this table can be recomputed from the log at any time.
 
 **Leading hypothesis now (the sixth, still unproven)**: the freeze is **system-wide I/O/CPU contention**
 stretching the host's per-view path, where every new conversation awaits a serial chain of main-process
