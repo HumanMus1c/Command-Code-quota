@@ -579,8 +579,9 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 - **闪窗 = 宿主**：每开一个会话，宿主起一次项目文件监视，`@parcel/watcher` 去探测 watchman 后端
   （`cmd.exe /c watchman … get-sockname`）。`cmd.exe` 是控制台程序 ⇒ 开窗；本机 **watchman 未安装**
   （`where.exe` 无、无进程）⇒ 探测必然失败但仍花 **106–138 ms**（实测三次）。
-- 宿主侧入口：`out/main/index.js:711126` `startProjectWatch(webContents, projectPath)`，
-  **受自带开关 `DISABLE_FILE_WATCHER=1` 控制**（`desktopFlagOn`，`out/main/index.js:709015` 附近）。
+- 宿主侧入口：`out/main/index.js:20652` `startProjectWatch(webContents, projectPath, displayPath)`
+  （0.1.55 上 `grep -n` 核实的行号；此处原来写的 `:711126` 是旧版本按字节偏移记下的，已作废），
+  **受自带开关 `DISABLE_FILE_WATCHER=1` 控制**（`:20587` 定义、`:20656` 提前返回；`desktopFlagOn` 在 `:50`）。
 - **插件侧清白**：同一批 `CHAT-EVENT` 里 `factory_ms=1`，整场追踪 `OUR-SERVICE` 只命中我自己的诊断 shell
   （已把匹配收紧成 `entry.py*--serve*`）。
 
@@ -615,11 +616,17 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 
 ## 13. 冻结与闪窗结案：宿主的每会话文件监视（2026-10-16）
 
+> **2026-10-16 二次修订（必读）**：本节把冻结归因到"`startProjectWatch` 的订阅/递归快照成本"，
+> 该归因**已被实测排除**；完整数字、行号修正、以及一条我自己撤回又撤回错的结论，都在
+> [`FILE-WATCH-FREEZE.zh.md`](FILE-WATCH-FREEZE.zh.md) / [`FILE-WATCH-FREEZE.en.md`](FILE-WATCH-FREEZE.en.md)。
+> 仍然成立的部分：冻结与新建会话同源、两个 `CMD_` 旗标能消除它、载体侧清白。
+
 ### 13.1 结论
 
 **"开对话卡 7–8 秒"与"闪一下的窗口"同源，都在宿主自己的每会话文件监视路径上；载体侧全程 0–6ms，与此无关。**
 关掉该路径的旗标是 `CMD_DISABLE_FILE_WATCHER=1`（宿主读的是带 `CMD_` 前缀的环境变量，
 `out/main/index.js` 的 `DESKTOP_ENV_PREFIX = "CMD_"`；裸名 `DISABLE_FILE_WATCHER` **无效**）。
+"同源"到"具体哪一行代码"这一步**没有结案**：见上面修订块。
 
 ### 13.2 判据链（每一行都是实测，不是推断）
 
@@ -629,8 +636,8 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 | mod 的读+转译 | 1.1–2.1ms（宿主自带 jiti 2.7.0、`moduleCache:false` 复现） | 排除 |
 | 目录枚举 / 转录解析 / git | 0.01–0.14s；103MB 全解析 1.37s；git 本地 0.04s、网络 1.2–1.5s | 全部排除（凑不出 7 秒整块） |
 | 网络等待 | `LOOP_STALL` 的语义是**事件循环被同步占住**，promise 等待不会让它晚到 | 机制上排除 |
-| 宿主的 `cmd /c watchman … get-sockname` | 每次开对话一条，106–138ms | **闪窗**（同源，非 7 秒） |
-| 宿主的每会话文件监视（`startProjectWatch` → `@parcel/watcher`） | 关旗标后：3 个新会话 `LOOP_STALL` **0 次**，且 watchman 探测 **0 次** | **冻结** |
+| 宿主的 `cmd /c watchman … get-sockname` | 每次开对话一条，106–138ms（实录见 §12.1）；本轮 8 次独立订阅未复现该探测，原因未定 | **闪窗**（量级 0.1 秒，与 7 秒无关） |
+| 宿主的每会话文件监视（`startProjectWatch` → `@parcel/watcher`） | 关旗标后：3 个新会话 `LOOP_STALL` **0 次** ⇒ 冻结在这条路径上。**但订阅本身 1–69ms、15,797 条冷全树枚举 569ms**（宿主自己那份 `watcher.node`、原样参数、真实项目根实测） | 路径成立，**"订阅/快照成本"这一解释被排除**；归属见新文档 §6 |
 
 ### 13.3 一次作废的实验（记下来免得重演）
 
@@ -652,8 +659,10 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
   说明监视器旗标至少是闪窗的因，冻结同源的可能性最大。要精确到单个旗标，再做一次只带
   `CMD_DISABLE_FILE_WATCHER=1` 的重启即可。
 - 载体里的 `LOOP_STALL` 计时保留：它就是这次的定案工具（用我们自己的定时器量宿主主线程被同步占住多久）。
-- 值得给宿主提的 bug：`startProjectWatch` 在**主线程**上等原生订阅返回，实测每次建会话阻塞 6.5–8.6 秒；
-  且 watchman 后端探测用未隐藏控制台的 `cmd.exe`，在没装 watchman 的机器上每次开对话闪一个窗口。
+- 值得给宿主提的 bug（措辞已按二次修订收紧）：渲染层新建会话时 `await` 的 `FILE_WATCH_START` 处理器在
+  **主进程**里做两次递归订阅并把结果回给渲染层，实测每次建会话界面阻塞 6.5–8.6 秒——**阻塞时长实测，
+  "出自在哪一行"未证**；另外 watchman 后端探测用未隐藏控制台的 `cmd.exe`，在没装 watchman 的机器上
+  每次开对话闪一个窗口（106–138ms）。完整要点与复现数据见 `FILE-WATCH-FREEZE.zh.md` §8。
 
 ### 13.5 本轮附带修掉的（都已提交）
 
