@@ -28,6 +28,10 @@ const CLAIM_RETRY_MS = 10_000;
 // slow cases write a line, so the log stays bounded while the number comes from the
 // user's machine rather than from a lab.
 const TICK_SLOW_MS = 400;
+// A page write is only answered by the renderer's own main thread. Timing it from here gives
+// "how long the window could not answer" without injecting gauge code into the widget (which
+// would cost a version bump and freeze the board in the window that is already open).
+const PAGE_SLOW_MS = 1500;
 const STAMP_SLOW_MS = 150;
 // The carrier's own timer is the cheapest possible main-thread stall gauge: setInterval
 // in the main process fires late when that thread was busy, so a gap of roughly two
@@ -423,10 +427,15 @@ export default async function (cmd: ModApi): Promise<void> {
 
       let push = false;
       if (body) {
+        const wroteAt = Date.now();
         try {
           await win.webContents.executeJavaScript(updateExpression(body), true);
           push = true;
           pushFailures = 0;
+          const pageMs = Date.now() - wroteAt;
+          if (pageMs > PAGE_SLOW_MS) {
+            writeLog(`PAGE_SLOW ms=${pageMs} inst=${token} win=${win?.id ?? "?"}`);
+          }
         } catch (error: any) {
           pageFailures += 1;
           writeLog(`UPDATE_ERROR ${String(error?.message ?? error).slice(0, 160)} fails=${pageFailures}`);

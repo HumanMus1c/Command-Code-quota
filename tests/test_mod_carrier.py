@@ -132,6 +132,18 @@ class ClaimJudgementTests(unittest.TestCase):
         self.assertIn('LOOP_IDLE', self.code)
         self.assertRegex(self.code, r'gap > LOOP_IDLE_MS \? "LOOP_IDLE" : "LOOP_STALL"')
 
+    def test_the_carrier_times_its_own_page_write(self) -> None:
+        # The symptom the user reports lives in the renderer, and a main-thread gauge is blind
+        # to it. A page write is answered by that thread, so timing it measures "the window
+        # could not answer for N ms" with no page-side code, no version bump and no ask.
+        self.assertIn("PAGE_SLOW", self.code)
+        # Not just the constant's name: the line that must reach the log.
+        self.assertRegex(self.code, r'PAGE_SLOW ms=\$\{pageMs\}')
+        bound = re.search(r"const PAGE_SLOW_MS = ([\d_]+);", self.source)
+        self.assertIsNotNone(bound, "mod/index.ts no longer bounds the page-write warning")
+        self.assertLessEqual(int(bound.group(1).replace("_", "")), 5_000)
+        self.assertIn("Date.now() - wroteAt", self.code)
+
     def test_the_carrier_records_which_switches_the_host_started_with(self) -> None:
         # The freeze A/B was void once because a missing CMD_ prefix meant the flag never
         # applied and nobody could tell afterwards. The carrier is the only witness that is

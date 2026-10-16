@@ -7,11 +7,16 @@ This document supersedes four statements in `docs/MODS-INJECTION.md` §12–§13
 (see §5). One of them **withdraws a retraction I wrote earlier this round** — recorded here so nobody
 mistakes it for settled.
 
-Verdict in one line: **the 6–8 second freeze did not reproduce under any condition I could construct,
-the file-watch path is ruled out item by item by direct measurement, and the flag A/B was a two-variable
-experiment (the machine was also quiet at that moment), so "the flags removed the freeze" is not evidence
-either.** The strongest remaining explanations are external resource contention and the host's own
-auto-update window. See §5 and §6.
+Verdict in one line (settled on the evening of 2026-10-16): **the freeze is real - the user's own
+instance logs `LOOP_STALL ms=7194` even with `on=none`, i.e. carrying no switches at all - and
+"the flags removed it" is an artefact of a two-variable experiment, which is now overturned.**
+As for what holds the main thread for seven seconds: the subscription, the recursive snapshot, the
+file index, realpath, git, the watchman probe and switching into a 13 MB transcript were each measured
+at **hundreds of milliseconds**, and none of them can add up to 7 s. What this document disproves is
+therefore *"the cost of these operations is the freeze"* - **not the freeze itself**. The remaining
+difference must live in the state of the user's instance (windows already open, a session mid-run, a
+hand-built layout), which is why `PAGE_SLOW` was added: from outside, it measures how long the page
+could not answer (§6c), so the next occurrence separates main-process from renderer by itself.
 
 ---
 
@@ -183,10 +188,41 @@ CPU profiles agree: longest single sample gap 84 ms (A) and 37 ms (B); no functi
 time anywhere.
 
 ⇒ Six isolated cells plus two real-instance cells, all with the switches **off**, never reproduce a
-seconds-long stall - including on the biggest root the user actually works in.
-"The watcher/index freezes new chats" is now **positively disproved on the user's own instance**. The one
-thing still unexplained is what starved the host during those 17 recorded stalls, and every one of them
-falls inside a window where my own harness was running.
+seconds-long stall. But those two real-instance cells measured **creating** a thread; the gesture the
+user reported - switching to an existing conversation - had not been measured at all until §6c.
+
+## 6c. The switch path measured properly: a 13 MB transcript is still under 300 ms - and the user's instance stalled 7.2 s with `on=none`
+
+The first attempt was void: the twelve threads offered by the state were the **empty** ones I had
+created myself that afternoon (`messages: []`). Selecting by on-disk transcript size instead
+(`--open-heaviest`) gives:
+
+| Thread opened | Its transcript | Project transcript total | Worst renderer silence |
+| --- | --- | --- | --- |
+| Miuix Migration (WinWin) | **13.1 MB** | 82.2 MB | **261 ms** |
+| AutoCrop Setting Control (MoePlayer) | 4.4 MB | 21.1 MB | 222 ms |
+| Analyze Userscript Project (MGGA) | 0.1 MB | 0.1 MB | 242 ms |
+| Project Analysis (antigrative-dashboard) | 0.0 MB | 0.0 MB | 175 ms |
+
+The CPU profile of the same instance shows a 54 ms longest sample gap and 97 ms maximum self time in
+any function. So the switch path is quiet here too.
+
+Yet the user's own instance recorded `LOOP_STALL ms=7194` at 16:24:01 - twelve seconds after a start
+that carried **no** switches (`FLAGS … on=none`), at the same instant as a second view
+(`inst=3204#2`). The two results do not contradict each other: the difference is **state**, not code.
+My instance is a *copy* of the profile with no windows already open, no session mid-run and no manually
+built layout.
+
+So this round adds the instrument that can tell the two threads apart without asking anything of
+anyone: **`PAGE_SLOW`**. Every tick, the carrier already writes the readings into the page, and only
+the renderer's main thread can answer that write - so timing it measures "how long the window could not
+answer" from outside. No gauge code inside the widget, no version bump, no frozen board in the window
+that is already open.
+
+- `LOOP_STALL` large, `PAGE_SLOW` small ⇒ the **main process** was held (menus, IPC, other windows).
+- Both large ⇒ the page the user is looking at was held - the reported symptom.
+- Both small and it still feels stuck ⇒ look at the compositor/GPU (this machine's card has a WHEA/TDR
+  fault history), which no JS-level gauge can see.
 
 ## 7. What is still open, and how to close it
 
