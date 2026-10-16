@@ -123,6 +123,14 @@ class ClaimJudgementTests(unittest.TestCase):
         match = re.search(r"const LOOP_STALL_MS = ([^;]+);", self.source)
         self.assertIsNotNone(match, "mod/index.ts no longer derives LOOP_STALL_MS")
         self.assertIn("PUSH_INTERVAL_MS", match.group(1))
+        # A suspended laptop also fires late: 29565002 ms of "stall" was one night of
+        # sleep. Suspended and blocked must not share a name, or every count of real
+        # freezes lifted from mod.log is wrong.
+        idle = re.search(r"const LOOP_IDLE_MS = ([\d_]+);", self.source)
+        self.assertIsNotNone(idle, "mod/index.ts no longer bounds the idle case")
+        self.assertGreater(int(idle.group(1).replace("_", "")), 10_000)
+        self.assertIn('LOOP_IDLE', self.code)
+        self.assertRegex(self.code, r'gap > LOOP_IDLE_MS \? "LOOP_IDLE" : "LOOP_STALL"')
 
 
 class ClaimReportTests(unittest.TestCase):

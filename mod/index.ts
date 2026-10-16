@@ -35,6 +35,8 @@ const STAMP_SLOW_MS = 150;
 // the chat events, which is what makes "opening a chat freezes it for seconds" measurable
 // instead of anecdotal.
 const LOOP_STALL_MS = PUSH_INTERVAL_MS * 2 + 500;
+// Past a minute the host was suspended, not blocked; the two must not share a name.
+const LOOP_IDLE_MS = 60_000;
 
 export default async function (cmd: ModApi): Promise<void> {
   const openedAt = Date.now();
@@ -335,7 +337,11 @@ export default async function (cmd: ModApi): Promise<void> {
         // Late arrival of our own timer = the host's main thread was busy elsewhere.
         const gap = started - lastTickAt;
         if (gap > LOOP_STALL_MS) {
-          writeLog(`LOOP_STALL ms=${gap} expected=${PUSH_INTERVAL_MS} inst=${token}`);
+          // A laptop that slept for hours also arrives "late", and writing it up as a
+          // 29565002 ms stall would poison every count of real freezes taken from this
+          // log. Suspended is not blocked, so it gets a name that says so.
+          const kind = gap > LOOP_IDLE_MS ? "LOOP_IDLE" : "LOOP_STALL";
+          writeLog(`${kind} ms=${gap} expected=${PUSH_INTERVAL_MS} inst=${token}`);
         }
       }
       lastTickAt = started;
