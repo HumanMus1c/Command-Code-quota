@@ -131,6 +131,14 @@ class BrowserSessionRestoreTestCase(unittest.TestCase):
         self._previous_data = os.environ.get("COMMANDCODE_QUOTA_DATA")
         self._previous_cc = os.environ.get("CC_SWITCH_DB")
         self._previous_env_key = os.environ.get("COMMAND_CODE_API_KEY")
+        # detect_source() reads ~/.commandcode/auth.json and config.json through a fixed
+        # Path.home(), so on a machine where Command Code is really logged in with a key
+        # that key is found first and credential_mode lands on "api_key" no matter what
+        # this test saves. Emptying the home is what keeps the fixture hermetic.
+        self._previous_home = os.environ.get("HOME")
+        self._previous_userprofile = os.environ.get("USERPROFILE")
+        os.environ["HOME"] = self._tmp.name
+        os.environ["USERPROFILE"] = self._tmp.name
         os.environ["COMMANDCODE_QUOTA_DATA"] = self._tmp.name
         # Keep the test hermetic: no CC Switch database, no ambient API key.
         os.environ["CC_SWITCH_DB"] = str(Path(self._tmp.name) / "absent.db")
@@ -141,6 +149,8 @@ class BrowserSessionRestoreTestCase(unittest.TestCase):
             ("COMMANDCODE_QUOTA_DATA", self._previous_data),
             ("CC_SWITCH_DB", self._previous_cc),
             ("COMMAND_CODE_API_KEY", self._previous_env_key),
+            ("HOME", self._previous_home),
+            ("USERPROFILE", self._previous_userprofile),
         ):
             if previous is None:
                 os.environ.pop(name, None)
