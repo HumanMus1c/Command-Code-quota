@@ -904,4 +904,7 @@
 
 - `421aeaa` `[docs] Rename the freeze report after the watcher: it is a chat-switch freeze`
 - `36d78f4` `[fix] Retire the debugging-port leg: one entry, and the mod carries the board`
-- 本节与 §5/§7/§10 的改写随本条文档提交（回滚点 `2a97ea1`，即改名前的 master）。
+- `9693a2b` `[fix] Point the widget harness and the name sweep at what still exists`
+- `a28d707` `[docs] Write the retirement down: one entry, one carrier, one port that is ours`
+  （本节 §11 与 §2/§5/§7/§10 的改写都在这条里）
+- 回滚点 `2a97ea1`（改名前的 master）。
