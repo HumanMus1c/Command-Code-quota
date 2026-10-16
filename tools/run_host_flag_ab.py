@@ -229,6 +229,10 @@ def main() -> int:
                              "(switching projects is a different path than creating a thread)")
     parser.add_argument("--watch", type=float, default=0.0,
                         help="click nothing and just probe for this many seconds - the user reproduces by hand")
+    parser.add_argument("--private-runtime", action="store_true",
+                        help="with --isolated: give the copy its own LOCALAPPDATA so its carrier is not "
+                             "a stand-by passenger - otherwise the whole carrier work loop (the thing "
+                             "under suspicion) never runs and a clean result proves nothing")
     parser.add_argument("--list", action="store_true",
                         help="print every clickable label and the app-state shape, then exit (no clicks)")
     parser.add_argument("--isolated", action="store_true",
@@ -256,6 +260,7 @@ def main() -> int:
     port_file = profile / "DevToolsActivePort"
     port_mtime = port_file.stat().st_mtime if port_file.exists() else 0.0
     iso_dir = None
+    private_log = None
     process = None
 
     if args.attach_only:
@@ -312,6 +317,12 @@ def main() -> int:
         stripped = [name for name in env if name.startswith(("CMD_", "CC_"))]
         for name in stripped:
             env.pop(name)
+        if args.isolated and args.private_runtime and iso_dir:
+            local = iso_dir / "localappdata"
+            local.mkdir(parents=True, exist_ok=True)
+            env["LOCALAPPDATA"] = str(local)
+            private_log = local / "CommandCodeQuota" / "mod.log"
+            print(f"  private runtime at {local} - the copy carries for itself, it will not stand by")
         print(f"launching without flags (stripped: {stripped or '(none in this shell)'}); shortcut untouched")
 
         argv = [exe]
@@ -486,7 +497,7 @@ def main() -> int:
     print("\nworst silence per thread:", per_thread or "(no clicks landed)")
     print("verdict inputs: a cell is 'frozen' when worst silence reaches ~1000ms or more.")
 
-    modlog = Path(os.environ.get("LOCALAPPDATA", "")) / "CommandCodeQuota" / "mod.log"
+    modlog = private_log or Path(os.environ.get("LOCALAPPDATA", "")) / "CommandCodeQuota" / "mod.log"
     if modlog.exists():
         lines = [l for l in modlog.read_text(encoding="utf-8", errors="replace").splitlines()
                  if str(process.pid) in l]
