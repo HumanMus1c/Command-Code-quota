@@ -87,7 +87,10 @@ def census(pids: list) -> list:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--seconds", type=float, default=180.0)
+    parser.add_argument("--seconds", default=180.0, type=float)
+    parser.add_argument("--baseline-every", default=5.0, type=float,
+                        help="seconds between baseline censuses; each one enumerates every process, so a "
+                             "long recording on a 16 GB machine should sample it slower, not faster")
     args = parser.parse_args()
 
     path = log_path()
@@ -134,7 +137,7 @@ def main() -> int:
                 events.append((at, kind, int(ms), kids))
                 shown = ", ".join(f"{name}@{started}" for name, started in kids if INTERESTING.search(name)) or "(no children)"
                 print(f"  {at}  {kind} ms={ms}  {memory()}\n      children then: {shown}")
-        if time.time() - last_census >= 5.0:
+        if time.time() - last_census >= args.baseline_every:
             last_census = time.time()
             kids = census(host_pids() or pids)
             baseline["ticks"] += 1
