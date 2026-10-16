@@ -45,9 +45,11 @@ def main() -> int:
     parser.add_argument("--target-index", type=int, default=0, help="which page target")
     parser.add_argument("--top", type=int, default=15, help="rows of the self-time table")
     parser.add_argument("--out", default="", help="where to write the .cpuprofile")
+    parser.add_argument("--port", type=int, default=0, help="debugging port, skipping discovery")
+    parser.add_argument("--profile", default="", help="profile dir holding DevToolsActivePort")
     args = parser.parse_args()
 
-    port = devtools_port(commandcode_profile_dir())
+    port = args.port or devtools_port(Path(args.profile).expanduser() if args.profile else commandcode_profile_dir())
     if not port:
         print("NO DEBUG PORT - the host was started without one, so nothing can be profiled.")
         print("  give the user's own shortcut the port, then let them start the host themselves:")

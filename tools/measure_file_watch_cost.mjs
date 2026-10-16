@@ -144,8 +144,9 @@ for (const root of roots) {
     return { same_as_given: resolved === root };
   }));
 
+  let eventsSeen = 0;
   entry.steps.push(await timed('subscribe_root', async () => {
-    const sub = await watcher.subscribe(root, () => {}, { ignore: IGNORED });
+    const sub = await watcher.subscribe(root, (_error, events) => { eventsSeen += (events || []).length; }, { ignore: IGNORED });
     subscriptions.push(sub);
     return { ok: true };
   }));
@@ -159,6 +160,12 @@ for (const root of roots) {
     }));
   }
 
+  /* Subscribing fast only proves the call returned. The initial enumeration runs on the
+   * watcher's own thread and can still land on this one afterwards, so sit on the heartbeat
+   * for four seconds and see whether anything arrives - that is the burst a real session gets. */
+  entry.steps.push(await timed('observe_after_subscribe', () => sleep(4000)));
+  entry.events_seen_after_subscribe = eventsSeen;
+
   /* writeSnapshot runs the same native recursive walk and writes down what it saw, so the
    * tree size comes from the watcher's own output instead of a guess. Measured result:
    * query mode does NOT apply the ignore option at all - the three variants returned
@@ -166,7 +173,11 @@ for (const root of roots) {
    * cold enumeration take", and the ignore question is answered by the subscription test
    * above, which is the one that can observe what actually reaches the callback. */
   const snapshot = path.join(os.tmpdir(), `ccq-snapshot-${path.basename(root)}.txt`);
-  for (const [label, ignore] of [['walk_no_ignore', []], ['walk_as_host', IGNORED], ['walk_globby', IGNORED_GLOBBED]]) {
+  /* The app never calls writeSnapshot, so for roots big enough to take minutes the query-mode
+   * walk is skipped - CCQ_SKIP_SNAPSHOT=1 keeps a run on a huge tree bounded. */
+  const variants = process.env.CCQ_SKIP_SNAPSHOT === '1' ? [] :
+    [['walk_no_ignore', []], ['walk_as_host', IGNORED], ['walk_globby', IGNORED_GLOBBED]];
+  for (const [label, ignore] of variants) {
     entry.steps.push(await timed(label, () => {
       fs.rmSync(snapshot, { force: true });
       return watcher.writeSnapshot(root, snapshot, { ignore }).then(() => {
