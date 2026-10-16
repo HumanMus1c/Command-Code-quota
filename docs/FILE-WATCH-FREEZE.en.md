@@ -165,10 +165,13 @@ Unproven: **which function owns the user's 6.5–8.6 s**. The six cells above ex
 snapshot, realpath, git and the probe, and demote "the flags did it" to unproven. Three leads remain,
 each closable by a host start the user makes themselves (we never restart or drive the user's host):
 
-1. **Capture the scene next time**: note the clock (the carrier writes `LOOP_STALL` into `mod.log`
-   anyway) and say whether anything else was running. Every historical stall coincides with a window in
-   which my own harness was running tests, node fixtures or 50 ms CIM sweeps, and with the first
-   15–70 s after the host restarted.
+1. **Read the switches back first**: the carrier now writes one line per host process into `mod.log` -
+   `FLAGS inst=… pid=… on=DISABLE_FILE_WATCHER,DISABLE_FILE_INDEX` ([mod/index.ts:83](../mod/index.ts),
+   pinned red/green). The previous A/B was void precisely because nobody could prove the flag arrived;
+   from now on that does not depend on memory. Then note the clock when it freezes again (the carrier
+   writes `LOOP_STALL` anyway) and whether anything else was running: every historical stall falls in a
+   window where my own harness was running tests, node fixtures or 50 ms CIM sweeps, and within
+   15-70 s of a host restart.
 2. **Check which root the window carried**: `tools/isolate_host_freeze.py --label peek` prints
    `getCwd()`. Seconds-scale cost only becomes plausible for a giant root (see the extrapolation in §6).
 3. **Bisect the two remaining switches**: one start with only `CMD_DISABLE_AUTO_UPDATE=1` (the update

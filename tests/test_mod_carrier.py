@@ -132,6 +132,16 @@ class ClaimJudgementTests(unittest.TestCase):
         self.assertIn('LOOP_IDLE', self.code)
         self.assertRegex(self.code, r'gap > LOOP_IDLE_MS \? "LOOP_IDLE" : "LOOP_STALL"')
 
+    def test_the_carrier_records_which_switches_the_host_started_with(self) -> None:
+        # The freeze A/B was void once because a missing CMD_ prefix meant the flag never
+        # applied and nobody could tell afterwards. The carrier is the only witness that is
+        # inside the process at start, so it has to write what it saw.
+        self.assertIn('FLAGS inst=', self.code)
+        self.assertIn('process.env[`CMD_${name}`]', self.code)
+        for switch in ("DISABLE_FILE_WATCHER", "DISABLE_FILE_INDEX", "DISABLE_AUTO_UPDATE",
+                       "DISABLE_REALPATH_CACHE", "DISABLE_GIT_FSMONITOR"):
+            self.assertIn(switch, self.code, f"mod no longer reports {switch}")
+
 
 class ClaimReportTests(unittest.TestCase):
     """What --status has to be able to tell apart: a claim, a passenger, a corpse."""

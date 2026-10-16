@@ -77,6 +77,23 @@ export default async function (cmd: ModApi): Promise<void> {
     writeLog(`MANIFEST-UNREADABLE inst=${token}`);
   }
 
+  /* The switches this host process started with, written once per mount. Nobody outside can read
+   * them back - a mod only runs after the process exists - and an A/B where nobody can prove the
+   * flag arrived is worth nothing (docs/MODS-INJECTION.md §13.3 cost a whole round to learn that). */
+  const switchNames = [
+    "DISABLE_FILE_WATCHER",
+    "DISABLE_FILE_INDEX",
+    "DISABLE_AUTO_UPDATE",
+    "DISABLE_REALPATH_CACHE",
+    "DISABLE_GIT_FSMONITOR",
+  ];
+  const flagsOn = switchNames.filter((name) => process.env[`CMD_${name}`] === "1").join(",") || "none";
+  // Once per process, not once per window: the switches are a property of the process, and the
+  // log has a line budget precisely because it lives inside the user's host.
+  if (registry.instances === 1) {
+    writeLog(`FLAGS inst=${token} pid=${process.pid} on=${flagsOn}`);
+  }
+
   /* Shared, in-process, and read by every instance: the renderer only ever shows the
    * segments of the *active* mod host, and a new host becomes active on every fresh
    * chat. So the leader alone cannot keep that row alive - each instance has to write
