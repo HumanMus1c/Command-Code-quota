@@ -3,14 +3,15 @@
 Subject: Command Code 0.1.55, `D:\Program Files\Command Code\resources\app\out\main\index.js`
 (1,110,038 bytes / 33,006 lines, on disk since 2026-10-15 10:01).
 The Chinese counterpart is `FILE-WATCH-FREEZE.zh.md`.
-This document supersedes three statements in `docs/MODS-INJECTION.md` §12–§13, annotated in place there
+This document supersedes four statements in `docs/MODS-INJECTION.md` §12–§13, annotated in place there
 (see §5). One of them **withdraws a retraction I wrote earlier this round** — recorded here so nobody
 mistakes it for settled.
 
-Verdict in one line: **the 6–8 second freeze on "new chat" is real and is eliminated by the two `CMD_`
-flags; this round ruled out one explanation for it — the cost of the subscription and the recursive
-snapshot — by running the host's own native module with the host's own arguments against the same real
-project roots.** The remaining attribution needs one host start with a debugging port; the protocol is §6.
+Verdict in one line: **the 6–8 second freeze did not reproduce under any condition I could construct,
+the file-watch path is ruled out item by item by direct measurement, and the flag A/B was a two-variable
+experiment (the machine was also quiet at that moment), so "the flags removed the freeze" is not evidence
+either.** The strongest remaining explanations are external resource contention and the host's own
+auto-update window. See §5 and §6.
 
 ---
 
@@ -84,8 +85,9 @@ console hosts). Window 01:50:40–01:57:38 local.
 | `tools/measure_file_watch_cost.mjs` | Source of every number above, including the behavioural ignore fixture |
 | `tools/probe_watchman_owner.ps1` | Settles who spawns `cmd /c watchman …`: runs the native subscription and `git status` separately while CIM samples every `cmd.exe` child and labels it with its parent's name |
 | `tools/trace_freeze_cdp.py` | The closing instrument: attaches through the debug port the host already opened, records a renderer CPU profile while the user creates a chat, ranks self time per function and reports the longest single gap between samples (a multi-second gap = the thread held inside that one call) |
+| `tools/isolate_host_freeze.py` | The harness behind the six cells in §6: starts an independent instance through `--user-data-dir` (its own debug port, `--flag` to carry exactly one switch, `--pre-click` to walk the first-run wizard, `--then-set-cwd` to switch roots), clicks New thread while a 20 ms CDP heartbeat measures **how long the window cannot answer**, then kills the instance by process tree and deletes the temp profile |
 
-## 5. Three corrections (annotated in place in `MODS-INJECTION.md`)
+## 5. Four corrections (annotated in place in `MODS-INJECTION.md`)
 
 1. **"The host spawns a `cmd /c watchman … get-sockname` child per new chat, and that is the flashing
    window" — the retraction I wrote earlier this round is itself withdrawn; the original finding stands.**
@@ -100,38 +102,78 @@ console hosts). Window 01:50:40–01:57:38 local.
 2. **"The freeze is the cost of `startProjectWatch`'s subscription / recursive snapshot"** — retracted.
    1–69 ms to subscribe and 569 ms for a cold walk of 15,797 entries cannot add up to 6.5–8.6 seconds.
 3. **"LOOP_STALL is the freeze the user sees"** — downgraded to an indirect measure. It reports the **main
-   process's JS thread** being held; the unresponsiveness the user describes lives in the renderer. No
-   window on this machine yet combines "new chat + live child trace + mod.log", so the two have never been
-   tied together by measurement. The strongest link remains §12.1's timeline (probe 4.9–6.1 s before
-   `CHAT-EVENT`). Only the CPU profile in §6 joins them properly.
+   process's JS thread** being held; the unresponsiveness the user describes lives in the renderer. Both
+   sides have now been measured directly in the renderer (§6's heartbeat) and neither reached seconds.
+4. **New, and the most consequential: "the flags removed the freeze" is not evidence.** That A/B changed
+   two variables at once — the flags, and the machine's load (my harness had gone quiet and the host had
+   just been restarted). Re-measuring in an isolated instance with **every switch left off** still produced
+   no seconds-long stall, so "the flags worked" cannot be separated from "the machine went quiet".
 
 One defect that would have made the historical log lie is also fixed: an overnight laptop sleep was
 recorded as `LOOP_STALL ms=29565002`. A late tick over 60 s is now `LOOP_IDLE` (suspended is not
 blocked), pinned red/green in `tests/test_mod_carrier.py`.
 
-## 6. What is still open, and how to close it
+## 6. Six cells measured in an isolated instance (launched, driven and torn down by us)
 
-Unproven: **which function owns the 6.5–8.6 s**, and **which of the two flags does the work** (they
-were set together). Both close with one user-started host (we never restart or drive the user's host):
+`tools/isolate_host_freeze.py` starts a second instance with `--user-data-dir` (the app makes no
+`setPath` call and `requestSingleInstanceLock` keys on the user data directory, so a separate profile
+is a separate instance) and gives it a debugging port on its own command line. The profile is seeded
+from the user's real one - caches, locks and the port file skipped - so login and the project list match
+the working machine. The user's own window was never read, written or restarted.
 
-1. Give the user's own shortcut the debugging port, then let them start the host:
-   `powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithShortcut`
-2. Record once **without** any `CMD_` flag: `.venv\Scripts\python.exe tools\trace_freeze_cdp.py --seconds 14`,
-   creating a chat during the countdown. Then record again with only `CMD_DISABLE_FILE_WATCHER=1`.
-   The difference between the two self-time tables is the attribution, and the largest sample gap is
-   where those seconds went. Carrying a single flag also completes the bisection.
+Two things are measured: **how long the window cannot answer** (a CDP `Runtime.evaluate` heartbeat every
+20 ms; CDP evaluates on the renderer's main thread, so the reply gap *is* the unresponsiveness), and
+**self time per function** from a CPU profile.
 
-## 7. Durability and undo
+| # | Condition | Root the app ended on | Worst renderer gap | Main-thread `LOOP_STALL` |
+| --- | --- | --- | --- | --- |
+| 1 | empty profile | none (first-run wizard) | — | — — the control is called **New thread**, and with no project there is nothing to watch |
+| 2 | all switches off | MoePlayer (5,726 entries) | **39 ms** | 0 |
+| 3 | switches off + `setCwd(WinWin)` | reverted by the app to MoePlayer | 231 ms | 0 — `setCwd` does not stick |
+| 4 | switches off **while** the full unittest suite and the node carrier fixture run | MoePlayer | 171 ms | 0 — the load cell did not reach seconds either |
+| 5 | switches off, `setCwd(home)` right after the click | reverted to MoePlayer | **772 / 744 / 675 ms** | 0 — the only near-seconds effect came from **switching roots**, not from creating a thread |
+| 6 | child sampling during cell 5 | — | 225 `Command Code.exe` + 1 `git.exe` sightings | 0 — no `cmd /c watchman` child |
+
+For "what would it cost to index the home directory if it ever became the root": one capped recursive
+enumeration on this machine took **26.6 s** for 59,989 directories and 340,012 files (13 unreadable
+directories, 2,348 still unvisited at the cap) — roughly **7.8 s** per the host index's own 100,000-file
+limit, which is the magnitude the user reported. **But the app never treated home as its root**, so this
+is a reason to keep looking, not a conclusion.
+
+The host's own `main.log` (recovered from the seeded copy) adds one more lead: several stalls land
+**inside the auto-update check** (the 01:42:19 stall is in the same second as
+`updater checking → up-to-date`; the 01:00:32 stall falls in the 01:00:21→01:00:33 window), and
+**every stall falls within 15–70 s of a host restart**.
+
+## 7. What is still open, and how to close it
+
+Unproven: **which function owns the user's 6.5–8.6 s**. The six cells above exclude subscription,
+snapshot, realpath, git and the probe, and demote "the flags did it" to unproven. Three leads remain,
+each closable by a host start the user makes themselves (we never restart or drive the user's host):
+
+1. **Capture the scene next time**: note the clock (the carrier writes `LOOP_STALL` into `mod.log`
+   anyway) and say whether anything else was running. Every historical stall coincides with a window in
+   which my own harness was running tests, node fixtures or 50 ms CIM sweeps, and with the first
+   15–70 s after the host restarted.
+2. **Check which root the window carried**: `tools/isolate_host_freeze.py --label peek` prints
+   `getCwd()`. Seconds-scale cost only becomes plausible for a giant root (see the extrapolation in §6).
+3. **Bisect the two remaining switches**: one start with only `CMD_DISABLE_AUTO_UPDATE=1` (the update
+   window shares seconds with several stalls), one with only `CMD_DISABLE_FILE_INDEX=1`, recording the
+   renderer each time with `.venv\Scripts\python.exe tools\trace_freeze_cdp.py --seconds 14`.
+
+## 8. Durability and undo
 
 - The flag lives only in the environment **at host start**. The carrier mod cannot set it (it is loaded
   after the host is up) and a `.lnk` `Arguments` field cannot carry environment variables. The only
   persistent form is a user-level variable: `setx CMD_DISABLE_FILE_WATCHER 1`
-  (undo: `reg delete "HKCU\Environment" /v CMD_DISABLE_FILE_WATCHER /f`). **We did not run it.**
+  (undo: `reg delete "HKCU\Environment" /v CMD_DISABLE_FILE_WATCHER /f`).
+  **We did not run it, and we now recommend against it**: it switches off the host's real ability to
+  notice external file changes, and this round could not demonstrate that it buys anything.
 - Configuration the host wrote into the user's repositories (present in all four roots):
   `git -C <repo> config --local --unset core.fsmonitor` / `--unset core.untrackedcache`;
   to stop it being written: `setx CMD_DISABLE_GIT_FSMONITOR 1`.
 
-## 8. Points for the upstream report (rewritten to match this evidence)
+## 9. Points for the upstream report (rewritten to match this evidence)
 
 1. The `FILE_WATCH_START` handler `await`s two recursive native subscriptions **in the main process**
    and returns their result to the renderer, which is waiting on it while creating a chat — so any
