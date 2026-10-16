@@ -558,6 +558,11 @@ stopAll();
 await settle(100);
 check("every interval started was cleared again", counted.intervals === counted.cleared, `started=${counted.intervals} cleared=${counted.cleared}`);
 
+/* Read the stall legs back before the temp directory goes away: the checks assert substrings,
+ * and "did the profiler name a real frame, or only (idle)" is a thing a person has to see. */
+const witness = logLines().filter((line) => /LOOP_STALL ms=|STALL_RING|PROFILE stop=captured/.test(line));
+process.stderr.write(`${witness.slice(-3).join("\n")}\n`);
+
 fs.rmSync(work, { recursive: true, force: true });
 
 const failed = checks.filter((entry) => !entry.pass);
