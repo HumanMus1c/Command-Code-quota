@@ -302,7 +302,9 @@ CDP 腿会照常拿到 `inject.lock`；之后 mod 变成 push-capable，但那�
 1. **完全退出 Command Code 再普通双击启动**（不带任何参数）。必须重启：
    M-1 的实例已在该进程里当选 leader，`globalThis` 名额不会换手，新代码不会成为 leader。
 2. 开一个新聊天 ⇒ 输入框上方应出现**完整读数条**，下方官方小字应为 `CCQ v19 · 仅宿主数据`。
-3. 启动本地服务（`start-readout.ps1` 或 `pythonw entry.py --serve`）⇒ 官方小字翻成 `CCQ v19 · 服务在推`，
+3. 启动本地服务（当时是 `start-readout.ps1`；**2026-10-16 起这条脚本已删**，改用
+   `open-panel.ps1 -BackendOnly` 或直接双击 `panel-window.cmd`，也可 `pythonw entry.py --serve`）
+   ⇒ 官方小字翻成 `CCQ v19 · 服务在推`，
    服务侧胶囊（burn/cache/rate/requests/tokens/cost/avg 与月份分母）出值。
 4. 宿主里 `Ctrl+R` 刷新 ⇒ 读数条应在一个 tick（2.5 s）内自己回来。
 5. 回读判据：`mod.log` 应有 `LOAD … leader=true` 与 `INJECT ok`；`mod.lock` 的 `push` 随服务在否翻转；
