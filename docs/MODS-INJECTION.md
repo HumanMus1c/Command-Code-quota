@@ -622,7 +622,7 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 > 旗标一个都没带（`CMD_` 前缀的五个 `DISABLE_*` 全部未设置）、真实项目根挂在窗口上，
 > 六格实测里渲染层最大只有 772ms、主进程 `LOOP_STALL` 全程 0。
 > 完整数字、六格隔离实测、以及一条我自己撤回又撤回错的结论，都在
-> [`FILE-WATCH-FREEZE.zh.md`](FILE-WATCH-FREEZE.zh.md) / [`FILE-WATCH-FREEZE.en.md`](FILE-WATCH-FREEZE.en.md)。
+> [`CHAT-SWITCH-FREEZE.zh.md`](CHAT-SWITCH-FREEZE.zh.md) / [`CHAT-SWITCH-FREEZE.en.md`](CHAT-SWITCH-FREEZE.en.md)。
 > 仍然成立的部分：载体侧清白（`factory_ms=0–1`）、忽略名单只挡顶层而嵌套 `node_modules` 与
 > `.commandcode/` 都会被监视（行为学实测）、宿主会把 `core.fsmonitor` 写进用户的仓库、
 > `get-sockname` 字符串只在 `watcher.node` 里。
@@ -632,12 +632,12 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 > **但同一台用户实例在 `on=none` 下确实记下了 `LOOP_STALL ms=7194`** ⇒ 冻结没有被否证，
 > 被否证的只是"这些动作自身的成本等于冻结"；差异在实例状态而不在代码。
 > 为此载体新增 `PAGE_SLOW`：把每次往页面写数据的往返时间落盘，等于从外面量渲染层答不上话多久，
-> 不需要页面内仪表、不需要升版本、不需要用户配合。详见 `FILE-WATCH-FREEZE.zh.md` §6b/§6c。
+> 不需要页面内仪表、不需要升版本、不需要用户配合。详见 `CHAT-SWITCH-FREEZE.zh.md` §6b/§6c。
 > **2026-10-16 五次补充（~~根因已定位~~，本块已被下面的六次修订整体作废）**：带 `--inspect` 录宿主**主进程** CPU profile 得到
 > `child_process.spawn` 自耗时 **15.5s / 50s（31%）**，同时普查到空闲状态下宿主 **57 次 git 子进程/分钟**，
 > 而本机"造一个进程"要 **35–550ms**（健康 <30ms）。一次新建会话发出的 30–45 次 spawn 正好是 6.4–8.6 秒，
 > 与 11/11 次"stall 尾部恰是新视图诞生"闭合。⇒ 与文件监视、索引、转录、内存换页、旗标、载体都无关；
-> 唯一未定的是"本机造进程为什么这么贵"，两条 30 秒对照实验见 `FILE-WATCH-FREEZE.zh.md` §6d。
+> 唯一未定的是"本机造进程为什么这么贵"，两条 30 秒对照实验见 `CHAT-SWITCH-FREEZE.zh.md` §6d。
 > **2026-10-16 六次修订：上面这条"五次补充"整体作废，根因未定位。** 它的两条支柱都被我自己的复测推翻了：
 > (a) **35–550ms 是我的工装污染读数**——取样时段正是我在扫 40 万个文件、起隔离实例的时候；工装静默后复测
 > p50=20ms / max 31ms，并发跑 6 次新建会话的 spawn 风暴期间也只有 18–26ms ⇒ 本机进程创建是**健康的**，
@@ -645,7 +645,7 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 > (b) 那段 31% 的 profile **里一次 `LOOP_STALL` 都没有**，因此它只能证明"宿主空闲时确实每 60 秒起 57 个 git"
 > （这条仍可报上游），不能证明 spawn 与冻结有因果。
 > 现在能站住的只剩现象学：11/11 次 6.4–8.6 秒 stall 的尾巴都在新 `webContents` 诞生那一刻，
-> 且发生在用户长跑实例、`FLAGS … on=none`。详见 `FILE-WATCH-FREEZE.zh.md` §5.5 / §6d。
+> 且发生在用户长跑实例、`FLAGS … on=none`。详见 `CHAT-SWITCH-FREEZE.zh.md` §5.5 / §6d。
 > **2026-10-16 七次修订（用户实测"已完全不冻结"之后）**：把 28 条 `LOOP_STALL` 按所属宿主进程重排，
 > 得到第一个**有触发的负结果**——用户在自己长跑实例（pid 31820，同一个 65 会话 profile）上
 > **42 秒内连开 10 个视图、0 次 stall**（`factory_ms=0–1`），而当时我的工装已停 2 分钟；
@@ -653,7 +653,7 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 > 六个各开 3–11 个视图的实例一次都没卡 ⇒ "新建视图"只是必要条件，不是开关。
 > 同时作废另一句我写过的"**所有 stall 都在宿主重启后 15–70 秒内**"：同一实例里最晚一次距启动 **87.8 分钟**。
 > **新的头号假设（未证）：系统级 I/O/CPU 争抢把宿主"每视图串行 await 主进程"的路径放大**；
-> 分开它的 A/B（同实例、同 profile、只改负载）见 `FILE-WATCH-FREEZE.zh.md` §6e。
+> 分开它的 A/B（同实例、同 profile、只改负载）见 `CHAT-SWITCH-FREEZE.zh.md` §6e。
 > **2026-10-16 八次修订（B/C 格跑完，用户选 B4 收手）**：负载由用户第一次手势点亮
 > （`SLAVE inst=31820#12 → hammering now`），22:09:22→22:10:42 用户连开 **15 个视图**，
 > `LOOP_STALL` **0**、`PAGE_SLOW` **0**；同期负载压到 CPU 27–68%、`Pages Input` 3,500–13,000/s、
@@ -661,7 +661,7 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 > ⇒ 这格**有效但判不死假设**：我造的负载比这台机器空闲时自己的峰值（磁盘忙 24%、页输入 118,978/s、
 > 磁盘读 700 MB/s）还小，自变量没推进预测失效的区间。
 > **最终状态：未定位、当前不复现、未修**；仪表（`FLAGS` / `LOOP_STALL` / `LOOP_IDLE` / `PAGE_SLOW`）
-> 留在载体里，下次自然发生时自己留证据。详见 `FILE-WATCH-FREEZE.zh.md` §6f/§6g。
+> 留在载体里，下次自然发生时自己留证据。详见 `CHAT-SWITCH-FREEZE.zh.md` §6f/§6g。
 
 ### 13.1 结论
 
@@ -690,7 +690,7 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 第一轮 A/B 我给的是 `DISABLE_FILE_WATCHER=1`，**前缀漏了** ⇒ 旗标从未生效 ⇒ 那轮"仍然卡 7 秒"
 被错当成"文件监视已排除"。教训：**做开关类 A/B 必须带一条独立证据证明开关生效**，不能只看命令跑没跑。
 第二条教训同轮付出：当时用的独立证据是"watchman 探测是否消失"，而隔离实例**旗标全开**时也测不到该探测
-（见 `FILE-WATCH-FREEZE.zh.md` §5/§6），所以它作为见证同样不可靠。
+（见 `CHAT-SWITCH-FREEZE.zh.md` §5/§6），所以它作为见证同样不可靠。
 现在改由载体自己作证：每个宿主进程启动时写一行 `FLAGS … on=<生效的开关>`（`mod/index.ts:83`），
 读日志就知道那次启动到底带没带上，不依赖任何人的记忆或措辞。
 
@@ -712,7 +712,7 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 - 值得给宿主提的 bug（措辞已按二次修订收紧）：渲染层新建会话时 `await` 的 `FILE_WATCH_START` 处理器在
   **主进程**里做两次递归订阅并把结果回给渲染层，实测每次建会话界面阻塞 6.5–8.6 秒——**阻塞时长实测，
   "出自在哪一行"未证**；另外 watchman 后端探测用未隐藏控制台的 `cmd.exe`，在没装 watchman 的机器上
-  每次开对话闪一个窗口（106–138ms）。完整要点与复现数据见 `FILE-WATCH-FREEZE.zh.md` §8。
+  每次开对话闪一个窗口（106–138ms）。完整要点与复现数据见 `CHAT-SWITCH-FREEZE.zh.md` §8。
 
 ### 13.5 本轮附带修掉的（都已提交）
 

@@ -1,8 +1,13 @@
-# Command Code new-chat freeze: mechanism, measured numbers, and this round's retractions
+# Command Code freeze when switching conversations: mechanism, measured numbers, and this round's retractions
+
+Naming note: this document used to be called `FILE-WATCH-FREEZE`, because the freeze seen when
+switching conversations was first blamed on the host's per-session file watcher. That attribution was
+withdrawn (see §5); the watcher is only one of the suspects measured out of the picture, so it no
+longer belongs in the title.
 
 Subject: Command Code 0.1.55, `D:\Program Files\Command Code\resources\app\out\main\index.js`
 (1,110,038 bytes / 33,006 lines, on disk since 2026-10-15 10:01).
-The Chinese counterpart is `FILE-WATCH-FREEZE.zh.md`.
+The Chinese counterpart is `CHAT-SWITCH-FREEZE.zh.md`.
 This document supersedes four statements in `docs/MODS-INJECTION.md` §12–§13, annotated in place there
 (see §5). One of them **withdraws a retraction I wrote earlier this round** — recorded here so nobody
 mistakes it for settled.

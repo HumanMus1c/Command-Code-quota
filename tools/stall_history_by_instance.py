@@ -1,4 +1,4 @@
-"""Rebuild the per-host-process stall table that §6e of FILE-WATCH-FREEZE is built on.
+"""Rebuild the per-host-process stall table that §6e of CHAT-SWITCH-FREEZE is built on.
 
 One instance opening 11 views and stalling 10 times, next to another opening 11 views and stalling zero,
 is the strongest contrast in the whole investigation - so the table that shows it has to be re-derivable

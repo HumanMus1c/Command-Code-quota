@@ -5,7 +5,7 @@ in 60 idle seconds), so if launch cost were abnormal the main thread would be sp
 its life inside child_process.spawn. It is not: with this harness idle the trivial launches come out
 at 18-31 ms (p50 20 ms), and they stay at 18-26 ms even while six conversations are being created
 concurrently. That falsified the "expensive process creation" half of the freeze theory - see
-docs/FILE-WATCH-FREEZE.zh.md 6d. Keep this tool as the check that re-runs that falsification in 30 s.
+docs/CHAT-SWITCH-FREEZE.zh.md 6d. Keep this tool as the check that re-runs that falsification in 30 s.
 
 Run it twice to compare: once as-is, once with the suspected interceptor gone (Watt/S302 process
 injection, or an antivirus real-time scan). Nothing here needs admin, and nothing is installed.
