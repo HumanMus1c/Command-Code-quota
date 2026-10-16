@@ -19,6 +19,13 @@ with my harness stopped. Against that, all five stall bursts of instance 3204 fa
 was running isolated replicas concurrently, walking 400,000 entries and sweeping the process table every
 250-500 ms. **Leading hypothesis, unproven**: system-wide I/O/CPU contention stretches the host's
 serial-per-view main-process path.
+**The last cell (§6g, 22:09) lit the load from the user's own first gesture and still recorded zero stalls
+over fifteen gestures under pressure - but it cannot kill the hypothesis, because the load I produced
+(disk 17 %, page-in 13,000/s) was smaller than the peaks this machine reaches by itself while idle
+(24 %, 118,978/s, 700 MB/s): the independent variable never reached the region where the hypothesis predicts
+failure.** The user chose **B4 - stop**, so no further load is applied; the instruments (`FLAGS` /
+`LOOP_STALL` / `LOOP_IDLE` / `PAGE_SLOW`) stay in the carrier and will record evidence by themselves the
+next time it happens naturally. **State of play: not located, not reproducing, not fixed.**
 **Two pieces of evidence that were written into the verdict have since collapsed.** (a) "creating one
 process on this machine costs 35-550 ms" was **my own harness contaminating the reading** - a clean retest
 gives p50 20 ms / max 31 ms, and even during a concurrent burst of six new conversations the samples stayed
@@ -377,6 +384,33 @@ its first non-self-inflicted candidate.
 Process fix, written down so it does not repeat: **cells B/C are never armed blind again.** Either the user
 says "go" and I arm the instruments, or the user runs one command themselves; waiting costs nothing
 (`--gate-only`, the load exits on its own at the timeout, and it aborts if free memory drops under 700 MB).
+
+## 6g. The B/C cell, measured: valid, negative, and not enough to kill the hypothesis (2026-10-16 22:09; the user chose B4 - stop)
+
+The instruments were armed on the user's word, and the load was lit by **the user's first gesture**
+(`SLAVE inst=31820#12 -> hammering now`, 0.5 s later):
+
+| What | This cell |
+| --- | --- |
+| real user gestures | **15 views** between 22:09:22 and 22:10:42 (`inst=31820#12…#26`), `factory_ms=0-1` |
+| carrier log | `LOOP_STALL` **0**, `PAGE_SLOW` **0**, one `TICK_SLOW ms=439` (sub-second, our own leg) |
+| the load | 39 x 6 s passes, **5,021 MB of cold reads** (21 MB/s), 147,696 file reads, plus a WMI full-process sweep every 200 ms; free memory bottomed at 2,182 MB, so its own abort guard never fired |
+| sampler (proof the load was real) | CPU **27-68 %** (idle 6-24 %), `Pages Input/sec` **3,500-13,000** (idle mean 2,342), host page-fault rate peaking at **24,112/s**, `% Disk Time` 2-17 % |
+
+By the criteria declared before the run, **the cell is valid** (at least five gestures, and pressure clearly
+above the idle floor), and its result is negative: **fifteen gestures under load, still zero freezes.**
+
+**I refuse to write that as "contention falsified"**, and the reason is a number: the load I generated was
+*smaller than the peaks this machine reaches on its own while idle* (idle baseline peaks: `disk 24 %`,
+`Pages Input 118,978/s`, disk read **700 MB/s**, versus my 17 % / 13,000 / 21 MB/s). The independent variable
+was never pushed into the region where the hypothesis predicts failure, so the negative result says "my load
+was not enough", not "load is irrelevant". Recording B4 (stop) here is what keeps a later reader from turning
+this cell into a refutation it does not support.
+
+One loose end that survived the whole night: **the same instance** (pid 31820, the same 65-conversation
+profile) accumulated **26 view attachments today with zero stalls**, while pid 3204 yesterday and this
+afternoon stalled 10 times out of 11. The difference is not in the code, not in the flags, not in transcript
+size - and not in any load I was able to produce.
 
 ## 7. What is still open, and how to close it
 
