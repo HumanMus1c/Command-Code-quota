@@ -907,4 +907,6 @@
 - `9693a2b` `[fix] Point the widget harness and the name sweep at what still exists`
 - `a28d707` `[docs] Write the retirement down: one entry, one carrier, one port that is ours`
   （本节 §11 与 §2/§5/§7/§10 的改写都在这条里）
+- 后续文档补正：`5f32b35`（回填上面这几个 hash）、`666c44f`（修一条引号）、
+  `9785c60`（把 M-2 验收步骤里已不存在的脚本名换成现入口，并给冻结工装写明"端口要你自己带"）。
 - 回滚点 `2a97ea1`（改名前的 master）。
