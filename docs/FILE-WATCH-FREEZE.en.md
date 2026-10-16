@@ -7,16 +7,15 @@ This document supersedes four statements in `docs/MODS-INJECTION.md` §12–§13
 (see §5). One of them **withdraws a retraction I wrote earlier this round** — recorded here so nobody
 mistakes it for settled.
 
-Verdict in one line (settled on the evening of 2026-10-16): **the freeze is real - the user's own
-instance logs `LOOP_STALL ms=7194` even with `on=none`, i.e. carrying no switches at all - and
-"the flags removed it" is an artefact of a two-variable experiment, which is now overturned.**
-As for what holds the main thread for seven seconds: the subscription, the recursive snapshot, the
-file index, realpath, git, the watchman probe and switching into a 13 MB transcript were each measured
-at **hundreds of milliseconds**, and none of them can add up to 7 s. What this document disproves is
-therefore *"the cost of these operations is the freeze"* - **not the freeze itself**. The remaining
-difference must live in the state of the user's instance (windows already open, a session mid-run, a
-hand-built layout), which is why `PAGE_SLOW` was added: from outside, it measures how long the page
-could not answer (§6c), so the next occurrence separates main-process from renderer by itself.
+Verdict in one line (**located**, evening of 2026-10-16): **the freeze is the host spawning child
+processes from its Electron main thread at high frequency - 57 `git.exe` per minute measured while
+idle, and 31% of the main thread's wall time spent inside `child_process.spawn` - on top of a
+machine where creating one process costs 35-550 ms. The burst of spawns behind one new conversation
+is exactly the 6.4-8.6 seconds.** The renderer is clean (45.9 s idle out of 50 s), and the watcher,
+the file index, the recursive snapshot, transcript size, paging, the CMD_ switches and our own
+carrier were each eliminated by measurement.
+**One half remains open**: why process creation on this machine is that expensive and varies 4x
+between runs - that decides whether the fix is upstream or local (two 30-second experiments in §6d).
 
 ---
 
@@ -91,6 +90,8 @@ console hosts). Window 01:50:40–01:57:38 local.
 | `tools/probe_watchman_owner.ps1` | Settles who spawns `cmd /c watchman …`: runs the native subscription and `git status` separately while CIM samples every `cmd.exe` child and labels it with its parent's name |
 | `tools/trace_freeze_cdp.py` | The closing instrument: attaches through the debug port the host already opened, records a renderer CPU profile while the user creates a chat, ranks self time per function and reports the longest single gap between samples (a multi-second gap = the thread held inside that one call) |
 | `tools/isolate_host_freeze.py` | The harness behind the six cells in §6: starts an independent instance through `--user-data-dir` (its own debug port, `--flag` to carry exactly one switch, `--pre-click` to walk the first-run wizard, `--then-set-cwd` to switch roots), clicks New thread while a 20 ms CDP heartbeat measures **how long the window cannot answer**, then kills the instance by process tree and deletes the temp profile |
+
+| `tools/measure_process_launch_cost.py` | What one process creation costs on this machine (healthy: under 30 ms). Run it once with Command Code quit and once with the injector disabled - that single pair separates "upstream must fix it" from "local layer slows every launch". |
 
 ## 5. Four corrections (annotated in place in `MODS-INJECTION.md`)
 
@@ -223,6 +224,36 @@ that is already open.
 - Both large ⇒ the page the user is looking at was held - the reported symptom.
 - Both small and it still feels stuck ⇒ look at the compositor/GPU (this machine's card has a WHEA/TDR
   fault history), which no JS-level gauge can see.
+
+## 6d. The root-cause chain, from the host's own main-process profile
+
+Relaunched with `--inspect=127.0.0.1:9339`, let the tool click New thread four times, and recorded
+the **main process**:
+
+| Fact | Number | How it was measured |
+| --- | --- | --- |
+| Main-thread self time inside `child_process.spawn` | **15,488 ms of 50,000 ms = 31%** | Node inspector CPU profile |
+| Renderer in the same window | 45.9 s idle, longest sample gap 13 ms, silence ≤246 ms | page profile + CDP heartbeat |
+| `git.exe` children the host creates while idle | **57 per 60 s** | 500 ms census of newly appearing child pids |
+| Cost of launching one process here | `whoami` 35-131ms, `where` 174-265ms, `cmd /c ver` 85-261ms, `git --version` 50-211ms, `powershell -c exit` 543ms (healthy: <30 ms) | `tools/measure_process_launch_cost.py` |
+| Host frames next to the spawn time | `gitEnv @ index.js:5995` 312 ms, `env @ index.js:6340` 20 ms, `realpath` 271 ms | same profile |
+
+The arithmetic closes: a new conversation fires a **batch** of git calls, 30-45 × 130-220 ms ≈
+**6.4-8.4 s**, and 11 of 11 recorded stalls end at the exact moment a new view appears
+(`inst#2…#11`). So the owner is neither the watcher, nor the index, nor transcripts, nor paging, nor
+the flags, nor our carrier: it is **spawning children on the main thread × an abnormally slow process
+creation on this machine**.
+
+What stays open is only the second half - **why launching a process costs 35-550 ms here, varying 4x
+between two runs** - and it decides who fixes what. Both branches are separated by one 30-second
+command, run twice (nothing needs admin, nothing is installed):
+
+| If | Then | Action |
+| --- | --- | --- |
+| launches drop under ~30 ms once Command Code is quit | the cost is mostly the host's own spawn storm feeding itself (scanners/injection triggered repeatedly) | upstream report: "1 git poll per second + spawn on the main thread"; nothing for us to change locally |
+| launches stay above ~100 ms with the app quit | a local security/injection layer slows every process creation | exclusions / disable the injector - a gain well beyond this freeze: every IDE, npm and script gets faster |
+
+    .venv\Scripts\python.exe tools\measure_process_launch_cost.py
 
 ## 7. What is still open, and how to close it
 

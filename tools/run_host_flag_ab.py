@@ -48,7 +48,11 @@ from isolate_host_freeze import (  # noqa: E402
 )
 from trace_freeze_cdp import report  # noqa: E402
 
-BUSY_NAMES = ("node.exe", "git.exe", "bash.exe", "rg.exe", "python.exe", "pythonw.exe", "sh.exe")
+# What counts as "a session is in flight". git.exe and cmd.exe are deliberately NOT in this list:
+# the host polls git for project status every few minutes, so treating them as busy made the guard
+# refuse almost every real attempt - it protected nothing and blocked the measurement.
+BUSY_NAMES = ("node.exe", "opencode", "bash.exe", "sh.exe", "rg.exe", "python.exe", "pythonw.exe",
+              "dart.exe", "flutter", "git fsmonitor--daemon")
 
 # Wider than the clicker's selector: what the window actually offers, so a thread row can be
 # named in --click without guessing at the app's markup.
@@ -103,6 +107,28 @@ PROJECTS_JS = r"""
   return JSON.stringify([...new Set([...listed, ...expanded])]);
 })()
 """
+
+
+INSPECT_PORT = 9339
+
+
+def inspector_url(seconds: float) -> str:
+    """Wait for the Node inspector in the host's main process and return its ws url."""
+    import urllib.request
+
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{INSPECT_PORT}/json/list", timeout=2) as response:
+                rows = json.loads(response.read().decode("utf-8", errors="replace"))
+            for row in rows if isinstance(rows, list) else []:
+                url = str(row.get("webSocketDebuggerUrl") or "")
+                if url.startswith(f"ws://127.0.0.1:{INSPECT_PORT}/"):
+                    return url
+        except Exception:  # noqa: BLE001 - the inspector may not be up yet
+            pass
+        time.sleep(0.5)
+    return ""
 
 
 def transcript_sizes() -> dict:
@@ -247,6 +273,10 @@ def main() -> int:
     parser.add_argument("--project-substr", default="",
                         help="before each click, also click a control whose text contains this (attach that root)")
     parser.add_argument("--boot", type=float, default=90.0, help="seconds to wait for the relaunched host")
+    parser.add_argument("--main-profile", type=float, default=0.0,
+                        help="any positive value: also record the host's MAIN-process CPU profile for "
+                             "the duration of this run (the clicks in it are the trigger). Only that "
+                             "profile can name the function holding the thread LOOP_STALL measures.")
     parser.add_argument("--attach-only", action="store_true",
                         help="measure the instance that is already running instead of quitting and relaunching")
     args = parser.parse_args()
@@ -329,6 +359,10 @@ def main() -> int:
         if args.isolated:
             argv += [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check"]
         argv += ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"]
+        if args.main_profile:
+            # The Node inspector in the main process is the only thing that can name the
+            # function holding that thread; it is opened on loopback for this launch only.
+            argv.append(f"--inspect=127.0.0.1:{INSPECT_PORT}")
         launched = subprocess.Popen(argv, env=env)
         process = launched
 
@@ -405,6 +439,8 @@ def main() -> int:
 
     per_thread: list = []
     profile_result: dict = {}
+    main_profile: dict = {}
+    recorder = None
     try:
         evaluate("1")
         print(f"  root at start: {current_cwd()!r}")
@@ -419,6 +455,15 @@ def main() -> int:
             return 0
         connection.call("Profiler.enable")
         connection.call("Profiler.start")
+        if args.main_profile:
+            url = inspector_url(args.boot)
+            if not url:
+                print("  NO NODE INSPECTOR - the main-process profile cannot be taken")
+            else:
+                recorder = CdpConnection(url, timeout=600.0)
+                recorder.call("Profiler.enable")
+                recorder.call("Profiler.start")
+                print(f"  main-process profiler running ({url[:52]}...)")
 
         if args.watch:
             print(f"  watching {args.watch:.0f}s - switch projects and open conversations now")
@@ -481,9 +526,16 @@ def main() -> int:
                 print(f"  [{index + 1}] clicked {clicked!r} -> worst silence {worst}ms")
 
         profile_result = connection.call("Profiler.stop") or {}
+        if recorder is not None:
+            main_profile = (recorder.call("Profiler.stop") or {}).get("profile") or {}
         print(f"  root at end: {current_cwd()!r}")
     finally:
         connection.close()
+        if recorder is not None:
+            try:
+                recorder.close()
+            except Exception:  # noqa: BLE001 - the recording is already in hand
+                pass
 
     data = profile_result.get("profile") or {}
     out = Path(os.environ.get("TEMP", "/tmp")) / f"ccq-ab-{int(time.time())}.cpuprofile"
@@ -496,6 +548,15 @@ def main() -> int:
 
     print("\nworst silence per thread:", per_thread or "(no clicks landed)")
     print("verdict inputs: a cell is 'frozen' when worst silence reaches ~1000ms or more.")
+
+    if main_profile.get("nodes"):
+        main_out = Path(os.environ.get("TEMP", "/tmp")) / f"ccq-main-{int(time.time())}.cpuprofile"
+        main_out.write_text(json.dumps(main_profile), encoding="utf-8")
+        print(f"\nMAIN-PROCESS profile saved: {main_out}")
+        print("    this is the host's main thread - the one LOOP_STALL says was held for seconds")
+        report(main_profile, 25)
+    elif args.main_profile:
+        print("\nNO MAIN-PROCESS PROFILE recorded")
 
     modlog = private_log or Path(os.environ.get("LOCALAPPDATA", "")) / "CommandCodeQuota" / "mod.log"
     if modlog.exists():
