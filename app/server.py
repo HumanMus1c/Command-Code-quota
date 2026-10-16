@@ -395,13 +395,17 @@ class QuotaService:
         self._usage_synced_count = 0
         self._usage_error: str | None = None
         self._relogin_requested_at = 0.0
-        # Filled in by the injector from the live renderer, so the preview page
-        # can follow the app's real theme instead of guessing one.
+        # Read from the widget source once, at startup. The board drops any payload
+        # whose version is not its own, so a service left running across a version bump
+        # must keep saying the version it actually pushes - that difference is what
+        # --status reports as widget_drift.
+        self.widget_version = _read_widget_version()
+        # The host's own theme, as the DevTools leg used to read it off the live
+        # renderer for the preview page. That leg is gone, so this stays empty and the
+        # preview page falls back to its own default tier.
         self.host_theme = ""
-        # The panel is the only place to look once the backend runs without a console:
-        # these two feed /api/backend (uptime, and what the injection loop reports).
+        # The panel is the only place to look once the backend runs without a console.
         self.started_at = time.time()
-        self.injector: Any = None
         self._load_initial_credential()
 
     @property
@@ -418,31 +422,22 @@ class QuotaService:
         Local-only and deliberately free of account data: pids, ports, counters and
         our own log lines - no keys, no emails, no thread titles.
         """
-        from .watchdog import INJECT_LOCK_NAME, LOG_NAME, read_json, runtime_dir
+        from .watchdog import LOG_NAME, mod_report, runtime_dir
 
-        claim = read_json(runtime_dir() / INJECT_LOCK_NAME) or {}
-        injector = self.injector
-        try:
-            from .inject import commandcode_profile_dir, devtools_port
-
-            host_port = devtools_port(commandcode_profile_dir()) or 0
-        except Exception:  # noqa: BLE001 - no host profile is a state, not a crash
-            host_port = 0
-        owner = int(claim.get("pid") or 0)
         return {
             "pid": os.getpid(),
             "mode": "demo" if self.demo else "live",
             "uptime_seconds": int(time.time() - self.started_at),
             "port": int(_server.server_address[1]) if _server else 0,
             "data_dir": str(self.store.data_dir),
-            "host_debug_port": host_port,
-            "injection": {
-                "owner_pid": owner,
-                "owner_mode": str(claim.get("mode") or ""),
-                "mine": owner == os.getpid(),
-                "attached": injector.attached() if injector else 0,
-                "last_error": str(getattr(injector, "last_error", "") or "") if injector else "",
-            },
+            # Compared with the carrier's own stamp below: the board drops every payload
+            # whose version is not its own, so these two disagreeing is the whole
+            # "meters went blank after an upgrade" failure.
+            "widget_version": self.widget_version,
+            # The only carrier left: the mod the host loads itself. Its stamp is the
+            # host's own statement, so "the board is missing" is answerable here
+            # instead of by whatever a DevTools session happened to register.
+            "carrier": mod_report(),
             "log_tail": self._log_tail(runtime_dir() / LOG_NAME),
         }
 
@@ -593,7 +588,7 @@ class QuotaService:
                     # service left running across a version bump silently stops feeding
                     # the board - and looks like a rendering bug. --status compares this
                     # against the source on disk.
-                    "widget_version": _widget_version(),
+                    "widget_version": self.widget_version,
                     "api_base": settings.get("api_base", DEFAULT_SETTINGS["api_base"]),
                     "usage_synced_at": synced_at,
                     "usage_synced_count": synced_count,
@@ -1137,18 +1132,51 @@ class QuotaService:
             self._stop_callback()
 
 
+def _read_widget_version() -> str:
+    """The version stamped in ``widget.js`` itself, read once when a service starts.
+
+    There used to be a second copy of this number hand-written in the DevTools module,
+    and the two drifted apart often enough to be a standing rule: read it from the
+    source the board is built from, never from a constant someone has to remember.
+    """
+    from .mod_install import widget_version
+
+    try:
+        return str(widget_version())
+    except Exception:  # noqa: BLE001 - an unreadable source is a state, not a crash
+        return ""
+
+
+def build_payload(service: QuotaService) -> dict[str, Any]:
+    """Reuse the live endpoint's maths so the board needs no computation of its own.
+
+    The mod carrier polls ``/api/payload`` for exactly this shape, so it has one author.
+    """
+    live = service.live()
+    fresh = live.get("fresh") or {}
+    return {
+        # The widget drops any payload whose version does not match, so the tag
+        # belongs here rather than in whichever caller remembers to add it.
+        "version": service.widget_version,
+        # Synthetic and real numbers must never be indistinguishable on the host:
+        # a demo payload that silently replaces a live one is how a 70-credit
+        # synthetic pool ended up read as the account's real ceiling.
+        "mode": live.get("mode") or ("demo" if service.demo else "live"),
+        "server_time": live.get("server_time"),
+        "host": live.get("host") or {},
+        "rates": live.get("rates") or {},
+        "projections": live.get("projections") or {},
+        "monthly": live.get("monthly") or {},
+        "fresh": {
+            "state": fresh.get("state"),
+            "age_ms": fresh.get("age_ms"),
+            "last_error": fresh.get("last_error"),
+        },
+    }
+
+
 class PortInUseError(RuntimeError):
     """Another instance already serves this port - refuse to share it."""
-
-
-def _widget_version() -> str:
-    """The payload version this process pushes, or "" if that module is unavailable."""
-    try:
-        from .inject import WIDGET_VERSION
-
-        return str(WIDGET_VERSION)
-    except Exception:  # noqa: BLE001 - a diagnostic field never breaks a poll
-        return ""
 
 
 class QuotaHTTPServer(ThreadingHTTPServer):
@@ -1307,8 +1335,6 @@ class QuotaHandler(BaseHTTPRequestHandler):
             # The mod carrier polls this rather than /api/live so the widget's payload
             # shape keeps exactly one author: a second field-by-field mapping written
             # in TypeScript is how a version tag eventually stops matching.
-            from .inject import build_payload
-
             _json_response(self, build_payload(self.service))
             return
 
@@ -1450,15 +1476,20 @@ def stop_server() -> None:
         _server_thread = None
 
 
-def run_foreground(*, host: str, port: int, demo: bool, inject: bool = False,
-                   auto_launch: bool = False) -> None:
+def run_foreground(*, host: str, port: int, demo: bool) -> None:
     service = QuotaService(demo=demo)
+    # Started by pythonw, so nothing printed here would be seen by anyone. The log the
+    # panel tails is the only trace a headless service is allowed to leave.
+    from .watchdog import LOG_NAME, file_logger, runtime_dir
+
+    log = file_logger(runtime_dir() / LOG_NAME)
     try:
         bound_host, bound_port = start_server(host=host, port=port, service=service)
     except PortInUseError as exc:
         service.stop()
+        log(f"启动失败：{exc}")
         print(
-            f"{exc}。先跑 entry.py --status 看是谁在服务，或用 start-readout.ps1 管理那一份；"
+            f"{exc}。先跑 entry.py --status 看是谁在服务，或用 panel-window.cmd 重启那一份；"
             "不要再起第二个：两个实例同时监听会让请求落到谁身上由内核决定，"
             "上一轮就是这样把旧版本载荷推给了新版本看板。",
             file=sys.stderr,
@@ -1466,58 +1497,20 @@ def run_foreground(*, host: str, port: int, demo: bool, inject: bool = False,
         )
         raise SystemExit(2) from exc
     service.start_background()
-    if auto_launch:
-        # One process does all three jobs: serve, inject, and - only at startup, and
-        # only when the host is not running at all - bring the host up with a port.
-        from .watchdog import LOG_NAME, file_logger, follow_startup_launch, runtime_dir
-
-        follow_startup_launch(log=file_logger(runtime_dir() / LOG_NAME))
-    claim = None
-    if inject:
-        from .inject import commandcode_profile_dir, start_injection
-        from .watchdog import LOG_NAME, claim_inject_lock, file_logger, runtime_dir
-
-        profile = commandcode_profile_dir()
-        claim = claim_inject_lock(mode="demo" if demo else "live")
-        if claim is None:
-            # The port tells us nothing about who is injecting; a second
-            # registration would fight the first one for the same slot.
-            print(
-                "已有实例在注入读数条，本实例只提供本地服务，不会重复注册。",
-                flush=True,
-            )
-        else:
-            # The injector runs on its own thread; without a file it is invisible,
-            # which is how a dead injection loop looked like a healthy service.
-            service.injector = start_injection(service, service.stop_event,
-                                               log=file_logger(runtime_dir() / LOG_NAME))
-            print(
-                "读数条注入已启动；若 Command Code 未带调试端口运行则不会挂载。"
-                f"\n  宿主配置目录: {profile}",
-                flush=True,
-            )
+    log(
+        f"服务启动：pid={os.getpid()} mode={'demo' if demo else 'live'} "
+        f"url=http://{bound_host}:{bound_port}/ widget={service.widget_version or '?'}"
+    )
     print(f"Command Code Quota: http://{bound_host}:{bound_port}/", flush=True)
     print("Press Ctrl+C to stop.", flush=True)
     try:
         # /api/quit sets the stop flag; sleeping forever in this loop would keep the
-        # process alive holding both the port and the injection lock.
+        # process alive holding the port.
         while not service.stop_event.is_set():
             time.sleep(0.5)
-            if claim is not None and getattr(getattr(service, "injector", None), "yielded", False):
-                # The carrier only becomes push-capable once a service exists, so the
-                # claim we won at startup can legitimately go stale while we are
-                # running. Holding the lock after standing down would keep --status
-                # reporting a DevTools injector that no longer exists.
-                from .watchdog import release_inject_lock
-
-                release_inject_lock(claim)
-                claim = None
     except KeyboardInterrupt:
         pass
     finally:
+        log("服务退出。")
         stop_server()
         service.stop()
-        if claim is not None:
-            from .watchdog import release_inject_lock
-
-            release_inject_lock(claim)

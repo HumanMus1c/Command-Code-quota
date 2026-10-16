@@ -30,7 +30,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from app.inject import (  # noqa: E402
+from host_cdp import (  # noqa: E402
     CdpConnection,
     InjectError,
     commandcode_profile_dir,

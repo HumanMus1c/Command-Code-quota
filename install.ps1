@@ -4,26 +4,24 @@ Command Code Quota 安装器（一键）
 做三件事，全部幂等，重复执行只补齐：
   1. 找一个可用的 Python 3.10+（参数 -> PATH -> py -3 启动器 -> 常见安装目录）
   2. 在项目内建 .venv 并装依赖（官方源失败后依次回退清华、阿里；绝不关闭 TLS 校验）
-  3. 立即拉起守护并打印诊断（**不注册任何开机自启**：读数条只跟随 Command Code 启停）
+  3. 立即拉起本地服务并打印诊断（**不注册任何开机自启**：读数条只跟随 Command Code 启停）
 
 用法（普通 PowerShell，无需管理员）:
   powershell -ExecutionPolicy Bypass -File .\install.ps1
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -CheckOnly      # 只体检，不写任何东西
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -IndexUrl <url> # 指定镜像源
   powershell -ExecutionPolicy Bypass -File .\install.ps1 -NoStart        # 装完不立即启动
-  powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithShortcut   # 给你自己的快捷方式加调试端口参数（可选）
-  powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithMod        # 让宿主自己加载我们的 mod（可选，方案 M-1）
-  powershell -ExecutionPolicy Bypass -File .\install.ps1 -AutoLaunch     # 本次启动时若宿主完全没运行，带端口拉起一次（可选）
+  powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithMod        # 让宿主自己加载我们的 mod（读数条的正路）
 
 本安装器**不再**写 HKCU Run 键、也不往「启动」文件夹放快捷方式——那是登录自启，与"跟随宿主"是两回事。
 旧版本注册过的两项由 uninstall.ps1 负责清除（它会先核对指向的是不是本仓库，指向别处的原样保留）。
 
 边界：本脚本**永不**碰 Command Code 的安装目录，也不碰机器级的 ProgramData 快捷方式（docs/DESIGN.md N-2/§10）。
-两个默认关闭的开关会写到仓库之外，各自可单独撤销：
--WithShortcut 只改**你自己账户下** %APPDATA% 里那个 .lnk 的 Arguments 字段，写前把原值与 .lnk 字节副本存进
-%LOCALAPPDATA%\CommandCodeQuota\，uninstall.ps1 逐字还原。
 -WithMod 只在 ~/.commandcode/mods/ccq-gauge/ 里写我们自己的三个文件；那个名字的目录若不是我们建的（读不到我们的
 manifest）就直接拒绝、一个字节都不动。uninstall.ps1 同样只删这一个目录，绝不碰同目录里你自己的 mod。
+
+给快捷方式加调试端口那一步已经随 DevTools 通路一起撤掉：读数条由宿主自己加载的 mod 挂载，
+不需要任何端口。旧版本改过的 .lnk 由 uninstall.ps1 逐字还原。
 #>
 [CmdletBinding()]
 param(
@@ -31,9 +29,7 @@ param(
     [string]$IndexUrl,
     [switch]$CheckOnly,
     [switch]$NoStart,
-    [switch]$WithShortcut,
-    [switch]$WithMod,
-    [switch]$AutoLaunch
+    [switch]$WithMod
 )
 
 $ErrorActionPreference = 'Stop'
@@ -140,37 +136,17 @@ function Test-Dependencies {
     return ($LASTEXITCODE -eq 0)
 }
 
-function Set-LaunchShortcut {
+function Start-Backend {
     $ErrorActionPreference = 'Continue'
-    $report = & $VenvPy $EntryPy --install-shortcut 2>&1 | Out-String
-    Write-Done ($report.Trim())
-    if ($LASTEXITCODE -eq 0) {
-        Write-Ok "所有启动快捷方式都已带上调试端口参数（原值已备份，uninstall 可还原）。"
-        return
-    }
-    if ($report -notmatch 'denied-or-error') { Write-Bad "快捷方式未改动。"; return }
-    # 机器级（ProgramData）那个 .lnk 普通用户写不动；开始菜单搜索常常解析到它，
-    # 只改用户级等于没改。请求一次提权（本机 UAC 已关弹窗，静默通过）。
-    Write-Bad "机器级快捷方式需要管理员权限，正在请求一次提权。"
-    Start-Process -FilePath $VenvPy -ArgumentList @("`"$EntryPy`"", '--install-shortcut') -Verb RunAs -WindowStyle Hidden -Wait
-    Write-Done ((& $VenvPy $EntryPy --install-shortcut 2>&1 | Out-String).Trim())
-}
-
-function Start-Watchdog {
-    $ErrorActionPreference = 'Continue'
-    # 「确保服务在跑」这段判定只有一个实现：start-readout.ps1。
-    # 一键入口（quota-launch.cmd）走同一条，两处措辞与两条实现漂移是上一轮 --watch/--follow
-    # 那个静默死亡事故的形状，所以这里刻意不复制逻辑。
-    $script = Join-Path $Repo 'start-readout.ps1'
+    # 「确保服务在跑」这段判定只有一个实现：open-panel.ps1 的 Ensure-Backend。
+    # 双击入口（panel-window.cmd）走同一条，两处措辞与两条实现漂移是上一轮
+    # --watch/--follow 那个静默死亡事故的形状，所以这里刻意不复制逻辑。
+    $script = Join-Path $Repo 'open-panel.ps1'
     if (-not (Test-Path -LiteralPath $script)) {
-        Write-Bad "缺少 start-readout.ps1，服务未启动。请检查仓库是否完整。"
+        Write-Bad "缺少 open-panel.ps1，服务未启动。请检查仓库是否完整。"
         return
     }
-    if ($AutoLaunch) {
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $script -AutoLaunch
-    } else {
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $script
-    }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $script -BackendOnly
 }
 
 Write-Step "定位 Python 3.10+"
@@ -220,13 +196,8 @@ if ($legacy) {
     Write-Done "本安装器不再写它；要清掉请跑 uninstall.ps1（指向别处的同名值会被原样保留）。"
 }
 
-if ($WithShortcut) {
-    Write-Step "给你的启动快捷方式加上调试端口（可选）"
-    Set-LaunchShortcut
-}
-
 if ($WithMod) {
-    Write-Step "安装宿主自己加载的 mod 载体（可选，方案 M-1）"
+    Write-Step "安装宿主自己加载的 mod 载体（读数条的正路）"
     $modReport = (& $VenvPy $EntryPy --install-mod 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -eq 0) {
         Write-Ok "已写入 ~/.commandcode/mods/ccq-gauge/（这一步不需要调试端口，也不碰宿主安装目录）。"
@@ -234,20 +205,21 @@ if ($WithMod) {
         Write-Bad "安装被拒绝，没有改动任何已有文件。"
     }
     Write-Done $modReport
-    Write-Done "M-1 只证明宿主能加载我们的 mod（输入框下方出现 CCQ 状态行 + 心跳日志）；读数条本身仍走调试端口，M-2 才切换投递。"
+    Write-Done "宿主在下一次新建/切换对话时加载它；装过之后看板就不依赖任何端口。"
 }
 
-if (-not $NoStart) { Start-Watchdog } else { Write-Done "按 -NoStart 跳过立即启动。" }
+if (-not $NoStart) { Start-Backend } else { Write-Done "按 -NoStart 跳过立即启动。" }
 
 Write-Step "诊断"
 $ErrorActionPreference = 'Continue'
 & $VenvPy $EntryPy --status 2>&1 | Out-String | Write-Host
 
 Write-Host ""
-Write-Host "读数条只在宿主带环回调试端口运行时才能挂载。启动宿主请用:" -ForegroundColor Yellow
-Write-Host "    .\quota-launch.cmd"
-Write-Host "想让双击原来的图标就自带端口（上游文档给用户的同款做法，只改你自己 %APPDATA% 下的 .lnk）:"
-Write-Host "    powershell -ExecutionPolicy Bypass -File .\install.ps1 -WithShortcut" -ForegroundColor Gray
-Write-Host "已在运行的 Command Code 不会被本脚本重启（守护进程也不会替你关闭正在使用的会话）。"
-Write-Host "带端口启动后，回读宿主接口结构: .\quota-launch.cmd 之后运行"
-Write-Host "    & `"$VenvPy`" `"$EntryPy`" --probe" -ForegroundColor Gray
+Write-Host "以后看数据只要一个动作：双击 " -ForegroundColor Yellow -NoNewline
+Write-Host ".\panel-window.cmd" -ForegroundColor Yellow
+Write-Host "它会确保服务在跑，再开一个独立的面板窗口；读数条由宿主自己加载的 mod 挂在输入框上方。"
+Write-Host "宿主重启、更新或换装载配置都可能让 mod 断供；那时重装一次即可："
+Write-Host "    & `"$VenvPy`" `"$EntryPy`" --install-mod" -ForegroundColor Gray
+Write-Host "要在宿主上回读接口结构（宿主接口换字段时先看这个）："
+Write-Host "    & `"$VenvPy`" tools/probe_host_bridge.py" -ForegroundColor Gray
+Write-Host "（它需要你自己带 --remote-debugging-port 启动宿主；产品代码里已经没有这条腿了。）"

@@ -227,72 +227,34 @@ class ModLegTests(unittest.TestCase):
         self.assertFalse(report["push"])
         probe.assert_not_called()
 
-    def test_push_capable_carrier_makes_the_devtools_leg_stand_down(self) -> None:
-        self.write_mod_lock()
-        self.assertIsNone(self.watchdog.claim_inject_lock(alive=lambda pid: True))
-        self.assertFalse(self.lock.with_name("inject.lock").exists())
-
-    def test_carrier_without_push_keeps_the_devtools_leg_available(self) -> None:
-        # A mounted board that cannot reach the service is a degraded board; standing
-        # the other leg down for it would be a regression, not a switch.
-        self.write_mod_lock(push=False)
-        self.assertIsNotNone(self.watchdog.claim_inject_lock(alive=lambda pid: True))
-
-    def test_stale_or_dead_carrier_releases_the_devtools_leg(self) -> None:
-        self.write_mod_lock(at=(time.time() - 3600) * 1000)
-        self.assertIsNotNone(self.watchdog.claim_inject_lock(alive=lambda pid: True))
-        self.write_mod_lock(at=time.time() * 1000)
-        self.assertIsNotNone(self.watchdog.claim_inject_lock(alive=lambda pid: False))
-
-    def test_carrier_field_names_the_leg_actually_carrying_the_board(self) -> None:
-        def probe_status() -> dict:
+    def test_only_a_pushing_live_stamp_counts_as_carrying(self) -> None:
+        # A mounted board that cannot reach the service is a degraded board, and a
+        # stale or dead stamp is a corpse left by a killed host. None of them may be
+        # read as "someone is carrying", because --status is how the operator finds
+        # out why the meters are empty.
+        def probe_status() -> str:
             with mock.patch.object(self.watchdog, "backend_report", return_value={"reachable": False}):
                 return self.watchdog.status(
-                    profile=self.dir / "profile", capture=lambda argv: "", alive=lambda pid: True
+                    capture=lambda argv: "", alive=lambda pid: True
                 )["carrier"]
 
         self.write_mod_lock()
         self.assertEqual(probe_status(), "mod")
         self.write_mod_lock(push=False)
         self.assertEqual(probe_status(), "none")
-        (self.watchdog.runtime_dir() / self.watchdog.INJECT_LOCK_NAME).write_text(
-            json.dumps({"pid": 4242, "token": "svc", "mode": "live"}), encoding="utf-8"
-        )
-        self.assertEqual(probe_status(), "cdp")
+        self.write_mod_lock(at=(time.time() - 3600) * 1000)
+        self.assertEqual(probe_status(), "none")
 
-    def test_devtools_leg_notices_a_carrier_that_arrived_after_the_claim(self) -> None:
-        # The lock is claimed at startup, when no service exists yet for the carrier to
-        # reach, so the only way the two legs do not both drive one board is the loop
-        # noticing the carrier later and standing down on its own.
-        from app.inject import WidgetInjector
-
+    def test_a_stamp_whose_owner_died_is_not_carrying(self) -> None:
         self.write_mod_lock()
-        builder = mock.Mock(side_effect=AssertionError("built a payload after yielding"))
-        with mock.patch.object(self.watchdog, "pid_alive", return_value=True):
-            injector = WidgetInjector(profile=self.dir / "profile", payload_builder=builder,
-                                      yield_to_carrier=True)
-            injector.serve(threading.Event(), interval=0.01)
-        self.assertTrue(injector.yielded)
-        builder.assert_not_called()
-
-    def test_carrier_decision_follows_the_stamp(self) -> None:
-        from app.inject import WidgetInjector
-
-        def carrying() -> bool:
-            return WidgetInjector(profile=self.dir / "profile", payload_builder=dict).carrier_is_carrying()
-
-        with mock.patch.object(self.watchdog, "pid_alive", return_value=True):
-            self.assertFalse(carrying())
-            self.write_mod_lock(push=False)
-            self.assertFalse(carrying())
-            self.write_mod_lock()
-            self.assertTrue(carrying())
-            self.write_mod_lock(at=(time.time() - 3600) * 1000)
-            self.assertFalse(carrying())
+        with mock.patch.object(self.watchdog, "backend_report", return_value={"reachable": False}):
+            report = self.watchdog.status(capture=lambda argv: "", alive=lambda pid: False)
+        self.assertEqual(report["carrier"], "none", report)
+        self.assertFalse(report["mod"]["alive"])
 
 
 class PayloadContractTests(unittest.TestCase):
-    """What the carrier fetches must be exactly what the DevTools leg pushes."""
+    """What the carrier fetches must be exactly what the service stamps."""
 
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp(prefix="ccq-payload-"))
@@ -302,15 +264,15 @@ class PayloadContractTests(unittest.TestCase):
         self.addCleanup(environment.stop)
 
     def test_build_payload_carries_the_version_the_widget_drops_everything_else_on(self) -> None:
-        from app import inject
-        from app.server import QuotaService
+        from app import mod_install
+        from app.server import QuotaService, build_payload
 
         service = QuotaService(demo=True)
         try:
-            payload = inject.build_payload(service)
+            payload = build_payload(service)
         finally:
             service.stop()
-        self.assertEqual(payload["version"], inject.WIDGET_VERSION)
+        self.assertEqual(payload["version"], mod_install.widget_version())
         self.assertEqual(payload["mode"], "demo")
         self.assertEqual(
             set(payload),

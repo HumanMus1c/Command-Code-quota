@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from app.inject import CdpConnection  # noqa: E402
+from host_cdp import CdpConnection  # noqa: E402
 from run_host_flag_ab import inspector_url  # noqa: E402
 from trace_freeze_cdp import report  # noqa: E402
 

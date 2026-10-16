@@ -1,8 +1,8 @@
 """The panel replaced the terminal as the operator view (2026-10-14).
 
-Three things must hold together: /api/backend answers with what the drawer renders
-and nothing else, every id the drawer touches exists in the markup, and the launcher
-really starts a windowless interpreter.
+Three things must hold together: /api/backend answers with what the drawer renders,
+every id the drawer touches exists in the markup, and the panel window really opens as
+an app window - not as a debuggable one.
 """
 
 from __future__ import annotations
@@ -31,15 +31,17 @@ class BackendStatusTests(unittest.TestCase):
         status = self.service.backend_status()
         self.assertEqual(
             set(status),
-            {"pid", "mode", "uptime_seconds", "port", "data_dir",
-             "host_debug_port", "injection", "log_tail"},
+            {"pid", "mode", "uptime_seconds", "port", "data_dir", "widget_version",
+             "carrier", "log_tail"},
         )
         self.assertEqual(status["mode"], "demo")
+        # The carrier is the host's own mod: whether it is up, whether it says it is
+        # carrying, and when it last said so. Nothing about DevTools is left to report.
         self.assertEqual(
-            set(status["injection"]),
-            {"owner_pid", "owner_mode", "mine", "attached", "last_error"},
+            set(status["carrier"]),
+            {"present", "pid", "alive", "version", "carrier", "push", "injected",
+             "age_seconds", "fresh"},
         )
-        self.assertEqual(status["injection"]["attached"], 0)
 
     def test_no_account_data_leaks_into_the_operator_view(self) -> None:
         # The drawer is loopback-only, but the endpoint must not become a way to
@@ -78,25 +80,25 @@ class PanelWiringTests(unittest.TestCase):
         self.assertIn('api("/api/backend")', script)
         self.assertIn('path == "/api/backend"', server)
 
+    def test_the_drawer_names_the_carrier_and_no_longer_a_port(self) -> None:
+        script = (REPO / "app" / "web" / "app.js").read_text(encoding="utf-8")
+        html = (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("status.carrier", script)
+        self.assertIn('id="backend-carrier"', html)
+        self.assertNotIn("backend-host-port", html)
+        self.assertNotIn("backend-attached", html)
 
-class PanelEntryTests(unittest.TestCase):
-    """The manual panel-window entry: one start decision, and no debug port."""
+
+class PanelWindowTests(unittest.TestCase):
+    """The window the panel opens must not be a window any local page can drive."""
 
     def setUp(self) -> None:
         self.panel = (REPO / "open-panel.ps1").read_text(encoding="utf-8-sig")
-        self.wrapper = (REPO / "panel-window.cmd").read_text(encoding="utf-8")
-        self.chrome = (REPO / "launch.ps1").read_text(encoding="utf-8-sig")
-
-    def test_it_reuses_the_single_start_decision(self) -> None:
-        self.assertIn("start-readout.ps1", self.panel)
-        # A second copy of "is the backend running" is how two injectors appear.
-        self.assertNotIn("--serve", self.panel)
-        self.assertNotIn("Start-Process -FilePath $pythonw", self.panel)
 
     def test_the_panel_window_is_not_debuggable(self) -> None:
         # --remote-allow-origins=* hands the window to any local page; the panel
-        # only reads data, so it must not carry the credential mode's flags.
-        # Judge the code, not the help block that explains why the flags are gone.
+        # only reads data. Judge the code, not the help block that explains why the
+        # flags are gone.
         code = self.panel.split("#>", 1)[1]
         self.assertNotIn("--remote-allow-origins", code)
         self.assertNotIn("--remote-debugging-port", code)
@@ -107,15 +109,6 @@ class PanelEntryTests(unittest.TestCase):
         # rename silently degrades the PWA branch unless the directory is the test.
         self.assertIn("_crx_", self.panel)
         self.assertNotIn(".ico", self.panel)
-        marker = next(line for line in self.chrome.splitlines() if "$PwaMarker" in line)
-        self.assertIn("_crx_", marker)
-        self.assertNotIn(".ico", marker)
-
-    def test_the_double_click_wrapper_delegates_and_keeps_the_exit_code(self) -> None:
-        self.assertIn("open-panel.ps1", self.wrapper)
-        self.assertIn("exit /b %RC%", self.wrapper)
-        self.assertEqual(sum(1 for ch in self.wrapper if ord(ch) > 127), 0,
-                         "cmd.exe decodes this file in the OEM codepage")
 
 
 class LegacyDatabaseNameTests(unittest.TestCase):
@@ -165,31 +158,6 @@ class DatabaseFallbackTests(unittest.TestCase):
 
     def test_a_first_run_still_uses_the_new_name(self) -> None:
         self.assertEqual(default_database_path(), data_dir() / "quota.db")
-
-
-class WindowlessLauncherTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.script = (REPO / "start-readout.ps1").read_text(encoding="utf-8-sig")
-
-    def test_it_resolves_the_base_gui_interpreter_not_the_redirector(self) -> None:
-        # .venv\Scripts\pythonw.exe re-execs the console interpreter named in
-        # pyvenv.cfg, which is what popped a terminal window despite -WindowStyle Hidden.
-        self.assertIn("pyvenv.cfg", self.script)
-        self.assertIn("pythonw.exe", self.script)
-        spawn_line = next(line for line in self.script.splitlines() if "Start-Process" in line)
-        self.assertIn("$pythonw", spawn_line)
-        self.assertNotIn("-FilePath $VenvPyw", self.script)
-
-    def test_it_feeds_the_venv_packages_and_keeps_output_on_disk(self) -> None:
-        self.assertIn("PYTHONPATH", self.script)
-        self.assertIn("site-packages", self.script)
-        self.assertIn("-RedirectStandardOutput", self.script)
-        self.assertIn("-RedirectStandardError", self.script)
-
-    def test_the_start_decision_is_still_the_lock_owner(self) -> None:
-        self.assertIn("inject_pid", self.script)
-        self.assertIn("--serve", self.script)
-        self.assertIn("--inject", self.script)
 
 
 if __name__ == "__main__":

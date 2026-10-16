@@ -175,16 +175,12 @@ class ClaimReportTests(unittest.TestCase):
 
     def test_a_stopped_carrier_is_visible_as_a_record_that_is_not_carrying(self) -> None:
         carried = self.report(carrier=True, push=True, injected=True)
-        self.assertTrue(carried["carrier"], "the claim is what the other leg reads")
-        self.assertTrue(watchdog.mod_carries_readout(alive=lambda pid: True), "a live claim is worth standing down for")
+        self.assertTrue(carried["carrier"], "the claim is what --status reads")
+        self.assertTrue(carried["push"], "a mounted board with no service behind it is not carrying")
 
         parked = self.report(carrier=False, push=False, injected=False, stopped="window destroyed")
         self.assertFalse(parked["carrier"])
         self.assertTrue(parked["fresh"], "the record is still there, it just does not claim")
-        self.assertFalse(
-            watchdog.mod_carries_readout(alive=lambda pid: True),
-            "a stopped carrier must not keep the DevTools leg off the board",
-        )
 
 
 if __name__ == "__main__":

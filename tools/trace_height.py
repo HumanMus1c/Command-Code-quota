@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tools"))
 
-from app.inject import CdpConnection  # noqa: E402
+from host_cdp import CdpConnection  # noqa: E402
 from check_widget import (  # noqa: E402
     BROWSERS,
     launch_browser,

@@ -228,7 +228,6 @@ def main(
     port: int,
     demo: bool,
     open_browser: bool,
-    inject: bool = False,
 ) -> None:
     service = QuotaService(demo=demo)
     bound_host, bound_port = start_server(
@@ -242,11 +241,6 @@ def main(
     service.set_browser_session_reader(read_chrome_cookies)
 
     stop_event = threading.Event()
-    if inject:
-        from .inject import start_injection
-
-        service.injector = start_injection(service, stop_event)
-        log("widget injection loop started")
     watcher = threading.Thread(
         target=_cookie_watcher,
         args=(service, stop_event),

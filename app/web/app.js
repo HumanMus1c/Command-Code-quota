@@ -1308,7 +1308,7 @@ function closeSettings() {
 }
 
 /* The backend runs without a console now, so the drawer is where its terminal went:
- * who owns the injection, whether a page is actually mounted, and the last log lines.
+ * whether the host's own mod is carrying the board, and the last log lines.
  * Polling stops with the drawer - an always-on timer here would just be load. */
 let backendTimer = null;
 
@@ -1332,24 +1332,25 @@ async function loadBackendStatus() {
     $("backend-summary").textContent = `读不到后端：${error.message}`;
     return;
   }
-  const injection = status.injection || {};
-  const attached = Number(injection.attached || 0);
-  const hostPort = Number(status.host_debug_port || 0);
-  $("backend-state").textContent = attached > 0 ? "注入中" : (injection.mine ? "已认领·未挂载" : "仅服务");
-  $("backend-summary").textContent = attached > 0
-    ? `已挂载 ${attached} 个页面 · 宿主调试端口 ${hostPort}`
-    : (hostPort
-      ? `宿主端口 ${hostPort} 在，但还没有页面挂上（宿主刚重启过？）`
-      : "Command Code 没在带调试端口运行，读数条不会挂载");
+  const carrier = status.carrier || {};
+  const carrying = Boolean(carrier.present && carrier.push && carrier.alive && carrier.fresh);
+  const drift = Boolean(carrier.version && status.widget_version
+    && carrier.version !== status.widget_version);
+  $("backend-state").textContent = carrying ? "载体在推" : (carrier.present ? "载体沉默" : "无载体");
+  $("backend-summary").textContent = carrying
+    ? `宿主 PID ${carrier.pid} · 心跳 ${carrier.age_seconds} 秒前 · mod v${carrier.version}`
+    : "宿主里没有新鲜的载体心跳（Command Code 没在跑，或 mod 未安装/未加载）。面板本身不受影响。";
   $("backend-pid").textContent = status.pid ?? "--";
   $("backend-mode").textContent = status.mode === "demo" ? "演示数据" : "真实数据";
   $("backend-port").textContent = status.port ? `127.0.0.1:${status.port}` : "--";
-  $("backend-host-port").textContent = hostPort || "未监听";
-  $("backend-attached").textContent = attached;
+  $("backend-carrier").textContent = carrier.present ? `宿主 PID ${carrier.pid}` : "未安装";
+  $("backend-heartbeat").textContent = carrier.age_seconds == null ? "--" : `${carrier.age_seconds} 秒`;
   $("backend-uptime").textContent = formatUptime(status.uptime_seconds);
   const errorNode = $("backend-error");
-  errorNode.hidden = !injection.last_error;
-  errorNode.textContent = injection.last_error ? `最近一次注入异常：${injection.last_error}` : "";
+  errorNode.hidden = !drift;
+  errorNode.textContent = drift
+    ? `版本漂移：载体是 v${carrier.version}，服务在发 v${status.widget_version} ⇒ 看板会丢掉每一个载荷。重启服务，或重装 mod。`
+    : "";
   $("backend-log").textContent = (status.log_tail || []).join("\n") || "（暂无日志）";
 }
 

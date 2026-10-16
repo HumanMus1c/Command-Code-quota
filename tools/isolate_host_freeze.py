@@ -35,14 +35,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from app.inject import (  # noqa: E402
+from app.watchdog import runtime_dir  # noqa: E402
+from host_cdp import (  # noqa: E402
     CdpConnection,
     InjectError,
     commandcode_profile_dir,
     devtools_port,
     discover_targets,
+    find_host_exe,
 )
-from app.watchdog import find_host_exe, runtime_dir  # noqa: E402
 from trace_freeze_cdp import report  # noqa: E402
 
 NEW_CHAT_PATTERN = r"new thread|new chat|new session|新对话|新建对话|新建会话|新建线程"

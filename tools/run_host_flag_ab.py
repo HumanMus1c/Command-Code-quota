@@ -32,14 +32,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from app.inject import (  # noqa: E402
+from host_cdp import (  # noqa: E402
     CdpConnection,
     InjectError,
     commandcode_profile_dir,
     devtools_port,
     discover_targets,
+    find_host_exe,
 )
-from app.watchdog import find_host_exe  # noqa: E402
 from isolate_host_freeze import (  # noqa: E402
     NEW_CHAT_PATTERN,
     SEED_IGNORE,
