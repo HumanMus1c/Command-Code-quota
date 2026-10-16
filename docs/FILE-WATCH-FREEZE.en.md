@@ -351,6 +351,33 @@ instance, same profile, same process with `--inspect` attached; only the machine
 B and C spend the user's I/O as well as their time, so they are asked for before being run; neither needs
 a restart, a flag, or a sent message.
 
+## 6f. Two empty windows, and a free baseline proving this machine is never really idle
+
+Cells B/C were armed twice and both times nobody touched the app: the catcher ran 5.5 min then 10 min
+with `trigger lines: 0 / views seen: NONE`, and the load waited out its 540 s gesture gate and exited 3
+(**it pressed on nothing and spent nothing**). By the rule stated up front in §6e, neither window counts
+as a result. They did, however, measure two things nobody had recorded:
+
+| Idle baseline (127 samples / 10 min, my load never started) | mean | peak |
+| --- | --- | --- |
+| free physical memory | 2,726 MB | 2,846 MB |
+| commit charge / commit limit | 32.68 GB / 53.59 GB | 32.96 GB |
+| disk read | 12.2 MB/s | **700 MB/s** |
+| `% Disk Time` | 1% | **24%** |
+| `Pages Input/sec` (hard faults from disk) | 2,342 | **118,978** |
+| page-fault rate of the host's four processes | 86 /s | 2,386 /s |
+| host main thread (catcher, 15 s window) | **15,022 ms of 15,101 ms idle = 99.5 %**, longest sample gap 74 ms | - |
+
+**The important row is the 700 MB/s disk peak and the 118,978/s page-in peak: during those ten minutes my
+harness ran nothing at all.** Contention on this machine has sources that are not me, and when they happen
+to fire is what decides whether the host's serial per-view await chain stretches into 6 seconds. That cuts
+against reading the whole freeze as "Qoder's tooling crushed the host", and it gives §6e's load hypothesis
+its first non-self-inflicted candidate.
+
+Process fix, written down so it does not repeat: **cells B/C are never armed blind again.** Either the user
+says "go" and I arm the instruments, or the user runs one command themselves; waiting costs nothing
+(`--gate-only`, the load exits on its own at the timeout, and it aborts if free memory drops under 700 MB).
+
 ## 7. What is still open, and how to close it
 
 Unproven: **which function owns the user's 6.5-8.6 s**. The cells above exclude subscription, snapshot,

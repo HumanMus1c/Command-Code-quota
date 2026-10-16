@@ -142,7 +142,7 @@ def main() -> int:
             if profile.get("nodes"):
                 previous = profile
             print(f"  {chunk:.0f} s, no stall over {args.threshold:.0f} ms yet "
-                  f"(triggers seen in this chunk: {len(triggers)}, total {len(seen_triggers)})")
+                  f"(triggers seen in this chunk: {len(triggers)}, total {len(seen_triggers)})", flush=True)
     except Exception as exc:  # noqa: BLE001 - losing the debugger must not lose the profile
         print(f"  inspector lost mid-run: {str(exc)[:160]}")
     finally:
