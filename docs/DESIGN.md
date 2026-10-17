@@ -828,10 +828,15 @@
     载体发的字段集 == 服务读的字段集、载体不得发本地词汇、注册位置在两道门之前）。
   - **端到端一条断言把这一轮闭合**：`POST` 一条 2 秒 100 tok 的记录后，
     `/api/payload` 的 `rates.tokens_per_sec` 就是 `50.0`——不改 widget、不升版本、无中间人。
-- **仍未证（不许当已跑通）**：真机上 `cmd.on` 是否照文档 firing、`costUsd` 在你这个档位是否给。
-  载体改动**要宿主重启**才装载。结清动作：重启宿主 → 跑两轮对话 →
-  `python entry.py --status` 看 `mod.rows > 0` → `curl http://127.0.0.1:18927/api/live`
-  看 `rates.basis` 是否离开 `none`。
+- **仍未证（不许当已跑通）**：载体改动**要宿主重启**才装载，而正在跑的那份服务还是旧代码
+  （实测 `POST /api/usage/local` 回 `{"ok":false,"error":"not found"}`），所以两个都要重启才有真机读数。
+  另有一条**记忆与仓库不一致**要钉住：长期记忆里 2026-10-14 的探针记着"`cmd.hooks.onTurnEnd` 与
+  `cmd.on("model_request_end")` 在桌面端确实触发，`usage` 只有 4 个 token 字段、**没有 `costUsd`、没有时长**"，
+  但**仓库文档里没有这条实测记录**（`docs/` 只从二进制读出过字段名）。本轮不拿记忆当证据：
+  `USAGE_SHAPE keys=` 那一行会一次说死"事件到不到"和"到底有哪些键"，之后按实测更新这里，
+  而不是提前写成结论。若实测确认无 `costUsd`，下面第②条就从"条件性代价"升级为"确定代价"。
+  结清动作：重启宿主 → 跑两轮对话 → `python entry.py --status` 看 `mod.rows > 0` →
+  `curl http://127.0.0.1:18927/api/live` 看 `rates.basis` 是否离开 `none`。
 - **故意没做的两件事**：① **缓存命中率不在收益里**——`hit_rate_pct` 取自 `usage_buckets`，
   本地记录若也写桶会与上游同 `(model, time_bucket)` 主键互撞，上游才是权威；
   ② **成本列为 0 时不改聚合口径**——宿主不报 `costUsd` 时本地行的 `cost_total` 为 0，

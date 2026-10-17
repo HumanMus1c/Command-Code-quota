@@ -151,7 +151,11 @@
   服务按策略拒绝（`upstream-sync-active`）时**只说一次并重试为零**；200 次连续失败只花 1 行日志。
 - **双写风险已判**：浏览器 Cookie 在时上游 `sync_usage_records` 才是权威（带真实成本与缓存桶），
   此时端点直接拒收本地记录（`upstream-sync-active`），否则同一次调用会被记两遍、速率翻倍。
-- **仍未证的**：真机上 `cmd.on` 是否照文档 firing、`costUsd` 在你的订阅档位下是否给。
+- **仍未证的**：新载体**要宿主重启**才装载，且当前在跑的服务还是旧代码（实测 `POST /api/usage/local`
+  回 `{"ok":false,"error":"not found"}`）⇒ 两个都重启前，这一格在真机上是空的。
+  ⚠ **一条记忆与仓库不一致**：长期记忆记着 2026-10-14 探针实测"这两个事件在桌面端确实触发、
+  `usage` 只有 4 个 token 字段、无 `costUsd` 无时长"，但 `docs/` 里找不到对应记录（本轮只从二进制
+  读出过键名）。不拿记忆当证据：第一条 `USAGE_SHAPE keys=` 日志会把"到不到、有哪些键"一次说死。
   结清方式：重启宿主 → 跑两轮对话 → `python entry.py --status` 看 `mod.rows > 0`，
   再 `curl http://127.0.0.1:18927/api/live` 看 `rates.basis` 是否离开 `none`。
 - **验收（原计划）**：连续两轮对话后 `/api/live` 的 `rates.basis` 由 `none` 变 `active_span`，
