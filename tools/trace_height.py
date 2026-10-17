@@ -110,7 +110,7 @@ FLAP = """(() => {
   const ack = window.__ccqUpdate({
     version: window.__ccqWidgetVersion,
     server_time: Date.now(),
-    rates: window.FLAP_ON ? {tokens_per_sec: 40, requests_per_min: 1.5} : {},
+    rates: window.FLAP_ON ? {tokens_per_sec: 40} : {},
     projections: window.FLAP_ON ? {five_hour: {burn_per_hour: 2.5, verdict: "after_reset"}} : {},
   });
   const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');

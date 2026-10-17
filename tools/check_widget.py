@@ -363,7 +363,7 @@ CLIP = """
 PUSH_RATE = """((on) => JSON.stringify(window.__ccqUpdate({
   version: window.__ccqWidgetVersion,
   server_time: Date.now(),
-  rates: on ? {tokens_per_sec: 40, requests_per_min: 1.5} : {},
+  rates: on ? {tokens_per_sec: 40} : {},
   projections: on ? {five_hour: {burn_per_hour: 2.5, verdict: "after_reset"}} : {},
 })))(%s)"""
 

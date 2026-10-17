@@ -157,15 +157,23 @@
       }),
       // Same envelope the host really answers with, so the cache chip is proven
       // on the fixture before it is ever claimed on the host.
-      sessionStats: async () => ({
-        success: true,
-        stats: {
-          branches: 3,
-          messages: 41,
-          contextUsage: { current: 92000, limit: 256000 },
-          tokens: { input: 350329637, output: 1141771, cacheRead: 305786260, cacheWrite: 4102933 },
-        },
-      }),
+      // ?pace=1 walks this thread's output counter forward the way a running
+      // generation does, so the sampled tok/s can be seen without restarting the
+      // host. Left off, every value stays constant - which is what makes the
+      // harness able to call any DOM write ghosting.
+      sessionStats: (() => {
+        let output = 1141771;
+        const paced = new URLSearchParams(location.search).has("pace");
+        return async () => ({
+          success: true,
+          stats: {
+            branches: 3,
+            messages: 41,
+            contextUsage: { current: 92000, limit: 256000 },
+            tokens: { input: 350329637, output: paced ? (output += 320) : output, cacheRead: 305786260, cacheWrite: 4102933 },
+          },
+        });
+      })(),
     };
 
     // Same-origin fetch of the real local service; the production path pushes the

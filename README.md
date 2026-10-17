@@ -245,7 +245,7 @@ alongside other local tools that use port `9222`. Override it with
 
 除了本地面板，Command Code Quota 还能把一行紧凑读数注入 Command Code 桌面应用，贴在对话
 输入框上方：5 小时 / 本周 / 本月的余量（`已用/上限` + 简单进度条 + 重置或账期倒计时）、
-生成速度（tok/s）、credits 燃烧率（cr/h）、请求吞吐、缓存命中率，以及本期请求数、
+输出速率（tok/s）、credits 燃烧率（c/m）、缓存命中率，以及本期请求数、
 TOKEN、费用与均价。末端的
 状态点只显示颜色，数据年龄改为鼠标悬停时经 `title` 呈现，避免文本增减推动布局。
 
@@ -286,7 +286,7 @@ TOKEN、费用与均价。末端的
 
 读数条文案跟随宿主语言：宿主在启动与切换语言时改写 `<html lang>`，`zh-*` 用中文，
 其余任何语言（含 `en`、`fr`）一律回落英文；语言切换由 1 秒心跳感知并就地重绘，不需要
-重新注入。单位符号（`cr/h`、`tok/s`、`h`/`m`/`d`）不进语言表，两种语言下保持一致。
+重新注入。单位符号（`c/m`、`tok/s`、`h`/`m`/`d`）不进语言表，两种语言下保持一致。
 没有图表，没有多色调，数字一律等宽对齐。
 
 Command Code 是 Electron 应用，页面 CSP 为 `script-src 'self' …`，注入的 `<script>`
@@ -296,10 +296,15 @@ Command Code 是 Electron 应用，页面 CSP 为 `script-src 'self' …`，注�
 
 - 额度与用量走宿主自己的 IPC 桥 `window.electronAPI.accountOverview()`，即应用正在
   显示的那份数据，不额外产生上游请求；
-- 生成速度、吞吐、燃烧率与命中率由本机服务算好后由载体经 `window.__ccqUpdate(payload)`
-  交进去（载体每 2.5 秒向 `127.0.0.1:18927/api/payload` 取一次）；生成速度按请求实际流式
-  时长（`Σ duration_ms`）归一，而不是按首末记录的墙钟跨度——后者会把空闲间隙算进分母，
-  把速度低估一个量级；
+- 燃烧率与命中率由本机服务算好后由载体经 `window.__ccqUpdate(payload)`
+  交进去（载体每 2.5 秒向 `127.0.0.1:18927/api/payload` 取一次）；服务给的是**每小时**
+  credits，读数条除以 60 显示成 `c/m`，只换单位不重算；
+- 输出速率 `tok/s` 有两级来源：服务给得出就优先用它（按请求实际流式时长 `Σ duration_ms`
+  归一，而不是按首末记录的墙钟跨度——后者会把空闲间隙算进分母，把速度低估一个量级）；
+  服务给不出时（本机的 `usage_records` 还是空的，见 `docs/MODS-INJECTION.md` M-4）由读数条
+  自己对本线程 `sessionStats.tokens.output` 差分，**只把计数器前进的轮询算进分母**，
+  且忙时不足 5 秒不发布数字。账期级 `usage.totalTokensOut` 是带缓存的聚合值、从不动，
+  所以速率绝不从它算（D-12）；
 - 读数条挂在 `.cc-composer` 的同一 flex 列里、位于其前一个兄弟位置，是真实布局节点
   而不是浮层；空间不足时先丢弃右侧可选指标，再不行就整体 `visibility:hidden` 并置
   `inert`，绝不覆盖宿主按钮；
@@ -314,6 +319,8 @@ Command Code 输入框的 DOM 结构与主题变量，跑的就是同一份 `app
 python entry.py --serve --port 18927 --demo
 # 然后打开 http://127.0.0.1:18927/widget-preview.html
 # 加 ?late=1 可复现真实挂载顺序：脚本先于宿主 composer 执行，读数条靠心跳重试挂载
+# 加 ?pace=1 让模拟的本线程输出计数器逐轮前进，用来在不重启宿主的条件下看 tok/s 的形态
+#（默认不开：夹具数据按构造恒定，"屏上有变更即为重影"的判据才成立）
 ```
 
 预览页里的读数来自模拟的宿主接口与真实计算出的 `/api/live` 派生指标；它只用于看效果，

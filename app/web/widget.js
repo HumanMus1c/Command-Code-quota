@@ -1,9 +1,9 @@
 /*
  * Command Code Quota widget — a compact usage readout injected above the Command Code
  * composer. Quota, credits and period totals come from the host's own preload
- * bridge (window.electronAPI, whose calls answer an envelope); derived rate
- * metrics may still be pushed in by the local service via __ccqUpdate until
- * they are sampled here instead. No charts: parameters, numbers, and plain
+ * bridge (window.electronAPI, whose calls answer an envelope); output speed is sampled
+ * here from the thread's own token counter, and the local service may push a better
+ * figure in via __ccqUpdate. No charts: parameters, numbers, and plain
  * progress bars only.
  */
 (() => {
@@ -62,7 +62,6 @@
       consumption: "消耗",
       cacheHit: "命中",
       throughput: "吞吐",
-      perMinute: "次/分",
       remaining: "cr 剩余",
       pendingReset: "待重置",
       waiting: "等待宿主额度数据…",
@@ -92,7 +91,6 @@
       consumption: "Burn",
       cacheHit: "Cache",
       throughput: "Rate",
-      perMinute: "/min",
       remaining: "cr left",
       pendingReset: "reset pending",
       waiting: "Waiting for host quota data…",
@@ -203,6 +201,9 @@
     statsAt: 0,
     inFlight: false,
     samples: [],
+    // Per-thread output-token samples: the only token series that moves, since the
+    // account-level counters are cached aggregates (D-12).
+    outSamples: [],
   };
 
   const layout = {
@@ -565,7 +566,6 @@
       periodEnd: Date.parse(subscription.currentPeriodEnd || "") || 0,
       requests: usage.totalCount,
       tokens: usage.totalTokens,
-      outputTokens: usage.totalTokensOut,
       cost: usage.totalCost,
       average: usage.averageCost,
       success: usage.successRate,
@@ -604,11 +604,13 @@
     return Number(record.cap);
   }
 
-  /* Credits per hour is a wall-clock rate by definition. tok/s and throughput
-   * are not: the host reports no timing at all, so they are normalised over the
-   * intervals where counters actually advanced (busy time), never over idle
-   * gaps that would deflate them by an order of magnitude (D-7). */
+  /* Credits per minute is a wall-clock rate by definition, so it is a plain
+   * difference over the span. tok/s is not: the host reports no durations, so it is
+   * normalised over the polls where the counter actually advanced (busy time), never
+   * over idle gaps that would deflate it by an order of magnitude (D-7). */
   const MIN_BURN_MS = 120000;
+  const MIN_RATE_MS = 5000;
+  const SAMPLE_RING = 60;
 
   function derivedRates() {
     const span = state.samples;
@@ -621,41 +623,63 @@
     if (!(hours > 0) || last.at - first.at < MIN_BURN_MS) {
       return {};
     }
+    const used = last.five - first.five;
+    return { burn: used >= 0 ? used / hours : NaN };
+  }
+
+  /* Output speed comes from this thread's own counter (`sessionStats.tokens.output`),
+   * not from `usage.totalTokensOut`: the account-level token counters are cached
+   * period aggregates and never move, so a difference over them is never a rate (D-12).
+   * Polls are only taken while the board is visible - a 15s background poll would bill
+   * idle time to the denominator and report a fraction of the real speed. */
+  function derivedThroughput() {
+    const span = state.outSamples;
+    if (span.length < 2) {
+      return NaN;
+    }
     let busyMs = 0;
     let output = 0;
-    let requests = 0;
     for (let index = 1; index < span.length; index += 1) {
-      const deltaOut = span[index].out - span[index - 1].out;
-      const deltaReq = span[index].reqs - span[index - 1].reqs;
-      const deltaMs = span[index].at - span[index - 1].at;
-      if (deltaOut > 0 || deltaReq > 0) {
-        busyMs += deltaMs;
-        output += Math.max(0, deltaOut);
-        requests += Math.max(0, deltaReq);
+      const delta = span[index].out - span[index - 1].out;
+      if (delta > 0) {
+        busyMs += span[index].at - span[index - 1].at;
+        output += delta;
       }
     }
-    const used = last.five - first.five;
-    return {
-      burn: used >= 0 ? used / hours : NaN,
-      tokens_per_sec: busyMs > 0 && output > 0 ? output / (busyMs / 1000) : NaN,
-      requests_per_min: busyMs > 0 && requests > 0 ? requests / (busyMs / 60000) : NaN,
-    };
+    return output > 0 && busyMs >= MIN_RATE_MS ? output / (busyMs / 1000) : NaN;
   }
 
   function recordSample(host) {
     const five = host && host.five ? Number(host.five.used) : NaN;
-    const out = Number(host.outputTokens);
-    const reqs = Number(host.requests);
     if (!isFinite(five)) {
       return;
     }
     const last = state.samples[state.samples.length - 1];
-    if (last && (five < last.five - 1e-9 || out < last.out - 1e-9 || reqs < last.reqs - 1e-9)) {
+    if (last && five < last.five - 1e-9) {
       state.samples = [];  // window or account reset: the old span proves nothing
     }
-    state.samples.push({ at: now(), five, out: isFinite(out) ? out : 0, reqs: isFinite(reqs) ? reqs : 0 });
-    if (state.samples.length > 60) {
+    state.samples.push({ at: now(), five });
+    if (state.samples.length > SAMPLE_RING) {
       state.samples.shift();
+    }
+  }
+
+  function recordOutputSample(stats) {
+    if (document.hidden) {
+      return;
+    }
+    const out = Number(stats && stats.tokens && stats.tokens.output);
+    if (!isFinite(out)) {
+      return;
+    }
+    const last = state.outSamples[state.outSamples.length - 1];
+    if (last && out < last.out) {
+      // A regenerated answer or a compaction: what came before is not this thread's pace.
+      state.outSamples = [];
+    }
+    state.outSamples.push({ at: now(), out });
+    if (state.outSamples.length > SAMPLE_RING) {
+      state.outSamples.shift();
     }
   }
 
@@ -695,8 +719,9 @@
       }
       case "ctx": {
         // The per-thread context window is live. The account-level token counters
-        // are not - they are cached period aggregates, which is why throughput in
-        // tok/s could never yield a difference and was replaced by this (D-12).
+        // are not - they are cached period aggregates, which is why a tok/s derived
+        // from them could never yield a difference and this chip replaced that
+        // reading (D-12). Rate is back, but sourced from the thread's own counter.
         const usage = (state.stats && state.stats.contextUsage) || {};
         const current = number(usage.current);
         const limit = number(usage.limit);
@@ -715,15 +740,17 @@
           chrome("ctx") + "</span>";
       }
       case "burn":
+        // The host and the service both report credits per hour; the board reads
+        // credits per minute, so the number is divided, never re-derived.
         return isFinite(burn.burn_per_hour)
-          ? chip("burn", L.consumption, `${burn.burn_per_hour.toFixed(2)} cr/h`,
+          ? chip("burn", L.consumption, `${(Number(burn.burn_per_hour) / 60).toFixed(3)} c/m`,
               burn.verdict === "before_reset" ? "bad" : "")
           : "";
       case "cache":
         return isFinite(rates.hit_rate_pct) ? chip("cache", L.cacheHit, `${rates.hit_rate_pct.toFixed(1)}%`) : "";
       case "rate":
-        return isFinite(rates.requests_per_min)
-          ? chip("rate", L.throughput, `${rates.requests_per_min.toFixed(1)} ${L.perMinute}`)
+        return isFinite(rates.tokens_per_sec)
+          ? chip("rate", L.throughput, `${rates.tokens_per_sec.toFixed(1)} tok/s`)
           : "";
       case "requests":
         return host && isFinite(host.requests) ? chip("requests", L.requests, compact(host.requests)) : "";
@@ -1753,12 +1780,12 @@
 
   function rates() {
     const pushed = (state.pushed && state.pushed.rates) || {};
-    const derived = derivedRates();
-    const pick = (name, value) => (isFinite(number(value)) ? number(value) : number(derived[name]));
+    const pushedRate = number(pushed.tokens_per_sec);
     const hit = number(pushed.hit_rate_pct);
     return {
-      tokens_per_sec: pick("tokens_per_sec", pushed.tokens_per_sec),
-      requests_per_min: pick("requests_per_min", pushed.requests_per_min),
+      // The service knows each request's streaming duration, so its tok/s wins;
+      // the readout's own sampling is what keeps the chip alive with no service.
+      tokens_per_sec: isFinite(pushedRate) ? pushedRate : derivedThroughput(),
       hit_rate_pct: isFinite(hit) ? hit : cacheHit(state.stats),
     };
   }
@@ -1818,6 +1845,9 @@
         state.stats = null;
         state.statsAt = 0;
         state.samples = state.samples.slice(-1);
+        // The token series belongs to the thread that produced it, unlike the
+        // account-wide credit window.
+        state.outSamples = [];
         state.generation = generation + 1;
         // Quota already arrived in this pass; without this the board would sit on
         // "waiting" for another whole poll cycle after every thread switch.
@@ -1833,8 +1863,12 @@
         if (stats && typeof stats === "object") {
           state.stats = stats;
           state.statsAt = Date.now();
+          recordOutputSample(stats);
         } else {
           state.stats = null;
+          // No stats, no pace: the cache and context chips go to a dash on this same
+          // reply, and a rate left over from the last good answer would disagree.
+          state.outSamples = [];
         }
       }
     } catch (error) {
@@ -1947,6 +1981,7 @@
     const measured = row ? Math.round(row.scrollWidth) : 0;
     const height = row ? Math.round(row.clientHeight) : 0;
     const burn = Number(derivedRates().burn);
+    const throughput = derivedThroughput();
     return [
       node.dataset.state,
       node.dataset.layout,
@@ -1957,7 +1992,8 @@
       `L${state.shedLevel}`,
       board,
       `w${measured}xh${height}`,
-      `src=${state.pushed ? "push:" + state.pushedMode : "-"}+${state.host ? "host" : "-"}+${isFinite(burn) ? "sample" : "-"}` +
+      `src=${state.pushed ? "push:" + state.pushedMode : "-"}+${state.host ? "host" : "-"}+` +
+      `${isFinite(burn) ? "sample" : "-"}+${isFinite(throughput) ? "tok" : "-"}` +
       `+${(() => { const host = state.host ? hostPayload(state.host) : null; const m = host && monthlyMeter(host); return m ? "m" + m.source : "m-"; })()}`,
     ].join("|");
   }

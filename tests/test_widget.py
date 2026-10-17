@@ -427,18 +427,23 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     version: VERSION,
     server_time: Date.now(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
-    rates: { requests_per_min: 2.5, tokens_per_sec: 62.4, hit_rate_pct: 91.24 },
+    rates: { tokens_per_sec: 62.4, hit_rate_pct: 91.24 },
     projections: { five_hour: { burn_per_hour: 4.7612, verdict: "before_reset" } },
   });
   check("push: acknowledged", Boolean(pushed && pushed.ok === true), JSON.stringify(pushed));
   const afterPush = widget.shadow.getElementById("row").innerHTML;
-  check("push: throughput rendered", /吞吐<\/b><em>2\.5 次\/分/.test(afterPush));
-  check("push: tok/s is gone from the board", !/tok\/s|生成/.test(afterPush), afterPush.slice(0, 200));
+  check("push: throughput rendered in tok/s", /吞吐<\/b><em>62\.4 tok\/s/.test(afterPush),
+    afterPush.slice(0, 200));
+  check("push: the per-minute request unit is off the board", !/次\/分|\/min/.test(afterPush),
+    afterPush.slice(0, 200));
+  // The board reads credits per minute; the service reports them per hour.
+  check("push: consumption converted from cr/h to c/m", /消耗<\/b><em>0\.079 c\/m/.test(afterPush),
+    afterPush.slice(0, 200));
+  check("push: no per-hour unit is left on the board", !/cr\/h/.test(afterPush), afterPush.slice(0, 200));
   // The chip is always on the board now; what D-2 forbids is inventing a reading.
   check("push: context keeps its slot and dashes without host stats",
     /上下文<\/b><em>—/.test(afterPush) && !/上下文<\/b><em>[0-9]/.test(afterPush),
     afterPush.slice(0, 200));
-  check("push: consumption rate rendered", /消耗<\/b><em>4\.76 cr\/h/.test(afterPush));
   check("push: cache hit rendered", /命中<\/b><em>91\.2%/.test(afterPush));
   check("push: monthly ceiling turns it into a used/cap meter",
     /月<\/b><em>12\.8\/20<\/em>/.test(afterPush), afterPush.slice(0, 260));
@@ -449,7 +454,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   first.win.window.__ccqUpdate({
     version: VERSION,
     server_time: Date.now(),
-    rates: { requests_per_min: "<img src=x onerror=alert(1)>", hit_rate_pct: "1;alert(2)" },
+    rates: { tokens_per_sec: "<img src=x onerror=alert(1)>", hit_rate_pct: "1;alert(2)" },
     projections: { five_hour: { burn_per_hour: "x", verdict: "before_reset" } },
   });
   const dirty = widget.shadow.getElementById("row").innerHTML;
@@ -486,7 +491,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     version: VERSION,
     server_time: Date.now(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
-    rates: { requests_per_min: 1, tokens_per_sec: 40, hit_rate_pct: 90 },
+    rates: { tokens_per_sec: 40, hit_rate_pct: 90 },
     projections: { five_hour: { burn_per_hour: 2, verdict: "after_reset" } },
   });
   await tick();
@@ -500,7 +505,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     version: VERSION,
     server_time: Date.now() + Math.random(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
-    rates: { requests_per_min: 1, tokens_per_sec: 40, hit_rate_pct: 90 },
+    rates: { tokens_per_sec: 40, hit_rate_pct: 90 },
     projections: { five_hour: { burn_per_hour: 2, verdict: "after_reset" } },
   });
 
@@ -556,7 +561,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     version: VERSION,
     server_time: Date.now() + Math.random(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
-    rates: { tokens_per_sec: 61, requests_per_min: 2.5, hit_rate_pct: 91.2 },
+    rates: { tokens_per_sec: 61, hit_rate_pct: 91.2 },
     projections: { five_hour: { burn_per_hour: 4.76, verdict: "before_reset" } },
   }, extra || {}));
   AGREE();
@@ -685,7 +690,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     version: VERSION,
     server_time: Date.now(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
-    rates: { tokens_per_sec: 61, requests_per_min: 2.5, hit_rate_pct: 91.2 },
+    rates: { tokens_per_sec: 61, hit_rate_pct: 91.2 },
     projections: { five_hour: { burn_per_hour: 4.76, verdict: "before_reset" } },
   });
   await tick();
@@ -799,7 +804,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     version: VERSION,
     server_time: Date.now(),
     monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
-    rates: { hit_rate_pct: 91.2 },          // no requests_per_min: that one stays a dash
+    rates: { hit_rate_pct: 91.2 },          // no tokens_per_sec: that one stays a dash
     projections: { five_hour: { burn_per_hour: 4.76, verdict: "before_reset" } },
   });
   await tick();
@@ -878,7 +883,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   const zeroWidget = findById(zeroWorld.doc.documentElement, "command-code-quota-widget");
   const accepted = zeroRun.win.window.__ccqUpdate({
     version: VERSION,
-    rates: { hit_rate_pct: null, tokens_per_sec: null, requests_per_min: null },
+    rates: { hit_rate_pct: null, tokens_per_sec: null },
     projections: { five_hour: { burn_per_hour: null } },
     monthly: {},
   });
@@ -999,6 +1004,100 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     commitRun.win.window.__ccqLayout().order.join(",") ===
       "avg,cost,tokens,requests,rate,cache,burn,ctx,month,week,five",
     commitRun.win.window.__ccqLayout().order.join(","));
+
+  // ---- the output pace is sampled from this thread's moving counter ----
+  // `usage.totalTokensOut` is a cached period aggregate and never moves (D-12), so
+  // tok/s has to come from this thread's sessionStats counter, divided only by the
+  // polls where that counter advanced (D-7).
+  const rateWorld = composerDoc("zh-Hans");
+  let generated = 1000;
+  let rateThread = "t-rate";
+  let statsBroken = false;
+  const rateRun = run({
+    doc: rateWorld.doc,
+    electronAPI: {
+      accountOverview: async () => ({ success: true, overview: OVERVIEW }),
+      getAppState: async () => ({ success: true, state: { activeThreadId: rateThread } }),
+      sessionStats: async () => (statsBroken ? { success: false, error: "no such session" } : {
+        success: true,
+        stats: {
+          branches: 1, messages: 2, contextUsage: { current: 1000, limit: 32000 },
+          tokens: { input: 100, output: generated, cacheRead: 0, cacheWrite: 0 },
+        },
+      }),
+    },
+  });
+  const rateHtml = () => findById(rateWorld.doc.documentElement, "command-code-quota-widget")
+    .shadow.getElementById("row").innerHTML;
+  // Read the number back rather than matching a fixed string: the fixture's polls
+  // still cost real milliseconds, so the pace carries a rounding-sized jitter.
+  const rateValue = () => {
+    const match = /data-metric="rate"><b>[^<]*<\/b><em>([\d.]+) tok\/s</.exec(rateHtml());
+    return match ? Number(match[1]) : NaN;
+  };
+  // Every sample is stamped with the service clock the payload carries, so pushing a
+  // server_time 2.5s ahead walks the poll cadence forward without waiting for a timer.
+  let virtualMs = 0;
+  const bump = (ms) => {
+    virtualMs += ms;
+    rateRun.win.window.__ccqUpdate({
+      version: VERSION, server_time: Date.now() + virtualMs, rates: {}, projections: {},
+    });
+  };
+  const poll = async () => { await rateRun.fire("timeout"); await tick(); };
+
+  await poll();   // the first cycle only adopts the thread id
+  bump(2500); await poll();
+  bump(2500); await poll();
+  check("sample: a counter that never moves shows no number, not a zero",
+    !isFinite(rateValue()) && /data-metric="rate"><b>[^<]*<\/b><em>—/.test(rateHtml()),
+    rateHtml().slice(0, 200));
+
+  generated = 1800;
+  bump(2500); await poll();
+  check("sample: one 2.5s busy interval is not yet a pace", !isFinite(rateValue()),
+    String(rateValue()));
+  generated = 2600;
+  bump(2500); await poll();
+  check("sample: tok/s divides by the busy time only (1600 tok over 5s)",
+    Math.abs(rateValue() - 320) <= 3, `${rateValue()} tok/s`);
+
+  const held = rateValue();
+  bump(2500); await poll();   // the model went quiet for one poll
+  check("sample: an idle poll does not deflate the pace",
+    Math.abs(rateValue() - held) <= 0.05, `${held} -> ${rateValue()}`);
+
+  generated = 900;
+  bump(2500); await poll();   // regenerated answer: the counter went backwards
+  check("sample: a regressed counter voids the span it came from", !isFinite(rateValue()),
+    String(rateValue()));
+
+  generated = 2000;
+  bump(2500); await poll();
+  generated = 3100;
+  bump(2500); await poll();
+  check("sample: a rebuilt series reports the new pace", Math.abs(rateValue() - 440) <= 4,
+    `${rateValue()} tok/s`);
+
+  statsBroken = true;
+  bump(2500); await poll();
+  check("sample: a sessionStats that stops answering takes the pace down with it",
+    !isFinite(rateValue()), `${rateValue()} tok/s`);
+  statsBroken = false;
+  generated = 4000;
+  bump(2500); await poll();
+  generated = 5200;
+  bump(2500); await poll();
+  generated = 6400;
+  bump(2500); await poll();
+  check("sample: the pace rebuilds when stats answer again", Math.abs(rateValue() - 480) <= 5,
+    `${rateValue()} tok/s`);
+
+  rateThread = "t-other";
+  bump(2500); await poll();
+  bump(2500); await poll();
+  check("sample: switching thread starts a fresh counter series", !isFinite(rateValue()),
+    String(rateValue()));
 
   const failed = results.filter((r) => !r.ok);
   for (const r of results) {

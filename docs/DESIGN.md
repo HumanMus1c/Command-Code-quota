@@ -35,7 +35,7 @@
 | 数据桥 | `window.electronAPI`：`accountOverview(options)` / `sessionStats(sessionId)` / `sessionContextBreakdown(sessionId)` / `getAppState()`，通道名 `account-overview`/`session-stats`/`session-context-breakdown` | `out/preload/index.js`、`out/main/index.js` \[静态\]，方法均可调用 \[实测\] |
 | **接口信封** | 每次调用返回的是信封而不是裸对象：`accountOverview → {success, overview}`、`getAppState → {success, state}`、`sessionStats → {success, stats}`、失败为 `{success:false, error:string}`。**不剥壳就恒得 undefined** | 真机回读 \[实测\]；工具现在是 `tools/probe_host_bridge.py`（原先是 `entry.py --probe`，随端口腿撤除搬进工装，需要你自己带端口起宿主） |
 | `overview` 字段 | `user{id,name,email,userName,org?}` · `identity{kind,name,login,image}` · `credits{monthlyCredits,purchasedCredits,freeCredits,belowThreshold,creditThreshold,availableCredits?}` · `subscription{planId,status,currentPeriodStart,currentPeriodEnd}` · `usage{totalCount,completedCount,failedCount,totalTokens,totalTokensIn,totalTokensOut,totalCredits,totalCost,averageCost,successRate,models[]}` · `windowLimits{limited,exceeded,fiveHour{used,cap,exceeded,resetAt:number(ms)},weekly{同}}` | \[实测\] |
-| `stats` 字段 | `sessionStats(threadId) → {branches:number, messages:number, contextUsage{current,limit}, tokens{input,output,cacheRead,cacheWrite}}` ⇒ **没有任何时长或时间戳字段**，命中率可由 `cacheRead/(input+cacheRead)` 算，tok/s 与 cr/h **不能由单次宿主调用得出** | \[实测\] |
+| `stats` 字段 | `sessionStats(threadId) → {branches:number, messages:number, contextUsage{current,limit}, tokens{input,output,cacheRead,cacheWrite}}` ⇒ **没有任何时长或时间戳字段**，命中率可由 `cacheRead/(input+cacheRead)` 算，tok/s 与 cr/h **不能由单次宿主调用得出**；速率只能自采样差分。**未证**：本线程 `tokens.output` 是否随生成而动（`contextUsage.current` 已实测会动，账期 `usage.totalTokensOut` 已实测不动）⇒ Rate 胶囊的这条原料要靠真机一次性确认，见 §9 末尾 2026-10-17 记录 | \[实测\] \[未证\] |
 | `sessionContextBreakdown` | 对当前活动线程返回 `{success:false, error:string}` ⇒ 不可依赖 | \[实测，仅此一线程\] |
 | CDP 握手 | Chromium 150 拒绝**带 Origin** 的 WebSocket 升级（403，并提示加 `--remote-allow-origins`）。正确解法是**不发 Origin**（`websocket-client` 的 `suppress_origin=True`），加那个开关等于把端口让给本机任意网页进程 | \[实测\] |
 | 界面锚点 | **真机普查（只读求值，未注入）**：`.cc-composer`=1、`.cc-composer-surface`=1、`.cc-composer-toolbar`=1、`textarea[rows="1"]`=1、`[contenteditable="true"]`=0 ⇒ 锚点存在且唯一。优先级仍按 `.cc-composer-surface` > `.cc-composer` > `.cc-composer-toolbar` > `textarea`；路径上无 `data-testid` | 真机 \[实测\] |
@@ -150,9 +150,12 @@
   宿主 CSP 的 `connect-src 'self'` 也决定了这条路不该走。
 - **D-5 PII 不出门**：宿主数据只在内存里渲染，不落盘、不进日志、不进 Git。诊断自述（探针）**只允许记录键名与类型**，
   且写入用户数据目录 `%LOCALAPPDATA%\CommandCodeQuota\`，永不写进仓库。
-- **D-6 单位符号不进语言表**（`cr/h`、`tok/s`、`h`/`m`/`d`），两种语言下一致；标签不得与宿主已有标签撞名。
+- **D-6 单位符号不进语言表**（`c/m`、`tok/s`、`h`/`m`/`d`），两种语言下一致；标签不得与宿主已有标签撞名。
+  单位换算发生在读数条的显示层：服务与自采样都给**每小时** credits，板面按 `c/m` 展示（÷60），
+  不改线上字段名。
 - **D-7 吞吐归一口径**：生成速度按请求实际流式时长（`Σ duration_ms`）归一，**不是**首末记录墙钟跨度
-  ——后者把空闲间隙算进分母，会低估一个量级。
+  ——后者把空闲间隙算进分母，会低估一个量级。读数条自采样时同一条口径落到轮询粒度：
+  只累加"本线程输出计数器前进的那些轮询"的时间，计数器不动的轮询完全不进分母。
 - **D-9 月份进度条的分母只能估、不能编**：宿主侧没有任何月度上限字段——`subscription` 只有
   `planId/status/currentPeriodStart/currentPeriodEnd`，`credits` 只有余量与阈值，而
   `listPlans/getLatestPlan/readPlan` 是 **agent 计划文件**（`{path,title,content,mtime}`），不是套餐。
@@ -176,6 +179,12 @@
   `requests_per_min`/`tokens_per_sec` 必为 `null` ⇒ 这类胶囊按 D-2 缺席，不得显示 0。
   `ctx` 与其余计量胶囊同形态（数值 + `role=progressbar`），数值走 `compact()`，
   且**不带倒计时装饰**（上下文窗口没有重置时刻）。
+  **2026-10-17 修订（用户要求 Rate 显示 tok/s）**：删除的原料、不是这条判据——账期聚合差分路径
+  已从 `derivedRates()` 整段移除，tok/s 改由**本线程** `sessionStats.tokens.output` 自采样，
+  只把"计数器前进的轮询"算进分母，忙时不足 `MIN_RATE_MS=5s` 不发布数字（D-2 缺席而非 0）；
+  服务给得出 `rates.tokens_per_sec` 时仍然优先用服务的（它持有每请求真实流式时长）。
+  被撤下的是 `requests_per_min`（次/分）胶囊口径，板面不再显示请求吞吐。
+  ⇒ 这条判据的新表述：**速率类读数必须点名它差分了哪个计数器**，并说明该计数器是否真会动。
 - **D-8 诊断自述按账号隔离且不猜测**：`probe.json` 一类自述写入
   `%LOCALAPPDATA%\CommandCodeQuota\<accountHash>\`，哈希 = `sha256(userId)` 前 12 位。哈希隔离
   **不等于匿名化**（同哈希可跨文件关联，不许在 README 里写成隐私声明）；确认不了当前账号时**不猜、不写、
@@ -751,6 +760,43 @@
   本机核对：Run 键无该值，「启动」文件夹里没有 `Command Code Quota Server.lnk`（这台机器没用过 `-Startup`）。
 - **commit**：`17e6f18`（工装收尾）、`7b82dbb`（测试目录）、`eeee82b`（扫旧守卫）、`e2db3d9`（撤自启）、
   `2d3894e`（契约断言）。回滚点 `0031774`。
+
+**Rate 改 tok/s、Burn 改 c/m（2026-10-17，用户要求"秒级/分钟级"，缺该单位就换算）**
+- **判定**：Burn 只是单位问题——服务与自采样都给**每小时** credits，÷60 即得；Rate 不是单位问题，
+  是**原料问题**。本机 `curl 127.0.0.1:18927/api/payload` 实测 `rates = {tokens_per_sec: null,
+  requests_per_min: null, basis: "none"}`（`usage_records` 为空，M-4 未做），而读数条原先差分的
+  `usage.totalCount`/`totalTokensOut` 是账期缓存值（D-12）⇒ **改前改后 Rate 都只会是破折号**。
+  用户据此选定"加自采样差分"，原料换成本线程 `sessionStats.tokens.output`。
+- **换算与口径**：`c/m = burn_per_hour / 60`，3 位小数（`4.76 cr/h` ⇒ `0.079 c/m`；2 位会塌成 `0.08`，
+  丢分辨率）；`tok/s` 优先服务值，缺失时用自采样——只累加"计数器前进的那些轮询"的时间，
+  忙时不足 `MIN_RATE_MS = 5s` 不发布数字（D-7 归一口径 + D-2 缺席而非 0）。
+  **线上字段名一个没改**（`burn_per_hour`、`tokens_per_sec`），换算只发生在显示层；
+  `perMinute`（次/分、`/min`）从语言表删除，符合 D-6"单位符号不进语言表"。
+- **被撤下的读数**：请求吞吐（`requests_per_min`，次/分）从板面消失，本期请求数总量胶囊仍在。
+- **删掉的守卫审计**：账期聚合差分在 `derivedRates()` 里还兼任"窗口重置"的第二路信号；
+  移除后重置判据只剩 `five`（5h 窗余量回落）。因为那两个计数器**本来就一动不动**，
+  它们过去提供不了任何重置证据 ⇒ 删除不减守卫强度。`hostPayload().outputTokens` 随之删除。
+- **验证**：
+  - Node 夹具 `tests/test_widget.py` 109 条断言全绿。**红绿对照**：同一份断言打在
+    `git show HEAD:app/web/widget.js` 上 ⇒ **6 条变红**（tok/s 显示、c/m 显示、板上不留 `cr/h`、
+    tok/s 数值、空闲轮询不稀释、序列重建），打在工作树 0 红 ⇒ 新断言测的确实是这次改动。
+  - **变异验证加的守卫**：`sessionStats` 停止应答时把 `outSamples` 一并清空（否则缓存/上下文胶囊
+    已回落到破折号，速率却还挂着上一次好数据的数字，两者互相矛盾）。删掉这一行 ⇒ 夹具 **2 条变红**
+    （"停答带走速率"与"恢复应答后重建"），留着 ⇒ 0 红。
+  - 真浏览器夹具 `tools/check_widget.py` **21/21**，其中"8 秒静置零 DOM 写入"与"降级只牺牲装饰、
+    不牺牲指标"未被本次改动破坏；跑完 harness 临时目录 **0 个**、命令行命中 harness 前缀的浏览器进程 **0 个**。
+  - Python 全量 **192 项 OK**。
+  - 预览页新增 `?pace=1`：让替身计数器逐轮前进，只用于**看形态**（不必重启宿主即可 eyeball `tok/s`），
+    默认不开——夹具数据按构造恒定，否则"屏上有变更即为重影"那条判据就不成立。
+- **⚠ 未证的一条，不许当已跑通**：**`sessionStats.tokens.output` 会不会随生成而动，尚未真机确认**；
+  夹具里那个"会动的计数器"是我造的替身，它只证明显示逻辑，不证明宿主。动 ⇒ Rate 出数；
+  不动 ⇒ 这颗胶囊继续按 D-2 显示破折号，届时只剩 M-4（mod 把每轮 usage 写进 `usage_records`）这条路。
+  验法：`python entry.py --install-mod` 后**新建一个会话**跑一轮生成，看 Rate 是否出数。
+- **精度代价**：自采样的分母是轮询粒度（可见时 2.5s），一次生成若整段落进一个间隔，得到的是**下界**；
+  服务的每请求 `Σ duration_ms` 给出得出时始终优先。页面隐藏时不采样（15s 一轮会把空闲算进分母）。
+- **生效时机**：`payload.js` 是 `widget.js` 的逐字节副本、宿主每个会话装载 mod 时读一次 ⇒
+  重装 mod 后**新建会话或 `Ctrl+R`** 才换新读数条；`VERSION` 未升（推送字段未变），
+  旧窗口不会因版本不符而拒推。核对：`python entry.py --mod-status` 的 `payload_matches_source` 必须为 `true`。
 
 
 ## 10. 安装与卸载的边界
