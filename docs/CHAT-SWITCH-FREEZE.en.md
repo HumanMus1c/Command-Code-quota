@@ -623,6 +623,63 @@ is still missing, and the reason is my own window shape - now fixed to follow th
 ### Commits
 - `8fca8ce` `[diag] Arm the hunt from a sighting, because the freezes do not wait for mounts`
 
+## 6k. 2026-10-17 13:05, third real-machine run: the freeze waits for no view and no sighting; the sampler goes always-on - and one of my checks could never have failed
+
+### Reading (pid 26908, started 13:05:30, `perf=on`, the "arm from a sighting" build)
+| Local | since start | wall | `main_cpu_ms` | `machine_busy` | host ring | samples >200 ms | gauge C |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 13:18:13.192 | **12 min 43 s** | 7249ms | 468 | 35% | **6104.1ms** | **1** | `PROFILE none … window_left_ms=299996` |
+
+For contrast: the 29328 freeze landed 9 min 49 s after start, and that process only printed
+`main.ready-to-show` at 12:39:00 - 9.7 minutes after `window-created`.
+
+### Three conclusions
+1. **The ring confirmed on a second run, and it is the harder number**: 6104.1 ms with
+   `over_200ms=1` - one clean ~6.0 s block again. `host_block=[1792214287085->1792214293189]` now
+   pins the second the thread resumed, so any outside evidence can be aligned to it.
+2. **"Creating a view is a necessary condition" no longer holds either**: this freeze landed 12.7
+   minutes into a process that held **one** view, and `SLAVE #2` appeared 0.2 s **after** the block
+   ended. The mount looks like the consequence, not the trigger.
+   ⚠ One thing I do not know: **whether the user touched anything around 13:18**. Without that
+   answer, "no gesture needed" is "not yet falsified", not measured.
+3. **Gauge C idled again, and the reason is that twice in a row I sized the window around my
+   assumed trigger**: first "30 s after a mount" (§6j), then "5 min after a sighting" (this section).
+   **The first freeze of any process necessarily falls outside both** - that is structural, not bad
+   luck. The sampler is now always on: 10 ms sampling, buffer rotated every 60 s so memory stays one
+   minute deep, rotations silent, capture bound still 5 per process. Cost was measured, not assumed:
+   at 2 ms the inspector leg cost 115-135 ms over 31 s (~0.4%); 10 ms is cheaper still.
+
+### My fourth mistake of the same shape, and the uglier one
+I wrote "the installed `index.ts` matches `HEAD` byte for byte" **three times in a row**. That check
+**could not fail**: my patch scripts wrote the file in text mode, so the tree was CRLF; the installer
+copied those bytes verbatim, so the installed copy was CRLF; and git stores LF. At the moments I
+compared, both sides came from the same source, so it "passed" while checking nothing.
+⇒ `build_mod` normalizes the entry to LF (the mod runs on either ending, but the check has to be
+able to fail), and the test writes its fixture in **bytes** - producing CRLF with `write_text()` and
+then "detecting" it would be setting my own exam paper.
+
+### Verification
+- Fixture **43/43**, full suite **191 OK**, `tests.test_mod_carrier` **23 OK**, `tests.test_mod_install` **22 OK**.
+- Mutations run this round, each turning exactly one check red: rotation window 5 s ⇒ bound FAIL;
+  sampling 500 µs ⇒ bound FAIL; deleting the rotation call ⇒ "the capture reads a rolled window" FAIL
+  (`ran_ms=2793`); making a rotation write a line ⇒ "silent rotation" FAIL (five extra lines);
+  deleting the LF normalization ⇒ the byte-parity test FAIL.
+- Rotation is really exercised: the fixture gained a carrier copy whose `PROFILE_ROTATE_MS` is 300 ms, so
+  five windows roll by inside 1.5 s, and the freeze after them is still captured (`ran_ms=1061`).
+- Install check, now meaningful: `git show HEAD:mod/index.ts` and `~/.commandcode/mods/ccq-gauge/index.ts`
+  share SHA `8f73e83c…`.
+- **Real machine: still to do (fourth restart)** - this build samples from the first second of the
+  process, so the *first* freeze should produce the function name.
+
+### Summary of the round
+The attributable picture is sharper: **one ~6.0 s whole-block native wait on the main thread, almost no
+CPU burned, invariant to machine load, and not requiring a new view**. The name is still missing, and the
+reason was my window following my assumption. It now follows the measurements.
+
+### Commits
+- `153e590` `[diag] Keep the sampler open for the whole session, because the freeze is unscheduled`
+- `9dd4bb6` `[fix] Make the installed carrier comparable byte-for-byte with what git stores`
+
 ## 7. What is still open, and how to close it
 
 Unproven: **which function owns the user's 6.5-8.6 s**. The cells above exclude subscription, snapshot,
