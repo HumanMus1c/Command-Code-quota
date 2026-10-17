@@ -508,6 +508,65 @@ and the function name.
 ### Commits
 - `39a774e` `[diag] Explain a freeze instead of only timing it` (gauges A/B/C, 5 fixture assertions, 7 carrier tests)
 
+## 6i. 2026-10-17 11:07 - the user restarted and reproduced: the gauges ran for real, and the reading changed direction
+
+### Numbers (pid 24688, `FLAGS … perf=on` ⇒ new carrier and new switch both live)
+| Local | `LOOP_STALL` | `main_cpu_ms` / `of_wall_ms` | `machine_busy` | hottest `PROFILE` frames | 0.1-0.4 s later |
+| --- | --- | --- | --- | --- | --- |
+| 11:08:24.156 | 6227 | **265** / 6227 | 10% | `(idle) 24949ms`, **`(anon)@?:-1 5686ms`** | `SLAVE #2` |
+| 11:08:31.841 | 7686 | **1360** / 7686 | 17% | **`(anon)@?:-1 5727ms`**, `(idle) 1141ms` | `SLAVE #3` |
+| 11:08:40.014 | 8173 | **1234** / 8174 | 14% | **`(anon)@?:-1 5686ms`**, `(idle) 1838ms` | `SLAVE #4` |
+| 11:18:30.424 | 7820 | **391** / 7820 | 14% | `PROFILE none captures=3` (bound hit; now raised to 5) | `SLAVE #5` |
+
+### What the numbers say
+1. **The host process was not working, in CPU (Central Processing Unit) terms**: 0.26-1.36 s of CPU inside
+   6.2-8.2 s of wall time.
+2. **The machine was not busy**: `machine_busy` 10-17%, below the *idle* peak measured in §6f (24%).
+3. **The hot 5.7 s sits in `(anon)@?:-1`** - a V8 frame with no url and line -1, i.e. time with no JS script of
+   its own, which is what native (C++) code looks like from the sampler. Combined with (1): **a native wait on
+   the main thread** (kernel wait: synchronous child process / synchronous socket / `Atomics.wait` class),
+   not computation and not contention.
+4. **5686 / 5727 / 5686 ms - a 41 ms spread across three freezes**. Contention makes the duration drift with
+   load; a fixed duration looks like a **timeout**. This machine has a known DNS-hijacking noise source
+   (S302, GitHub intermittent), so a fixed-magnitude candidate now exists that is worth checking.
+5. **The instruments clear themselves**: `post@node:inspector:114` cost 115-135 ms over a 31 s window (~0.4%),
+   `spawn@?:-1` 20-32 ms ⇒ "my sampler is causing the freeze" does not survive contact with the log.
+6. Every stall is followed 0.1-0.4 s later by `SLAVE inst=…#N` ⇒ view creation stays a **necessary condition**
+   (§6e), but the cause is the native wait *before* the view, not mod loading (`factory_ms` 0-6 ms).
+
+⇒ **The leading hypothesis changes**: "system-wide I/O-CPU contention amplifying the per-view serial await" is
+weakened on shape (readings 1, 2, 4). The new lead is **one native blocking wait of about 5.7 s, timeout-shaped**.
+Still unproven, still unfixed.
+
+### Two mistakes of mine (both are the "green does not mean it runs" lesson, live)
+- The bridge method is **`electronAPI.getPerformanceSnapshot()`**. I read a truncated grep line and wrote
+  `performanceSnapshot`, so all four stalls returned `STALL_RING unusable {"ccq":"no-bridge"}` - which looked
+  like a perfectly reasonable "the page has no bridge". The expression now uses the real name, `no-bridge`
+  self-reports `hasApi` / `perfKeys` / `href`, and the fixture's stub only answers the exact name.
+- Two assertions I wrote searched for `]<=` where the format is `<=`, so they could never have passed. Both now
+  have a mutation that turns them red.
+
+### Plan (second iteration this round)
+Each hot frame in `PROFILE` now carries its caller chain: `<=[named ancestor < ancestor …]`, because a native
+frame has no url of its own and only its callers say which JS put the thread there. Capture bound raised 3 → 5:
+the freezes come in bursts and the fourth one hit the limit.
+
+### Verification
+- Fixture **38/38** (new assertion for the caller chain), unit tests **188 OK**, `tests.test_mod_carrier` **21 OK**.
+- Red/green: renaming the method back ⇒ the ring check FAILs; dropping the chain ⇒ the chain check FAILs; both
+  reverted and re-greened.
+- Install check: `--install-mod` ⇒ `action=updated`; the installed `index.ts` and `HEAD:mod/index.ts` share byte
+  SHA `4fb3b740…`.
+- **Real machine: still to do** - today's numbers came from the previous carrier build, so the caller chain and
+  the fixed ring leg have not yet been exercised on the user's host.
+
+### Summary of the round
+First positive readings in this whole investigation: not our code, not CPU, not contention - one ~5.7 s native
+wait with a timeout's shape. The price was catching two of my own errors that were green while doing nothing.
+
+### Commits
+- `537259a` `[diag] Name the caller behind a hot frame, and call the bridge by its real name`
+
 ## 7. What is still open, and how to close it
 
 Unproven: **which function owns the user's 6.5-8.6 s**. The cells above exclude subscription, snapshot,
