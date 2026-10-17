@@ -111,29 +111,38 @@ const describeProfile = (profile: any): string => {
  * it under the diagnostics switch, and the only reader is the renderer-facing IPC bridge
  * (`electronAPI.getPerformanceSnapshot()` - the bare `performanceSnapshot` name does not
  * exist, and a wrong method name reads back as a healthy "no-bridge" if we do not report
- * what the page actually has). So the ring is read from the page, once, and only after a
- * stall. */
-const PERF_RING_EXPRESSION = `(async () => {
+ * what the page actually has). The same round trip also asks the host which project root it
+ * is on: the 2026-10-17 profiles put the wait inside `startProjectWatch`'s native
+ * `subscribe`, and neither accumulated subscriptions nor an event backlog reproduced it in a
+ * plain node process - so the directory is now the variable, and it has to be named. */
+const STALL_CONTEXT_EXPRESSION = `(async () => {
   try {
     const api = window.electronAPI;
-    if (!api || typeof api.getPerformanceSnapshot !== "function") {
-      return {
-        ccq: "no-bridge",
-        hasApi: Boolean(api),
-        perfKeys: Object.keys(api || {}).filter((key) => /perf/i.test(key)).slice(0, 4),
-        href: String(location.href).slice(0, 48),
-      };
+    if (!api) return { ccq: "no-bridge", hasApi: false };
+    const out = { ccq: "ok", enabled: false, ring: null, project: null, projectName: null, threads: -1, projects: -1 };
+    if (typeof api.getAppState === "function") {
+      const reply = await api.getAppState();
+      const state = reply && reply.state ? reply.state : null;
+      if (state) {
+        out.project = state.projectPath || null;
+        out.projectName = state.projectName || null;
+        out.threads = Array.isArray(state.threads) ? state.threads.length : -1;
+        out.projects = Array.isArray(state.projects) ? state.projects.length : -1;
+      }
     }
-    const snap = await api.getPerformanceSnapshot();
-    if (!snap || !snap.enabled) return { ccq: "disabled" };
-    const ring = (snap.eventLoopLag && snap.eventLoopLag.samples) || [];
-    return {
-      ccq: "ok",
-      intervalMs: snap.eventLoopLag ? snap.eventLoopLag.intervalMs : 0,
-      lag: ring.slice(-${RING_SAMPLES_MAX}),
-      procs: (snap.processes || []).length,
-      events: (snap.events || []).length,
-    };
+    if (typeof api.getPerformanceSnapshot === "function") {
+      const snap = await api.getPerformanceSnapshot();
+      out.enabled = Boolean(snap && snap.enabled);
+      if (snap && snap.enabled && snap.eventLoopLag) {
+        out.ring = {
+          intervalMs: snap.eventLoopLag.intervalMs || 0,
+          samples: (snap.eventLoopLag.samples || []).slice(-${RING_SAMPLES_MAX}),
+          procs: (snap.processes || []).length,
+          events: (snap.events || []).length,
+        };
+      }
+    }
+    return out;
   } catch (error) {
     return { ccq: "error", message: String((error && error.message) || error).slice(0, 80) };
   }
@@ -614,23 +623,30 @@ export default async function (cmd: ModApi): Promise<void> {
       );
     };
 
-    const reportRing = async (win: any, fromMs: number, toMs: number): Promise<void> => {
-      if (!perfOn) {
-        return; // FLAGS already says perf=off: without the switch the ring does not exist
-      }
+    const reportStall = async (win: any, fromMs: number, toMs: number): Promise<void> => {
       let lapse: any = null;
       try {
-        const settled = win.webContents.executeJavaScript(PERF_RING_EXPRESSION, true).catch(() => null);
+        const settled = win.webContents.executeJavaScript(STALL_CONTEXT_EXPRESSION, true).catch(() => null);
         lapse = new Promise((resolve) => {
           const handle = setTimeout(() => resolve(null), RING_TIMEOUT_MS);
           handle.unref?.(); // a witness must never be what keeps the loop awake
         });
         const reply: any = await Promise.race([settled, lapse]);
         if (!reply || reply.ccq !== "ok") {
-          writeLog(`STALL_RING unusable inst=${token} ${JSON.stringify(reply ?? "timeout").slice(0, 200)}`);
+          writeLog(`STALL_CONTEXT unusable inst=${token} ${JSON.stringify(reply ?? "timeout").slice(0, 200)}`);
           return;
         }
-        const samples = Array.isArray(reply.lag) ? reply.lag : [];
+        // Which root the host was on while the thread was held. The wait sits inside
+        // startProjectWatch's native subscribe, and the directory is the one variable that
+        // has never been measured - 65 ms outside the host, 5.8 s inside it.
+        writeLog(
+          `STALL_ROOT inst=${token} project=${String(reply.project ?? "none")} name=${String(reply.projectName ?? "?")}` +
+            ` threads=${reply.threads} projects=${reply.projects}`,
+        );
+        if (!reply.ring) {
+          return; // FLAGS already says perf=off: without the switch the ring does not exist
+        }
+        const samples = Array.isArray(reply.ring.samples) ? reply.ring.samples : [];
         const inside = samples.filter(
           (item: any) => Number(item?.atEpochMs) >= fromMs && Number(item?.atEpochMs) <= toMs + RING_TIMEOUT_MS,
         );
@@ -644,14 +660,14 @@ export default async function (cmd: ModApi): Promise<void> {
         );
         const blockedMs = Number(worst?.lagMs) || 0;
         writeLog(
-          `STALL_RING inst=${token} window_ms=${toMs - fromMs} interval_ms=${reply.intervalMs}` +
+          `STALL_RING inst=${token} window_ms=${toMs - fromMs} interval_ms=${reply.ring.intervalMs}` +
             ` samples=${inside.length} max_lag_ms=${lags[0] ?? 0}` +
             ` over_200ms=${lags.filter((value: number) => value > 200).length}` +
             ` host_block=[${Math.round(Number(worst?.atEpochMs) - blockedMs)}->${Math.round(Number(worst?.atEpochMs))}]` +
-            ` procs=${reply.procs} events=${reply.events}`,
+            ` procs=${reply.ring.procs} events=${reply.ring.events}`,
         );
       } catch (error: any) {
-        writeLog(`STALL_RING failed inst=${token} ${String(error?.message ?? error).slice(0, 100)}`);
+        writeLog(`STALL_CONTEXT failed inst=${token} ${String(error?.message ?? error).slice(0, 100)}`);
       }
     };
 
@@ -715,7 +731,7 @@ export default async function (cmd: ModApi): Promise<void> {
 
       if (stalled) {
         // Fire-and-forget: a witness never gets to delay the push it is watching.
-        void reportRing(win, stalled.from, stalled.to);
+        void reportStall(win, stalled.from, stalled.to);
       }
 
       try {

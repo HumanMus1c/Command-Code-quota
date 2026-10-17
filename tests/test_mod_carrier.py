@@ -222,17 +222,19 @@ class StallWitnessTests(unittest.TestCase):
         self.assertIn('perf=${perfOn ? "on" : "off"}', self.code)
         self.assertIn('--desktop-perf', self.code)
 
-    def test_the_ring_is_only_read_when_it_can_exist(self):
+    def test_the_ring_is_only_written_when_it_can_exist(self):
         # The host's method is `getPerformanceSnapshot`; the shorter name does not exist on
         # the bridge, and calling it used to come back as a plausible-looking "no-bridge".
         self.assertIn("getPerformanceSnapshot", self.code)
         self.assertNotIn("typeof api.performanceSnapshot", self.code)
         self.assertIn("STALL_RING", self.code)
-        self.assertIn("hasApi", self.code)
-        self.assertRegex(self.code, r"if \(!perfOn\) \{\n *return;")
+        # Absence is carried by the payload now: `ring: null` means "the host started without
+        # the switch", and FLAGS perf=on|off says that once per process.
+        self.assertIn("if (!reply.ring) {", self.code)
+        self.assertIn("hasApi: false", self.code)
         # A witness may never delay the push it is watching, nor leave a rejection behind:
         # the host turns an unhandled rejection into a modal crash dialog.
-        self.assertIn('executeJavaScript(PERF_RING_EXPRESSION, true).catch(() => null)', self.code)
+        self.assertIn('executeJavaScript(STALL_CONTEXT_EXPRESSION, true).catch(() => null)', self.code)
         self.assertIn("Promise.race([settled, lapse])", self.code)
         bound = re.search(r"const RING_TIMEOUT_MS = ([\d_]+);", self.source)
         self.assertIsNotNone(bound, "mod/index.ts no longer bounds the ring read")
@@ -255,6 +257,14 @@ class StallWitnessTests(unittest.TestCase):
         self.assertIn("PROFILE stop=captured inst=", self.code)
         self.assertNotIn("PROFILE stop=${", self.code)
 
+
+    def test_a_stall_names_the_root_being_subscribed(self):
+        # The wait is inside startProjectWatch's native subscribe, and the same call costs
+        # 65 ms outside the host: the directory is the remaining variable, so a stall has to
+        # say which root the host was on.
+        self.assertIn("getAppState", self.code)
+        self.assertIn("STALL_ROOT", self.code)
+        self.assertIn("threads=${reply.threads} projects=${reply.projects}", self.code)
 
     def test_the_profiler_is_bounded_and_always_closed(self):
         # The only leg that can name a function, running inside the user's own process: the

@@ -69,18 +69,55 @@ const panelWindow = {
     executeJavaScript: (source) => {
       counted.evaluates.push(source);
       if (source.includes("getPerformanceSnapshot")) {
-        // Only the real bridge method name answers: a typo in the carrier comes back as
-        // "undefined" and fails the ring check instead of looking like a dead page.
-        return Promise.resolve(typeof ringReply === "function" ? ringReply() : ringReply);
+        // Evaluate the carrier's real page expression against the fake bridge rather than
+        // handing it a canned object: a typo *inside* the expression has to go red too, and a
+        // stub that answers whatever the expression asked for would paper over exactly that.
+        return eval(source);
       }
       return Promise.resolve(source.startsWith("Boolean(") ? true : undefined);
     },
   },
 };
 globalThis.__ccqTestWindows = [panelWindow];
-/* The ring only exists under the host's diagnostics switch, so the stub answers whatever a
- * real host would: nothing usable when the switch is off, a lag history when it is on. */
-let ringReply = { ccq: "disabled" };
+/* What the host's renderer would answer: `getAppState` always, and the 20ms ring only when
+ * the diagnostics switch was on. Sample timestamps are built per call, because the carrier
+ * keeps only the ones that fall inside the stall window. */
+const bridgeState = {
+  projectPath: "D:/sandbox/projA",
+  projectName: "projA",
+  threads: 3,
+  projects: 4,
+  perfEnabled: false,
+};
+globalThis.window = {
+  electronAPI: {
+    getAppState: async () => ({
+      success: true,
+      state: {
+        projectPath: bridgeState.projectPath,
+        projectName: bridgeState.projectName,
+        threads: new Array(bridgeState.threads),
+        projects: new Array(bridgeState.projects),
+      },
+    }),
+    getPerformanceSnapshot: async () =>
+      bridgeState.perfEnabled
+        ? {
+            enabled: true,
+            eventLoopLag: {
+              intervalMs: 20,
+              samples: [
+                { atEpochMs: Date.now() - 500, lagMs: 6980 },
+                { atEpochMs: Date.now() - 60, lagMs: 2 },
+                { atEpochMs: Date.now() - 20, lagMs: 1 },
+              ],
+            },
+            processes: new Array(2),
+            events: new Array(5),
+          }
+        : { enabled: false, events: [], processes: [] },
+  },
+};
 // Working set is in kilobytes on this API, which is what the carrier turns into MB.
 globalThis.__ccqTestMetrics = [
   { pid: 4242, type: "Tab", cpu: { percentCPUUsage: 12.5, idleWakeupsPerSecond: 300 }, memory: { workingSetSize: 220000 } },
@@ -543,19 +580,10 @@ stopAll();
 await settle(100);
 fs.rmSync(lockPath, { force: true });
 process.env.COMMANDCODE_DESKTOP_PERF = "1";
-// Fresh timestamps on every call: the carrier keeps only the samples that fall inside the
-// stall window, and a stub built once would place them all outside it.
-ringReply = () => ({
-  ccq: "ok",
-  intervalMs: 20,
-  procs: 2,
-  events: 5,
-  lag: [
-    { atEpochMs: Date.now() - 500, lagMs: 6980 },
-    { atEpochMs: Date.now() - 60, lagMs: 2 },
-    { atEpochMs: Date.now() - 20, lagMs: 1 },
-  ],
-});
+bridgeState.perfEnabled = true;
+bridgeState.projectPath = "D:/Documents/GitHub/WinWin";
+bridgeState.projectName = "WinWin";
+bridgeState.threads = 12;
 const ringPid = 42424;
 await openSession(ringPid, "index.tiny.mts");
 await settle(200);
@@ -571,12 +599,17 @@ check(
   ringLines().slice(-1)[0] || "no ring line",
 );
 check(
+  "a stall names the project root the host was on",
+  logLines().some((line) => line.includes("STALL_ROOT") && line.includes("project=D:/Documents/GitHub/WinWin") && line.includes("threads=12")),
+  logLines().filter((line) => line.includes("STALL_ROOT")).slice(-1)[0] || "no root line",
+);
+check(
   "the ring switch is reported once per process so an absent ring is never silent",
   logLines().some((line) => line.includes("perf=on")),
   logLines().filter((line) => line.includes("FLAGS")).slice(-1)[0] || "no FLAGS line",
 );
 delete process.env.COMMANDCODE_DESKTOP_PERF;
-ringReply = { ccq: "disabled" };
+bridgeState.perfEnabled = false;
 
 /* Two freezes in the same host process must both get a dump: a one-shot sampler would have
  * described the burst and gone blind for the rest of the session. */
