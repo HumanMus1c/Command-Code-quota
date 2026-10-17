@@ -678,6 +678,41 @@ STALL_ROOT inst=… project=<宿主当时的 projectPath> name=<projectName> thr
 ### commit 提交记录
 - `ab606bd` `[diag] Name the root being subscribed, and make the fixture run the real page expression`
 
+## 6n. 2026-10-17 17:59 缓解确认：换项目不再冻结；以及"A2 还做不做"的判定
+
+### 读数（pid 26536，17:59:47 本地起）
+```
+[17:59:47.179] FLAGS inst=26536#1 pid=26536 on=DISABLE_FILE_WATCHER perf=on
+[17:59:47.184] LOAD … factory_ms=7      ← 载体是新版（STALL_ROOT 已在里面）
+[17:59:47.283] INJECT ok
+[17:59:51 / 17:59:54 / 17:59:58 / 18:00:22 / 18:00:23] SLAVE inst=26536#2…#6
+（该进程内 LOOP_STALL：0 条）
+```
+`on=DISABLE_FILE_WATCHER` 是**载体自报**，不靠记忆；此前 13:53 那一格同样的动作连着三次 5.7–7.9 秒。
+
+### 这条否证的"观察机会"是间接的，写清楚
+`startProjectWatch` 被 `:20656` 整段跳过之后，换根在载体日志里**不再留任何痕迹**（没有 stall 就没有 `STALL_ROOT`）。
+所以"这段时间确实换过项目"只能由外部证据支撑：`app-state.json`（写于 18:04:53）的当时激活根
+已从 13:53 时的 `Make-GitHub-Great-Again` 变成 `antigrative-dashboard`，且四个根全部处于展开态。
+⇒ **判定成立但见证是间接的**。要做成直接见证，需要"每次换根也记一行"的仪表，代价是每 tick 多一次页面读
+（`getAppState()` 往返），我没擅自加——按 §6f 的规矩，加负载要先问。
+
+### A2 还做不做：我的判定是**不做**（除非出现下面两种情况之一）
+理由（按能不能改变决定排）：
+1. **它已不影响你的使用**：扳机（换项目）、耗时处（`startProjectWatch` 里 `binding.subscribe`）、
+   缓解（`:20656` 那个旗标）三件都定了，而且缓解经真机确认。
+2. **"为什么在宿主里贵 90 倍"是上游的问题**：那个调用在 `@parcel/watcher` 的原生绑定里，由宿主自己的函数发起。
+   A1 已经从我们这一侧排除了订阅堆积、事件积压、目录规模三个候选——**这正是让上游报告可信的部分**
+   （我们没有把"大概是你仓库大"当结论交出去）。再往下要的是绑定/主进程内部视角，我们拿不到，他们一行日志就能拿到。
+3. **两条路各自的新增信息量都低**：A2-1（隔离实例）历史上从未复现，很可能又是一格空窗；
+   A2-2（进程内自己计时一次 subscribe）**会让你真的多卡约 5.8 秒**，换来的只是"在里面也慢"这个我们已经知道的事实的重述。
+
+**要重新启用 A2 的两种情况**：① 你不能接受"外部改文件要等 agent 空闲/窗口聚焦才刷新"，于是撤掉旗标 ⇒ 那时 `STALL_ROOT`
+会在下一次冻结直接报出被订阅的目录，A2 的性价比立刻回升；② 上游回话要最小复现 ⇒ 那时做 A2-1（我把它当交付物的一部分，不是当调查）。
+
+### 本轮 commit
+- 无代码改动；文档修正见本条与 §8（旗标代价被写小了又写回来，两次都记）。
+
 ## 7. 还差什么，以及怎么关掉它
 
 未证：**用户那 6.5–8.6 秒究竟在哪个函数里**。上面六格已经把"订阅/快照/realpath/git/探针"全部排除，
@@ -703,10 +738,12 @@ STALL_ROOT inst=… project=<宿主当时的 projectPath> name=<projectName> thr
   `setx CMD_DISABLE_FILE_WATCHER 1`（撤销：`reg delete "HKCU\Environment" /v CMD_DISABLE_FILE_WATCHER /f`）。
   **本节这条"不建议执行"于 2026-10-17 撤销**：当时不建议是因为"没能证明它能换回任何东西"，
   而 §6l 已经把 5.8 秒钉在 `startProjectWatch` 里，而 `:20656` 恰好整段跳过它
-  ⇒ **它现在是已知有效的缓解候选，代价是真实的**：宿主不再感知项目里的外部文件改动
-  （`IPC_PUSH.FILE_CHANGES_TICK` 不再发，文件树/分支状态不会因为外部改动而刷新），并且 `.git` 那第二次订阅也一并没了。
-  ⚠ 还没有执行，也没有在真机 A/B 过 —— 要跑就按 §7 的判据：**换项目时还卡不卡**，用 `mod.log` 的
-  `LOOP_STALL` / `STALL_RING max_lag_ms` / `PROFILE … <=[…startProjectWatch…]` 三条一起判，不靠肉眼。
+  ⇒ **已执行并经真机确认有效**（§6n）。代价比先前写的小：活跃渲染层里那两个消费者
+  （文件树/改动列表、git 分支与状态）除了 `FILE_CHANGES_TICK` 还挂在
+  `onAgentState(state==="idle")` 与 `window.addEventListener("focus", …)` 上，
+  所以丢的是"**外部程序改文件时的即时性**"（变成 agent 一轮结束或窗口重新聚焦时才刷新），
+  对"我让 agent 改、改完我看"的主流用法几乎无感。另外 `.git` 那次订阅一并没了，
+  `emitWatcherEvents` 里的 `clearRealpathCache()` 也不再由事件驱动。
 - 宿主写进用户仓库的配置（4 个根都已存在）：
   `git -C <仓库> config --local --unset core.fsmonitor` / `--unset core.untrackedcache`；
   想让它别再写：`setx CMD_DISABLE_GIT_FSMONITOR 1`。

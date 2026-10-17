@@ -796,6 +796,47 @@ three mutations confirm that.
 ### Commits
 - `ab606bd` `[diag] Name the root being subscribed, and make the fixture run the real page expression`
 
+## 6n. 2026-10-17 17:59 - mitigation confirmed: changing projects no longer freezes, and my verdict on A2
+
+### Reading (pid 26536, started 17:59:47 local)
+```
+[17:59:47.179] FLAGS inst=26536#1 pid=26536 on=DISABLE_FILE_WATCHER perf=on
+[17:59:47.184] LOAD ... factory_ms=7          <- the carrier is the new build (STALL_ROOT is in it)
+[17:59:47.283] INJECT ok
+[17:59:51 / 17:59:54 / 17:59:58 / 18:00:22 / 18:00:23] SLAVE inst=26536#2...#6
+(LOOP_STALL in this process: none)
+```
+`on=DISABLE_FILE_WATCHER` is the carrier's own report, not my memory; the 13:53 build froze three times in a row for
+5.7-7.9 s on the same gesture.
+
+### Why this negative observation has only indirect opportunity evidence
+With `startProjectWatch` skipped at `:20656`, changing roots leaves **no trace at all** in the carrier log (no stall,
+therefore no `STALL_ROOT`). That the session really did change roots rests on outside evidence: `app-state.json`
+(written 18:04:53) now reports the active root as `antigrative-dashboard`, where it was
+`Make-GitHub-Great-Again` at 13:53, with all four roots expanded.
+⇒ **The conclusion holds, the witness is indirect.** A direct witness would need a "log every root change" line, which
+costs one extra page round trip per tick - I did not add it unasked (the §6f rule: instruments that add load get asked
+first).
+
+### Should A2 still be done? My verdict: **no** - unless one of two things changes
+1. **It no longer affects use**: trigger (changing project), location (`binding.subscribe` inside `startProjectWatch`),
+   and mitigation (`:20656`) are all settled, and the mitigation is confirmed on the real machine.
+2. **"Why 90x inside the host" is upstream's question.** The call sits in `@parcel/watcher`'s native binding, invoked by
+   the host's own function. A1 already eliminated the three candidates reachable from our side - subscription count,
+   event backlog, directory size - and **that is what makes the upstream report credible**: we are not handing them
+   "probably your big repository" as a conclusion. Going further needs the binding/main-process internals we cannot see
+   and they can log in one line.
+3. **Both remaining routes add little**: A2-1 (isolated instance) has never reproduced and is likely another empty cell;
+   A2-2 (timed `subscribe` inside their process) **costs the user another real ~5.8 s freeze** to restate a fact we
+   already measured.
+
+**What would reopen A2**: ① you decide the loss of immediacy is unacceptable and drop the flag - then `STALL_ROOT`
+names the subscribed directory on the next freeze and A2's value jumps back up; ② upstream asks for a minimal
+reproduction - then A2-1 is worth building as a deliverable, not as an investigation.
+
+### Commits
+- No code change this round; documentation only (and §8 twice corrected - first overstating, then stating the real cost).
+
 ## 7. What is still open, and how to close it
 
 Unproven: **which function owns the user's 6.5-8.6 s**. The cells above exclude subscription, snapshot,
@@ -828,13 +869,14 @@ by a host start the user makes themselves (we never restart or drive the user's 
   after the host is up) and a `.lnk` `Arguments` field cannot carry environment variables. The only
   persistent form is a user-level variable: `setx CMD_DISABLE_FILE_WATCHER 1`
   (undo: `reg delete "HKCU\Environment" /v CMD_DISABLE_FILE_WATCHER /f`).
-  **The "recommend against it" in this section is withdrawn (2026-10-17)**: it was written when the flag could not be
-  shown to buy anything, while §6l pins the 5.8 s inside `startProjectWatch` and `:20656` skips that function whole.
-  ⇒ it is now a **known-plausible mitigation with a real cost**: the host stops noticing external file changes in the
-  project (no `IPC_PUSH.FILE_CHANGES_TICK`, so the file tree and branch state do not refresh on outside edits), and the
-  second `.git` subscription disappears with it. ⚠ Not executed, and not yet A/B'd on the real machine - if it is run,
-  judge it by **whether changing projects still freezes**, reading `LOOP_STALL` / `STALL_RING max_lag_ms` /
-  `PROFILE … <=[…startProjectWatch…]` together rather than by eye.
+  **The "recommend against it" in this section is withdrawn (2026-10-17), and the flag is now set and confirmed on the
+  real machine (§6n)**: §6l pinned the 5.8 s inside `startProjectWatch`, and `:20656` skips that function whole.
+  The cost is smaller than first written: the two consumers in the live renderer chunk
+  (`workspace-screen-CtG66O44.js`) - the file tree/change list and the git branch/status indicator - are wired to
+  `onAgentState(state === "idle")` and `window.addEventListener("focus", …)` as well as to `FILE_CHANGES_TICK`.
+  ⇒ what is lost is **immediacy when another program edits files** (it now refreshes when the agent finishes a turn or
+  the window is refocused), which is close to invisible for the "ask the agent, look after it's done" loop. The `.git`
+  subscription also disappears with it, and `clearRealpathCache()` inside `emitWatcherEvents` is no longer event-driven.
 - Configuration the host wrote into the user's repositories (present in all four roots):
   `git -C <repo> config --local --unset core.fsmonitor` / `--unset core.untrackedcache`;
   to stop it being written: `setx CMD_DISABLE_GIT_FSMONITOR 1`.
