@@ -738,7 +738,8 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   check("cancel: discards the draft and exits",
     afterCancel.hidden.indexOf("tokens") === -1 && afterCancel.editing === false,
     JSON.stringify(afterCancel.hidden));
-  check("cancel: nothing was written to storage", edStore.map.size === 0);
+  check("cancel: the layout key stays unwritten",
+    edStore.getItem("command-code-quota-layout-v2") === null);
   check("cancel: the row is back on a tier the stylesheet knows",
     ["full", "wrapped", "tall"].indexOf(edW.dataset.layout) >= 0, edW.dataset.layout);
 
@@ -746,7 +747,9 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   ed.win.window.__ccqLayout("hide", "tokens");
   ed.win.window.__ccqLayout("save");
   await tick();
-  const saved = JSON.parse([...edStore.map.values()][0]);
+  // Read the layout by key: the board also keeps a monthly-plan record in the same
+  // storage, and "the first value in the map" silently became that one.
+  const saved = JSON.parse(edStore.getItem("command-code-quota-layout-v2"));
   check("save: persists order and hidden set", saved.hidden.indexOf("tokens") >= 0, JSON.stringify(saved));
   check("save: exits edit mode and re-renders without the hidden metric",
     edW.dataset.edit === "off" && !labels().includes("TOKEN"), labels());
@@ -1098,6 +1101,116 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   bump(2500); await poll();
   check("sample: switching thread starts a fresh counter series", !isFinite(rateValue()),
     String(rateValue()));
+
+  // A trickle is not a speed. Measured on the real board with the backend down: the counter
+  // crept a few dozen tokens across a long window and the chip published "0.3 tok/s".
+  const trickleWorld = composerDoc("zh-Hans");
+  let trickled = 0;
+  const trickleRun = run({
+    doc: trickleWorld.doc,
+    electronAPI: {
+      accountOverview: async () => ({ success: true, overview: OVERVIEW }),
+      getAppState: async () => ({ success: true, state: { activeThreadId: "t-trickle" } }),
+      sessionStats: async () => ({
+        success: true,
+        stats: { branches: 1, messages: 1, contextUsage: { current: 10, limit: 100 },
+          tokens: { input: 10, output: trickled, cacheRead: 0, cacheWrite: 0 } },
+      }),
+    },
+  });
+  let trickMs = 0;
+  const trickBump = (ms) => {
+    trickMs += ms;
+    trickleRun.win.window.__ccqUpdate({
+      version: VERSION, server_time: Date.now() + trickMs, rates: {}, projections: {},
+    });
+  };
+  const trickPoll = async () => { await trickleRun.fire("timeout"); await tick(); };
+  const trickRate = () => {
+    const html = findById(trickleWorld.doc.documentElement, "command-code-quota-widget")
+      .shadow.getElementById("row").innerHTML;
+    const match = /data-metric="rate"><b>[^<]*<\/b><em>([\d.]+) tok\/s</.exec(html);
+    return match ? Number(match[1]) : NaN;
+  };
+  await trickPoll();
+  for (let index = 0; index < 8; index += 1) {
+    trickled += 6; trickBump(2500); await trickPoll();
+  }
+  check("sample: a 48-token trickle over 20s is poll noise, not a published speed",
+    !isFinite(trickRate()), `${trickRate()} tok/s`);
+  for (let index = 0; index < 3; index += 1) {
+    trickled += 900; trickBump(2500); await trickPoll();
+  }
+  check("sample: a real burst is published again", isFinite(trickRate()) && trickRate() > 50,
+    `${trickRate()} tok/s`);
+
+  // ---- the monthly ceiling must survive the backend being down ----
+  // Measured on the user's machine on 2026-10-18 with no service answering: the meter fell
+  // back to "largest balance seen this period" (7.16) and drew it in the identical shape as
+  // the real plan cap (10), then lost the bar entirely once the host's overview went partial.
+  const planWorld = composerDoc("zh-Hans");
+  const planStore = fakeStorage();
+  const planWrites = { n: 0 };
+  const baseSetItem = planStore.setItem;
+  planStore.setItem = (key, value) => {
+    if (key === "command-code-quota-plan-v1") planWrites.n += 1;
+    return baseSetItem(key, value);
+  };
+  const planOverview = JSON.parse(JSON.stringify(OVERVIEW));
+  planOverview.subscription = {
+    planId: "individual-go-v1", status: "active",
+    currentPeriodStart: "2026-10-01T00:00:00Z",
+    currentPeriodEnd: new Date(Date.now() + 20 * 86400e3).toISOString(),
+  };
+  const planRun = run({
+    doc: planWorld.doc,
+    electronAPI: { accountOverview: async () => ({ success: true, overview: planOverview }) },
+    storage: planStore,
+  });
+  await planRun.fire("timeout");
+  await tick();
+  const planRow = () => findById(planWorld.doc.documentElement, "command-code-quota-widget")
+    .shadow.getElementById("row").innerHTML;
+  const pushPlan = (monthly) => planRun.win.window.__ccqUpdate({
+    version: VERSION, server_time: Date.now(), monthly, rates: {}, projections: {},
+  });
+  const planReset = Math.floor(Date.now() / 1000) * 1000 + 20 * 86400e3;
+  pushPlan({ cap: 10, remaining: 4.25, reset_at: planReset });
+  await tick();
+  check("month: the plan cap the service reported draws the meter",
+    /月<\/b><em>5\.75\/10/.test(planRow()), planRow().slice(0, 220));
+  // The real payload carries a fixed period end; re-deriving it per push would make the
+  // "unchanged ceiling is not rewritten" claim test nothing.
+  pushPlan({ cap: 10, remaining: 4.25, reset_at: planReset });
+  await tick();
+  check("month: an unchanged ceiling is not rewritten to storage on every poll",
+    planWrites.n === 1, `writes=${planWrites.n}`);
+  pushPlan({});
+  await tick();
+  check("month: with no service the remembered ceiling keeps the bar rather than collapsing to text",
+    /月<\/b><em>2\.80\/10/.test(planRow()) && !/cr 剩余/.test(planRow()), planRow().slice(0, 220));
+  check("month: the fingerprint says which ceiling is in play",
+    /mmem/.test(planRun.win.window.__ccqProbe().fingerprint), planRun.win.window.__ccqProbe().fingerprint);
+  // The exact shape of the second screenshot: the host answered with credits but no
+  // subscription block, and the meter collapsed to plain text.
+  delete planOverview.subscription;
+  pushPlan({});
+  await tick();
+  check("month: a host overview with no subscription keeps the meter rather than dropping the bar",
+    /月<\/b><em>2\.80\/10/.test(planRow()) && !/cr 剩余/.test(planRow()), planRow().slice(0, 220));
+  planOverview.subscription = {
+    planId: "individual-go-v1", status: "active",
+    currentPeriodStart: "2026-11-01T00:00:00Z",
+    currentPeriodEnd: new Date(Date.now() + 20 * 86400e3).toISOString(),
+  };
+  pushPlan({});
+  await tick();
+  check("month: a new billing period retires the remembered ceiling",
+    !/\/10</.test(planRow()) && /月<\/b><em>0\/7\.2/.test(planRow()), planRow().slice(0, 220));
+  pushPlan({ cap: 30, remaining: 12 });
+  await tick();
+  check("month: a live plan cap still beats the memory", /月<\/b><em>18\/30/.test(planRow()),
+    planRow().slice(0, 220));
 
   const failed = results.filter((r) => !r.ok);
   for (const r of results) {

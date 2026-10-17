@@ -151,13 +151,17 @@
   服务按策略拒绝（`upstream-sync-active`）时**只说一次并重试为零**；200 次连续失败只花 1 行日志。
 - **双写风险已判**：浏览器 Cookie 在时上游 `sync_usage_records` 才是权威（带真实成本与缓存桶），
   此时端点直接拒收本地记录（`upstream-sync-active`），否则同一次调用会被记两遍、速率翻倍。
-- **仍未证的**：新载体**要宿主重启**才装载，且当前在跑的服务还是旧代码（实测 `POST /api/usage/local`
-  回 `{"ok":false,"error":"not found"}`）⇒ 两个都重启前，这一格在真机上是空的。
-  ⚠ **一条记忆与仓库不一致**：长期记忆记着 2026-10-14 探针实测"这两个事件在桌面端确实触发、
-  `usage` 只有 4 个 token 字段、无 `costUsd` 无时长"，但 `docs/` 里找不到对应记录（本轮只从二进制
-  读出过键名）。不拿记忆当证据：第一条 `USAGE_SHAPE keys=` 日志会把"到不到、有哪些键"一次说死。
-  结清方式：重启宿主 → 跑两轮对话 → `python entry.py --status` 看 `mod.rows > 0`，
-  再 `curl http://127.0.0.1:18927/api/live` 看 `rates.basis` 是否离开 `none`。
+- **真机已证的部分（2026-10-18 当晚就出数了）**：`mod.log` 里
+  `USAGE_SHAPE inst=33140#2 keys=inputTokens:number,outputTokens:number,cacheReadTokens:number,cacheWriteTokens:number`
+  ⇒ ① 宿主确实把 `model_request_start/end` 发给 mod，且**每个会话的 host 都注册到了**（那行来自
+  `#2`，即同进程第二个会话，正是"注册必须在选主门之前"要保的那一格）；② `usage` 只有 4 个 token 键、
+  **没有 `costUsd`** ⇒ 本地行成本恒 0 是确定代价，不是条件性代价（见 `docs/DESIGN.md` D-9/M-4 记录）。
+- **仍欠的一格**：`POST` 真正落库。当晚那次真实调用撞在服务已退出上
+  （`USAGE_POST_FAILED failures=1 queued=1` ⇒ 行留在队列，没假装写成功）。
+  载体改动**要宿主重启**才装载；服务侧新路由要**重启服务**才有（实测旧进程回
+  `{"ok":false,"error":"not found"}`）。结清方式：`open-panel.ps1 -Restart`（**别给它套管道**，
+  见 `docs/DESIGN.md` §9 那条运维事实）→ 跑两轮对话 → `entry.py --status` 看 `mod.rows > 0` →
+  `curl 127.0.0.1:18927/api/live` 看 `rates.basis` 是否离开 `none`。
 - **验收（原计划）**：连续两轮对话后 `/api/live` 的 `rates.basis` 由 `none` 变 `active_span`，
   且 `requests>=2`；`usage_records` 行数增长与轮次一致。
 - 回滚：`mod/index.ts` 的 `const USAGE_REPORTING = true` 改 `false`（不注册任何观察者）；

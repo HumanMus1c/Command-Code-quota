@@ -15,6 +15,9 @@
   const POLL_HIDDEN_MS = 15000;
   const STORAGE_KEY = "command-code-quota-layout-v2";
   const PERIOD_KEY = "command-code-quota-period-v1";
+  // The last monthly ceiling the service actually reported, so a board that comes up
+  // without the backend still draws the meter against the real allowance.
+  const PLAN_KEY = "command-code-quota-plan-v1";
   /* This project was GOAT Gauge before 2026-10-14. The user's chosen metric order and
    * the period watermark live under those old keys, so adopt them instead of falling
    * back to defaults and looking like the board reset itself for no reason. */
@@ -572,25 +575,63 @@
     };
   }
 
-  /* Ceiling for the monthly meter, in order of trustworthiness: the plan cap the
-   * local service knows from the billing API, then the largest remaining balance
-   * observed inside the current billing period - which is the allowance itself
-   * once the period has just rolled over. Both are labelled identically to the
-   * other meters; nothing is invented out of thin air. */
-  function monthlyCap(host) {
-    const pushed = pushedMonthly();
-    if (isFinite(pushed.cap) && pushed.cap > 0) {
-      return pushed.cap;
+  /* Ceiling for the monthly meter, in order of trustworthiness: ① the plan cap the local
+   * service knows from the billing API; ② the last plan cap this board has actually been
+   * *told* for this period, kept in localStorage; ③ the largest remaining balance observed
+   * inside the period. ③ is systematically low once the month has been spent from - it
+   * only equals the allowance if it was observed right after the rollover - and it renders
+   * identically to ①, so a board running without the service behind it would quietly show
+   * a wrong denominator (measured on 2026-10-18: `2.91/7.16` where the plan is 10). ② exists
+   * to keep the one authoritative number that was already reported. Nothing is invented. */
+  function readRecord(key) {
+    try {
+      const record = JSON.parse(localStorage.getItem(key) || "null");
+      return record && typeof record === "object" ? record : null;
+    } catch {
+      return null;
     }
+  }
+
+  function rememberPlan(periodStart, cap, resetAt) {
+    const previous = readRecord(PLAN_KEY) || {};
+    // Keep the first anchor we ever saw: a partial host overview reports no period start,
+    // and overwriting a good anchor with "" would make the record impossible to retire at
+    // the next rollover.
+    const start = String(periodStart || previous.start || "");
+    // Compared before written: this runs on every poll, and a storage write per 2.5 s for a
+    // number that has not changed is cost bought for nothing.
+    if (Number(previous.cap) === cap && previous.start === start && Number(previous.reset_at) === resetAt) {
+      return;
+    }
+    try {
+      localStorage.setItem(PLAN_KEY, JSON.stringify({ start, cap, reset_at: resetAt || previous.reset_at || 0 }));
+    } catch {
+      /* a storage we cannot write simply means no memory next time */
+    }
+  }
+
+  function rememberedPlan(periodStart) {
+    const record = readRecord(PLAN_KEY);
+    const cap = record ? Number(record.cap) : NaN;
+    if (!record || !isFinite(cap) || cap <= 0) {
+      return { cap: NaN };
+    }
+    const start = String(record.start || "");
+    // Only a *conflicting* pair of anchors means the month rolled over. One side missing is
+    // the partial-overview case this exists for, so the cap carries over - the cost is that
+    // a rollover observed *while* the host reports no subscription keeps the old ceiling
+    // until the service pushes a new one, which is the smaller error than losing the meter.
+    if (start && periodStart && start !== periodStart) {
+      return { cap: NaN };
+    }
+    return { cap, reset: Number(record.reset_at) || 0 };
+  }
+
+  function monthlyCap(host) {
     if (!host.periodStart || !isFinite(host.monthly)) {
       return NaN;
     }
-    let record = null;
-    try {
-      record = JSON.parse(localStorage.getItem(PERIOD_KEY) || "null");
-    } catch {
-      record = null;
-    }
+    let record = readRecord(PERIOD_KEY);
     if (!record || record.start !== host.periodStart || !isFinite(Number(record.cap))) {
       record = { start: host.periodStart, cap: host.monthly };
     } else {
@@ -610,6 +651,12 @@
    * over idle gaps that would deflate it by an order of magnitude (D-7). */
   const MIN_BURN_MS = 120000;
   const MIN_RATE_MS = 5000;
+  /* A trickle is not a speed. Measured on 2026-10-18 with the backend down: the counter
+   * crept ~45 tokens across a 150 s window and the chip published "0.3 tok/s", which reads
+   * like a model writing one token every three seconds. Below this volume the window is
+   * dominated by poll granularity, so the chip stays a dash - the service's per-request
+   * figure (M-4) is the one that can be trusted. */
+  const MIN_RATE_TOKENS = 100;
   const SAMPLE_RING = 60;
 
   function derivedRates() {
@@ -646,7 +693,7 @@
         output += delta;
       }
     }
-    return output > 0 && busyMs >= MIN_RATE_MS ? output / (busyMs / 1000) : NaN;
+    return output >= MIN_RATE_TOKENS && busyMs >= MIN_RATE_MS ? output / (busyMs / 1000) : NaN;
   }
 
   function recordSample(host) {
@@ -1762,8 +1809,14 @@
   function monthlyMeter(host) {
     const pushed = pushedMonthly();
     if (isFinite(pushed.cap) && pushed.cap > 0 && isFinite(pushed.remaining)) {
+      rememberPlan(host && host.periodStart, pushed.cap, pushed.reset_at);
       return { used: Math.max(0, pushed.cap - pushed.remaining), cap: pushed.cap,
         reset: pushed.reset_at || (host && host.periodEnd) || 0, source: "plan" };
+    }
+    const remembered = rememberedPlan(host && host.periodStart);
+    if (isFinite(remembered.cap) && isFinite(host && host.monthly) && remembered.cap >= host.monthly) {
+      return { used: Math.max(0, remembered.cap - host.monthly), cap: remembered.cap,
+        reset: (host && host.periodEnd) || remembered.reset || 0, source: "mem" };
     }
     const estimate = isFinite(host && host.monthly) ? monthlyCap(host) : NaN;
     if (isFinite(estimate) && estimate > 0) {

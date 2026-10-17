@@ -35,7 +35,7 @@
 | 数据桥 | `window.electronAPI`：`accountOverview(options)` / `sessionStats(sessionId)` / `sessionContextBreakdown(sessionId)` / `getAppState()`，通道名 `account-overview`/`session-stats`/`session-context-breakdown` | `out/preload/index.js`、`out/main/index.js` \[静态\]，方法均可调用 \[实测\] |
 | **接口信封** | 每次调用返回的是信封而不是裸对象：`accountOverview → {success, overview}`、`getAppState → {success, state}`、`sessionStats → {success, stats}`、失败为 `{success:false, error:string}`。**不剥壳就恒得 undefined** | 真机回读 \[实测\]；工具现在是 `tools/probe_host_bridge.py`（原先是 `entry.py --probe`，随端口腿撤除搬进工装，需要你自己带端口起宿主） |
 | `overview` 字段 | `user{id,name,email,userName,org?}` · `identity{kind,name,login,image}` · `credits{monthlyCredits,purchasedCredits,freeCredits,belowThreshold,creditThreshold,availableCredits?}` · `subscription{planId,status,currentPeriodStart,currentPeriodEnd}` · `usage{totalCount,completedCount,failedCount,totalTokens,totalTokensIn,totalTokensOut,totalCredits,totalCost,averageCost,successRate,models[]}` · `windowLimits{limited,exceeded,fiveHour{used,cap,exceeded,resetAt:number(ms)},weekly{同}}` | \[实测\] |
-| `stats` 字段 | `sessionStats(threadId) → {branches:number, messages:number, contextUsage{current,limit}, tokens{input,output,cacheRead,cacheWrite}}` ⇒ **没有任何时长或时间戳字段**，命中率可由 `cacheRead/(input+cacheRead)` 算，tok/s 与 cr/h **不能由单次宿主调用得出**；速率只能自采样差分。**未证**：本线程 `tokens.output` 是否随生成而动（`contextUsage.current` 已实测会动，账期 `usage.totalTokensOut` 已实测不动）⇒ Rate 胶囊的这条原料要靠真机一次性确认，见 §9 末尾 2026-10-17 记录 | \[实测\] \[未证\] |
+| `stats` 字段 | `sessionStats(threadId) → {branches:number, messages:number, contextUsage{current,limit}, tokens{input,output,cacheRead,cacheWrite}}` ⇒ **没有任何时长或时间戳字段**，命中率可由 `cacheRead/(input+cacheRead)` 算，tok/s 与 cr/h **不能由单次宿主调用得出**；速率只能自采样差分。**2026-10-18 实测已证**：本线程 `tokens.output` 会随生成而动（无服务时读数条自采样出了数），但**账期**聚合 `usage.totalTokensOut` 从不动（D-12）；动归动的量级很小，故自采样窗口不足 100 token 不发布 | \[实测\] |
 | `sessionContextBreakdown` | 对当前活动线程返回 `{success:false, error:string}` ⇒ 不可依赖 | \[实测，仅此一线程\] |
 | CDP 握手 | Chromium 150 拒绝**带 Origin** 的 WebSocket 升级（403，并提示加 `--remote-allow-origins`）。正确解法是**不发 Origin**（`websocket-client` 的 `suppress_origin=True`），加那个开关等于把端口让给本机任意网页进程 | \[实测\] |
 | 界面锚点 | **真机普查（只读求值，未注入）**：`.cc-composer`=1、`.cc-composer-surface`=1、`.cc-composer-toolbar`=1、`textarea[rows="1"]`=1、`[contenteditable="true"]`=0 ⇒ 锚点存在且唯一。优先级仍按 `.cc-composer-surface` > `.cc-composer` > `.cc-composer-toolbar` > `textarea`；路径上无 `data-testid` | 真机 \[实测\] |
@@ -156,13 +156,20 @@
 - **D-7 吞吐归一口径**：生成速度按请求实际流式时长（`Σ duration_ms`）归一，**不是**首末记录墙钟跨度
   ——后者把空闲间隙算进分母，会低估一个量级。读数条自采样时同一条口径落到轮询粒度：
   只累加"本线程输出计数器前进的那些轮询"的时间，计数器不动的轮询完全不进分母。
+  **并且窗口内输出不足 `MIN_RATE_TOKENS=100` 就不发布**：2026-10-18 真机（服务不在）出现过
+  `Rate 0.3 tok/s`——48 个 token 摊在 20 秒里，那是轮询粒度不是生成速度，宁可留破折号。
 - **D-9 月份进度条的分母只能估、不能编**：宿主侧没有任何月度上限字段——`subscription` 只有
   `planId/status/currentPeriodStart/currentPeriodEnd`，`credits` 只有余量与阈值，而
   `listPlans/getLatestPlan/readPlan` 是 **agent 计划文件**（`{path,title,content,mtime}`），不是套餐。
-  取序为：① 本地服务从计费接口拿到的套餐上限；② 本计费周期内实测到的最大余量（以
-  `currentPeriodStart` 为界存 `localStorage` 的 `command-code-quota-period-v1`，跨期即重置）；③ 两者都没有时
-  退回"只显示余量、不画条"。月份胶囊的文本形态必须与 5h/周一致（`已用/上限` + 进度条 + 倒计时），
-  不得再出现"7.16 cr 剩余"这种另一种口径。
+  取序为：① 本地服务从计费接口拿到的套餐上限；② **这块板子真的被告知过的**上限（按期初日存
+  `localStorage` 的 `command-code-quota-plan-v1`，跨期作废；期初日缺失时**继续用**，因为"宿主这次
+  没回 subscription"正是它要救的场景）；③ 本计费周期内实测到的最大余量（存
+  `command-code-quota-period-v1`，跨期即重置）；④ 全都没有时退回"只显示余量、不画条"。
+  月份胶囊的文本形态必须与 5h/周一致（`已用/上限` + 进度条 + 倒计时），不得再出现"7.16 cr 剩余"这种另一种口径。
+  ⚠ ** 是有系统性偏差的**：它是"本期见过的最大余量"，只有恰好在滚期后观测到才等于上限；
+  月中才第一次看到板子就会永远偏低（实测：真实上限 10，③ 给 7.16 ⇒ 屏上 `2.91/7.16`，
+  与 ① 的 `5.75/10` **形态完全一样、肉眼不可分辨**）——② 存在的唯一理由就是把那个已知的正确值留住。
+  指纹尾部的 `mplan / mmem / mest / m-` 记录当前用的是哪一档（`__ccqProbe().fingerprint`）。
 - **D-11 演示与真实必须可机读区分**：`--demo` 的合成池与真实计费池曾在同一个 18927 端口上
   无法分辨，直接导致把合成的 `cap:70` 当成账户真实上限、把三轮诊断绕完才回头。现在：
   `live()` 输出 `mode: "live"|"demo"`，注入 payload 透传同一个字段，读数条把它写进指纹
@@ -841,6 +848,42 @@
   本地记录若也写桶会与上游同 `(model, time_bucket)` 主键互撞，上游才是权威；
   ② **成本列为 0 时不改聚合口径**——宿主不报 `costUsd` 时本地行的 `cost_total` 为 0，
   会把仪表盘的"均价"摊薄；改 `usage_totals` 的除法会同时改掉上游语义，留给实测后再判。
+  **② 的前提当天就被真机证实**（见下一条：`USAGE_SHAPE` 里根本没有 `costUsd` 键）⇒ 它是确定代价，不是条件性代价。
+
+**用户实测两张截图：月额度两处降级 + 昨天那两个"未证"一次结清（2026-10-18）**
+- **现场**：图1 `Month 2.91/7.16`（带条），图2 `Month 4.25 cr left`（条没了）、`Rate 0.3 tok/s`、`Cost —`。
+- **根因链（不是渲染 bug，是"没有后端"这一状态下的两处降级）**：`watchdog.log` 末行
+  `2026-10-18 01:34:32 服务退出。`，宿主 24 秒后重启（`mod.log FLAGS inst=33140#1`），
+  此后载体一路 `PUSH_UNREACHABLE fetch failed fails=120/240` ⇒ **两张图都是在完全没有推送时拍的**。
+  逐条对上：
+  ① 无推送 ⇒ 月度上限只剩 D-9 的"本期最大余量"档 ⇒ 7.16。而 `2.91 = 7.16 - 4.25` 逐位吻合，
+  真实上限是 10（`quota.db` 最近 10 条快照 `cap=10.0 rem=4.251`）⇒ **② 档系统性偏低**，
+  且与 ① 档**形态完全一致**，用户只能读成"上限回退了"。
+  ② 图2 里宿主 overview 只剩 `credits`（`Cost —` 说明 `usage` 也没了）⇒ `periodStart` 为空 ⇒
+  旧代码 `monthlyCap()` 第一句就 `return NaN` ⇒ 整条计量胶囊塌成文本。
+- **修法（各一处，都不新增数据来源）**：
+  ① 新增 `command-code-quota-plan-v1`：**这块板子真被告知过**的套餐上限按期初日存下来，
+  取序插到"最大余量"之前；期初日冲突 ⇒ 作废（跨期），期初日缺失 ⇒ **继续用**（正是图2 的场景）。
+  代价写进注释：滚期与"宿主恰好不回 subscription"同时发生时会留住旧上限，比丢整条计量柱小。
+  ② 自采样速率加 `MIN_RATE_TOKENS=100` 闸门：`0.3 tok/s` 是 48 token 摊在 20 秒里的轮询噪声，
+  宁可留破折号；真数字由 M-4 的服务侧给。
+  指纹尾部加 `mmem` 一档（`mplan/mmem/mest/m-`），使"用的是哪个上限"可回读。
+- **验证**：夹具 119 条全绿；**红绿**：同一批断言打在 `git show HEAD:app/web/widget.js` 上
+  ⇒ 恰好 4 条红（记忆上限 2 条、无 subscription 保柱 1 条、涓流不发布 1 条），工作树 0 红。
+  真浏览器工装 21/21（"8 秒静置零 DOM 写入"未被破坏）；Python 全量 216 OK。
+  顺带修掉一处**夹具自身的脆弱断言**：`[...store.map.values()][0]` 把"存储里只有布局"当默认，
+  新增一条记忆键就把它撞成了 `undefined.indexOf` ⇒ 改为按 `command-code-quota-layout-v2` 取。
+- **昨天那两格未证，被这次的真机日志直接结清**：
+  ① `USAGE_SHAPE inst=33140#2 keys=inputTokens:number,outputTokens:number,cacheReadTokens:number,cacheWriteTokens:number`
+  ⇒ **宿主确实把 `model_request_end` 发给了 mod**，且 `usage` 只有 4 个 token 键、**没有 `costUsd`**
+  （与长期记忆里那条"仓库查无记录"的旧实测一致，现在有了仓库记录）；
+  ② 图2 的 `Rate 0.3 tok/s` 出自自采样 ⇒ **`sessionStats.tokens.output` 确实会动**（只是量小被闸门挡下）。
+  M-4 剩下的只有"服务在跑时落库"这一格：本次那条真实调用的 POST 撞在服务已退出上
+  （`USAGE_POST_FAILED failures=1 queued=1` ⇒ 行留在队列里没假装写成功）。
+- **运维事实**：`open-panel.ps1` 的启动路径本身没问题（实测起后端 → `/api/payload` 立刻回
+  `monthly.cap=10.0`，因为 `_load_initial_credential()` 已从盘上播种快照）。
+  ⚠ **但我这次踩了脚本自己注释里写过的坑**：把它的输出套进 `| tail` ⇒ `Start-Process` 起的后端
+  继承管道写端句柄 ⇒ 命令永不返回（脚本 158-160 行明写"不要套管道"）。以后跑它一律不带管道。
 
 
 ## 10. 安装与卸载的边界
