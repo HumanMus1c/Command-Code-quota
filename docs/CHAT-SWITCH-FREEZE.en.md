@@ -744,6 +744,58 @@ skips the whole function at `:20656` (functional cost documented in §8). **Unpr
 ### Commits
 - No code change this round (previous: `9dd4bb6`).
 
+## 6m. 2026-10-17 afternoon: A1 killed all three candidates, B's mitigation flag is set, and two experiments remain for the "90x"
+
+### A1 results (all measured outside the host, with the host's own `@parcel/watcher` 2.6.0 and its exact `ignore` list)
+| Candidate | How it was tested | Reading | Verdict |
+| --- | --- | --- | --- |
+| Subscription pile-up (the host keys `watches` by `webContents.id`) | subscribe the same root 8 times | 1st = 80ms, **2nd-8th = 0-1ms** | **refuted** |
+| An event backlog makes a later subscribe queue | write 4000 files into a **nested** `node_modules` (8 listeners received **32,024** events), then subscribe another root | **38ms, then 0ms** | **refuted** |
+| Directory size | subscribe `C:\Users\SilverT1ger` (~340k files), the install dir, `AppData\Roaming` | **83 / 66 / 63ms** | **refuted** |
+| The same call inside the host | three profiles from the user's machine | **5884 / 5852 / 5748ms** | fact |
+
+⇒ **The 90x is not subscription count, not an event backlog, and not directory size.** What is left lives inside the
+host process (Electron main-process napi/libuv conditions, or the call overlapping an `unsubscribe`/earlier
+subscription) and cannot be measured from outside.
+
+### Instrument added for this (`ab606bd`)
+The stall page read now fetches the ring **and** `getAppState`, producing:
+```
+STALL_ROOT inst=… project=<the host's projectPath at that moment> name=<projectName> threads=<sessions> projects=<registered roots>
+```
+so the next real freeze states which directory it was subscribing instead of leaving me to guess. On the fixture
+side the mechanism changed too: it no longer answers the page expression with a canned object, it **evaluates the
+carrier's real bytes against a fake `window.electronAPI`**, so a mistake inside the expression itself goes red -
+three mutations confirm that.
+
+### B is in place
+`setx CMD_DISABLE_FILE_WATCHER 1` was run and read back (`HKCU\Environment` = `REG_SZ 1`). It lands exactly on
+`out/main/index.js:20656`, which skips `startProjectWatch` whole. Cost and undo are in §8.
+
+### Not finished (stated so nobody reads it as done)
+"Why 90x more expensive inside the host" is still open. Only two routes remain:
+1. **Drive the project-switch gesture in an isolated instance** (mine, seeded profile, own debugging port). New code
+   needed: sidebar project rows are **not** `button/a/[role=button]`, so the click has to be "deepest element whose text
+   starts with the name + dispatched mousedown/mouseup/click"; and the carrier in that instance would **stand down**
+   behind the user's running instance's claim, so it needs its own `LOCALAPPDATA` to get a `mod.log` of its own.
+2. **Time one `subscribe` from inside the host process** (the carrier `createRequire`s the same module, subscribes the
+   current root once, unsubscribes immediately). ⚠ **This really costs the user another ~5.8 s**, because that call
+   blocks in-process - so it needs explicit consent first. If it is ever built, the shape should be one probe per
+   process, always unsubscribed.
+
+### Verification
+- Fixture **44/44**, full suite **192 OK**, `tests.test_mod_carrier` **24 OK** (new: a stall must name the root).
+- Mutations: expression drops the root ⇒ root check FAIL; wrong bridge method name ⇒ both ring and root FAIL;
+  misspelled sample key ⇒ ring FAIL.
+- Install check: `--install-mod` ⇒ `action=updated`; disk copy shares byte SHA `4f1f55bd…` with `HEAD`.
+- **Real machine: still to do.** Both `STALL_ROOT` and B's mitigation need the user to restart the host (mods are read
+  once at start; environment variables only reach new processes).
+- Probe leftovers: 0 ccq probe files or sandboxes under `%LOCALAPPDATA%\Temp`; all 8 subscriptions and 4 `.git`
+  subscriptions were released.
+
+### Commits
+- `ab606bd` `[diag] Name the root being subscribed, and make the fixture run the real page expression`
+
 ## 7. What is still open, and how to close it
 
 Unproven: **which function owns the user's 6.5-8.6 s**. The cells above exclude subscription, snapshot,

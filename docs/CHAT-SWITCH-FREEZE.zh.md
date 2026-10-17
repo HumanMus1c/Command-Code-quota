@@ -633,6 +633,51 @@ B/C 格连摆两次都撞上**没人操作**：抓包器分别挂了 5.5 分钟�
 ### commit 提交记录
 - 本轮无代码改动（上一条为 `9dd4bb6`）。
 
+## 6m. 2026-10-17 下午：A1 把三个候选全否了；B 的缓解旗标已落；"贵 90 倍"剩下两个实验
+
+### A1 的结果（都在宿主外面用宿主自带那份 `@parcel/watcher` 2.6.0、原样 `ignore` 名单测）
+| 候选 | 测法 | 读数 | 判定 |
+| --- | --- | --- | --- |
+| 订阅堆积（宿主按 `webContents.id` 每会话各存一份） | 同一根连续 subscribe 8 次 | 第 1 次 80ms，**第 2–8 次 0–1ms** | **否证** |
+| 事件洪流让后来的 subscribe 排队 | 在**嵌套** `node_modules` 里造 4000 个文件（8 个监听者共收到 **32,024** 条事件），期间再订阅另一个根 | **38ms，随后 0ms** | **否证** |
+| 目录规模 | subscribe `C:\Users\SilverT1ger`（约 34 万文件）、安装目录 `D:\Program Files\Command Code`、`AppData\Roaming` | **83 / 66 / 63ms** | **否证** |
+| 宿主里的同一调用 | 用户真机三次 profile 链 | **5884 / 5852 / 5748ms** | 事实 |
+
+⇒ **"在宿主里贵 90 倍"不是订阅数、不是事件积压、也不是目录大小。** 剩下的差别只能在宿主进程内部（Electron 主进程的
+napi/libuv 环境、或调用时刻与 `unsubscribe`/前一次订阅的交叠），这些**在宿主外面测不到**。
+
+### 本轮为此加的仪表（`ab606bd`）
+卡顿时的页面读回从"只取环"扩成"取环 + 取 `getAppState`"，新增一行：
+```
+STALL_ROOT inst=… project=<宿主当时的 projectPath> name=<projectName> threads=<会话数> projects=<注册根数>
+```
+⇒ 下次真机卡顿会**直接说出它当时在订阅哪个目录**，不再靠我猜。工装侧同时改了机制：
+夹具不再用"预制好的假对象"回答页面表达式，而是**拿载体发出的真实字节去 eval 一个假 `window.electronAPI`**——
+这样表达式自己写错（漏掉 root、方法名拼错、sample 键名写错）也会红，三条变异逐条验证过。
+
+### B 已落地
+`setx CMD_DISABLE_FILE_WATCHER 1` 已执行并读回（`HKCU\Environment` = `REG_SZ 1`）。它命中的正是
+`out/main/index.js:20656`，整段跳过 `startProjectWatch`。代价与撤销见 §8。
+
+### 还没做完的（明确写出来，别当成已完成）
+"为什么在宿主里面贵 90 倍"仍未定。能定的只有两条路：
+1. **隔离实例里做"换项目"手势**（我自己的实例 + 复制的 profile + 调试端口）。要做的新代码：
+   侧栏项目行**不是 `button/a/[role=button]`**，得用"文本前缀匹配最深元素 + 派发 mousedown/mouseup/click"那套；
+   而且载体在隔离实例里会因为用户的实例持有认领而**让位**（`STAND-DOWN`），所以必须给它换一处 `LOCALAPPDATA` 才能有自己的 `mod.log`。
+2. **在宿主进程内自己计时一次 `subscribe`**（载体 `createRequire` 拿到同一份模块，对当时的根订阅一次再立刻取消）。
+   ⚠ **这条会真的让使用者多卡约 5.8 秒**（同一进程内那次调用就是阻塞的），所以必须先问用户，不擅自装。
+   若要做，形状应该是"每进程只探一次、探完立刻 unsubscribe"。
+
+### 效果验证
+- 工装 **44/44**、全量 **192 OK**、`tests.test_mod_carrier` **24 OK**（新增"卡顿要说出被订阅的是哪个根"）。
+- 变异三条：表达式里 root 不报 ⇒ "names the project root" FAIL；方法名拼回错的 ⇒ 环与 root 两条 FAIL；sample 键名写错 ⇒ 环 FAIL。
+- 安装核对：`--install-mod` ⇒ `action=updated`，磁盘副本与 `HEAD` 同字节 SHA `4f1f55bd…`。
+- **实机：待做**。`STALL_ROOT` 与 B 的缓解都要用户重启宿主才生效（mod 只在启动时读一次，环境变量只对新进程生效）。
+- 探针残留：`%LOCALAPPDATA%\Temp` 下 0 个 ccq 探针文件/沙盒目录；8 次订阅 + 4 次 `.git` 订阅全部 unsubscribe。
+
+### commit 提交记录
+- `ab606bd` `[diag] Name the root being subscribed, and make the fixture run the real page expression`
+
 ## 7. 还差什么，以及怎么关掉它
 
 未证：**用户那 6.5–8.6 秒究竟在哪个函数里**。上面六格已经把"订阅/快照/realpath/git/探针"全部排除，
