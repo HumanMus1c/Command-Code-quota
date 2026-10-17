@@ -798,6 +798,45 @@
   重装 mod 后**新建会话或 `Ctrl+R`** 才换新读数条；`VERSION` 未升（推送字段未变），
   旧窗口不会因版本不符而拒推。核对：`python entry.py --mod-status` 的 `payload_matches_source` 必须为 `true`。
 
+**M-4 落地：每请求流式时长第一次有本机写入方（2026-10-18）**
+- **为什么要它**：上一轮把 Rate 改成 tok/s 时留了一句未证——本线程 `sessionStats.tokens.output`
+  会不会随生成而动。查下来真正的答案不在那儿：服务侧 `rates.basis` 恒为 `none` 的原因是
+  **`usage_records` 没有写入方**（api-key 凭据下上游记录被 Cookie 门槛挡住），
+  而**载体自己就能看见请求发生的时刻**。M-4 补的是根因，自采样只是没有服务时的兜底。
+- **对原计划改了四处**（依据是宿主自带的权威文档 `…/mod-builder/reference/hooks-and-events.md`
+  与 `api.md`，不是猜；细则见 `docs/MODS-INJECTION.md` §3 M-4）：
+  ① 用 `cmd.on(...)` 观察者而不是 `cmd.hooks(...)`——后者是会改 `AgentState` 的生命周期面，
+  遥测按文档"must not mutate"；② 粒度是**每请求**（`model_request_start`→`model_request_end`
+  的墙钟就是流式时长，D-7 的分母第一次是真的），不是每轮；
+  ③ **不发 `trace_id`**（唯一可得的标识符是会话 ID，为它把标识符写上磁盘不值，D-5），
+  记录身份用 `${inst}-${seq}`；④ `status/entry_type/mode` 一律由服务落戳，载体只发数字（D-11）。
+- **字段名不是猜的**：`{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd?}`
+  读自宿主二进制（`EMPTY_USAGE_TOTALS`、`addUsage4`）；每次进程第一条 `USAGE_SHAPE keys=…`
+  日志把**键名与类型**（无值）打出来，真机上可核对。
+- **两条容易写错的位置**：注册必须在**两道选主门之前**（一个会话一个 host，leader-only 会漏掉
+  之后每一个聊天）；`sessionStats` 停答/换线程/计数器回退都要清序列。
+- **验证**：
+  - 载体工装 `tools/check_mod_carrier.mjs` **59/59**（改动前是 44 条）。红绿：整套新断言打在
+    `git show HEAD:mod/index.ts` 的载体上 ⇒ **9 条变红**；两个变异体各自精确变红——把注册挪进 leader ⇒
+    `every chat observes the request bracket, leader or not` 等 5 条红；去掉队列上限 ⇒
+    只有 outage 那条红（`drained=201`）。反向也验了：**旧工装（44 条）打在新载体上红 1 条**
+    （`lines=85 sessions=19`，日志预算），⇒ 新增的遥测行必须配自己的有界判据，而不是把预算调大蒙过去；
+    新文件因此把"每进程几行"与"每会话几行"分成两条断言。
+  - Python 全量 **216 项 OK**（新增 `tests/test_usage_local.py` 17 项：拒绝零 token、拒绝越界值而**不夹紧**、
+    未来/陈旧时间戳、重试不重复计数、Cookie 在时拒收本地记录、演示实例落 `demo` 戳、
+    非字符串标签不许 `str()` 进表；`tests/test_mod_carrier.py` 新增 7 条跨语言契约钉：URL 两侧同一串、
+    载体发的字段集 == 服务读的字段集、载体不得发本地词汇、注册位置在两道门之前）。
+  - **端到端一条断言把这一轮闭合**：`POST` 一条 2 秒 100 tok 的记录后，
+    `/api/payload` 的 `rates.tokens_per_sec` 就是 `50.0`——不改 widget、不升版本、无中间人。
+- **仍未证（不许当已跑通）**：真机上 `cmd.on` 是否照文档 firing、`costUsd` 在你这个档位是否给。
+  载体改动**要宿主重启**才装载。结清动作：重启宿主 → 跑两轮对话 →
+  `python entry.py --status` 看 `mod.rows > 0` → `curl http://127.0.0.1:18927/api/live`
+  看 `rates.basis` 是否离开 `none`。
+- **故意没做的两件事**：① **缓存命中率不在收益里**——`hit_rate_pct` 取自 `usage_buckets`，
+  本地记录若也写桶会与上游同 `(model, time_bucket)` 主键互撞，上游才是权威；
+  ② **成本列为 0 时不改聚合口径**——宿主不报 `costUsd` 时本地行的 `cost_total` 为 0，
+  会把仪表盘的"均价"摊薄；改 `usage_totals` 的除法会同时改掉上游语义，留给实测后再判。
+
 
 ## 10. 安装与卸载的边界
 
@@ -968,8 +1007,9 @@
   不再有读宿主端口、带端口拉起宿主、attach 宿主渲染进程的代码。看板唯一的承载方是宿主自己加载的 mod。
 - 两条**已知降级**必须摆在明面上：① 预览页"跟随宿主明暗态"这一档不再有写入方，恒回落到简洁浅色；
   ② 浏览器会话过期后，捕获只能靠显式 `python entry.py --chrome`（那个入口还在，但不再是双击可达的），
-  而 mod 目前只**拉** `/api/payload`、不**推**每请求记录（M-4 未落地），所以会话失效时
-  每请求记录与缓存命中率会断供——这不是本轮引入的，是 M-4 的账。
+  而 mod 过去只**拉** `/api/payload`、不**推**每请求记录（M-4 未落地），所以会话失效时
+  每请求记录会断供——这不是本轮引入的，是 M-4 的账；**2026-10-18 M-4 落地后每请求记录这条已补上**
+  （`cmd.on` 观测 → `POST /api/usage/local`），缓存命中率仍属浏览器会话那条腿的账（桶只由图表同步写）。
 - 一处**没按"最小 diff"办**的取舍：`start-readout.ps1` 是内联进 `open-panel.ps1` 的，不是保留成
   两个文件。用户选项写的是"内联成一份"，代价是 `open-panel.ps1` 从 76 行涨到 240 行；
   换来的是"要不要起服务"在仓库里只有一处措辞。

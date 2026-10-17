@@ -52,8 +52,9 @@
                                           └─ 取不到 electron / 服务不在 → 退化为 setStatus 单行兜底 + 纯宿主自给
       ~~外部 CDP 注入器：保留，作为 mod 不可用时的备用投递腿~~ —— 该腿已拆，**没有备用投递通道**；
       mod 断供时唯一动作是 `entry.py --install-mod` 重装。DevTools 客户端搬进 `tools/host_cdp.py` 供工装使用。
-      M-4 的 `hooks.onTurnEnd{usage} → POST /api/usage/local` **仍未实现**，所以每请求记录还是只能由
-      浏览器会话（Chrome 9333 那条凭据腿）供给。
+      M-4 已落地（2026-10-18）：cmd.on("model_request_start"/"model_request_end") →
+      POST /api/usage/local ⇒ 每请求流式时长第一次有本机写入方，不再只能等浏览器会话
+      （Chrome 9333 那条凭据腿）。真机是否 firing 仍待一次对话结清，见 §M-4 实施记录。
 ```
 
 **mod 不需要等 composer 挂载**：实测 mod 工厂先于 `.cc-composer` 存在（一次 `composer:0`），
@@ -119,17 +120,44 @@
   所以 M-3 是 M-2 的上线前置，不是可选项）。
   ⚠️ 实施后新增一条**不可回滚项**：让位进程必须保留一个认领重试定时器，见 §9.3。
 
-### M-4 补上 `usage_records` 的写入方
+### M-4 补上 `usage_records` 的写入方 —— **已实施（2026-10-18），真机待证**
 
-- 新：mod 挂 `cmd.hooks.onTurnEnd({usage})` 与 `cmd.on("model_request_end")`，把本轮
+- 原计划：mod 挂 `cmd.hooks.onTurnEnd({usage})` 与 `cmd.on("model_request_end")`，把本轮
   `{model, tokens_in, tokens_out, cost_total, created_ms, trace_id, mode}` 批量 POST 到
   **新端点** `POST /api/usage/local`（`server.py` 侧新增，走 `Store.insert_usage_records`，
   `entry_type` 标 `mod`、`mode` 沿用 live/demo 判据）。
-- 这直接解掉 `rates.basis:"none"` 的结构性缺席：不再需要浏览器 Cookie，`cr/h`、`requests_per_min`
-  与 `tokens_per_sec` 第一次有真差分源（D-12 的"只允许来自会动的计数器"由此满足）。
-- 验收：连续两轮对话后 `/api/live` 的 `rates.basis` 从 `none` 变 `active_span`，
-  且 `requests>=2`；`usage_records` 行数增长与轮次一致，`prune()` 后回落。
-- 回滚：mod 侧一个开关（不注册该 hook）；服务侧新端点无人调用即无影响。
+- **实施时对计划改了四处**（依据是宿主自带的权威文档
+  `…/harness/dist/bundled/mod-builder/reference/hooks-and-events.md`，不是猜）：
+  1. **只观测，不挂 hook**：`cmd.hooks` 是**会改 AgentState** 的生命周期面（`onTurnEnd` 必须
+     返回新 state），遥测按文档明确属于观察者 ⇒ 用 `cmd.on("model_request_start"/"model_request_end")`。
+     挂 hook 等于让读数条参与 agent 循环，失败模式完全不同。
+  2. **粒度是每请求而非每轮**：事件把推理调用括起来（`model_request_start {model}` →
+     `model_request_end {model, usage, stopReason}`），start→end 的墙钟**就是**流式时长，
+     这正是 D-7 要的分母，且不需要宿主给任何时长字段。宿主自己的 span 记录器用的是同一个
+     单槽配对法（`index.js:64805`）。
+  3. **`trace_id` 不发**：本线程会话 ID 是唯一可得的标识符，把它写进磁盘换一行记录不值得（D-5）；
+     记录身份改用 `${inst}-${seq}`（载体自赋，`id` 稳定 ⇒ 重试不会重复计数）。
+  4. **本地词汇由服务定**：`status` 恒 `completed`、`entry_type` 恒 `mod`、`mode` 由**本服务**
+     的 demo/live 判据落戳（D-11：调用方不得把演示实例说成真实），载体只发数字。
+- **字段名从宿主二进制里读出**：`usage = {inputTokens, outputTokens, cacheReadTokens,
+  cacheWriteTokens, costUsd?}`（`EMPTY_USAGE_TOTALS` 与 `addUsage4`，`index.js:73283`）。
+  载体每次进程**第一次**收到 `model_request_end` 时把**键名与类型**写一行 `USAGE_SHAPE`
+  （不含任何值）——这是"我们读的字段名对不对"的唯一可回读证据。
+- **注册位置在两道选主门之前**：一个会话一个 mod host，leader-only 的监听者只会报第一个会话，
+  之后每开一个聊天都静默不上报（与小字行那次"只让 leader 写"同形的坑）。
+  工装里 `every chat observes the request bracket, leader or not` 就是钉这一条的，
+  把注册移进 leader 之后 ⇒ 该断言与另外 8 条立刻变红。
+- **有界性**：队列 120 条封顶（丢最旧）、POST 2 秒超时、失败按 1/20/40… 计数落行、
+  服务按策略拒绝（`upstream-sync-active`）时**只说一次并重试为零**；200 次连续失败只花 1 行日志。
+- **双写风险已判**：浏览器 Cookie 在时上游 `sync_usage_records` 才是权威（带真实成本与缓存桶），
+  此时端点直接拒收本地记录（`upstream-sync-active`），否则同一次调用会被记两遍、速率翻倍。
+- **仍未证的**：真机上 `cmd.on` 是否照文档 firing、`costUsd` 在你的订阅档位下是否给。
+  结清方式：重启宿主 → 跑两轮对话 → `python entry.py --status` 看 `mod.rows > 0`，
+  再 `curl http://127.0.0.1:18927/api/live` 看 `rates.basis` 是否离开 `none`。
+- **验收（原计划）**：连续两轮对话后 `/api/live` 的 `rates.basis` 由 `none` 变 `active_span`，
+  且 `requests>=2`；`usage_records` 行数增长与轮次一致。
+- 回滚：`mod/index.ts` 的 `const USAGE_REPORTING = true` 改 `false`（不注册任何观察者）；
+  服务侧端点无人调用即无影响。
 
 ### M-5 判据达成后，把 mod 设为默认、CDP 转备用 —— **已达成（2026-10-16 直接跳到 M-6）**
 
@@ -173,7 +201,7 @@
 | M-1 | `--mod-status`、`test_mod_install.py`（新，含"不覆盖已有目录""卸载只删自己"） | 开一个新聊天看到状态行 |
 | M-2 | `--status` 的 `inject_mode=mod`、`mod.log` 心跳 | **普通双击启动即有看板** + `__ccqProbe()` 回读 + `Ctrl+R` 后自恢复（截图） |
 | M-3 | 连开 5 会话后定时器计数零增长、无重复胶囊（**出厂前已由 `tools/check_mod_carrier.mjs` 无人值守证明**，见 §9.4） | 屏上无重影（用户对瞬态瑕疵敏感，必须截图确认） |
-| M-4 | `/api/live` 的 `rates.basis` 由 `none`→`active_span`；`usage_records` 增量 | 两轮真实对话后读数条上 `rate`/`requests` 出值 |
+| M-4 | `/api/live` 的 `rates.basis` 由 `none`→`active_span`；`usage_records` 增量；`--status` 的 `mod.rows`；载体夹具 59 条 | 两轮真实对话后读数条上 `rate` 出 tok/s；`mod.log` 的 `USAGE_SHAPE keys=` 是否与我们读的字段名一致 |
 | M-5 | `--status` 三态 + 全量回归（Python 161 项 + 夹具 + 垫片） | 日常使用一周无退化 |
 
 ## 6. 未决问题（评审时要拍）
@@ -253,6 +281,10 @@
 - M-2 注入腿、M-3 选主修正（见上）、M-4 `usage_records` 写入方，均未开始。
   （后续轮次进度：M-2 见 §8，M-3 见 §9；M-4 仍无写入方 —— `rates.basis` 实测仍为 `none`、
   `usage_records` 0 行，截至 2026-10-15。）
+  **2026-10-18 更新：M-4 已写入产品代码**（`cmd.on` 观测每请求 → `POST /api/usage/local`，见 §3 M-4）。
+  上面那句"实测仍为 none"到当天为止仍成立，因为**新载体要宿主重启才装载**，尚未做那一格真机验证。
+  缓存命中率**不在** M-4 的收益里：`hit_rate_pct` 取自 `usage_buckets`，而桶只有浏览器 Cookie 那条
+  图表同步会写；本地记录若也去写桶，会与上游同 `(model, time_bucket)` 主键互相覆盖 ⇒ 故意不做。
 - `mod/index.ts` 的 `dirOfHere()` 已随真机加载验证可用（`payload=78791B` 读到了），
   但**多窗口宿主**（若将来存在）与 `cwd` 为安装目录时的路径解析仍未单独覆盖。
 

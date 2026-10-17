@@ -60,6 +60,22 @@ const PROFILE_SAMPLING_US = 10_000;
 // spent before the burst was over and the fourth stall got nothing.
 const PROFILE_CAPTURES_MAX = 5;
 const PROFILE_FRAMES_MAX = 5;
+/* M-4: the per-request streaming time the board's tok/s needs. Nothing else on this
+ * machine can say how long one model call took: the host's account counters are cached
+ * aggregates (D-12), its bridge returns no durations at all, and the upstream
+ * per-request records need a browser cookie this account does not have - which is why
+ * `/api/live` answers `rates.basis:"none"` and every per-second figure is a dash.
+ * The event stream brackets the call, so the measurement happens here. */
+const USAGE_PATH = "/api/usage/local";
+// One localhost request carries at most this many rows; the queue only ever grows while
+// the service is down.
+const USAGE_QUEUE_MAX = 120;
+const USAGE_POST_TIMEOUT_MS = 2000;
+// A pairing longer than this is a lost stamp, not an hour-long answer, and it would sit in
+// the denominator as if it were real.
+const USAGE_REQUEST_MAX_MS = 600_000;
+// The rollback switch the plan promised: flip this to false and no observer is registered.
+const USAGE_REPORTING = true;
 
 const inspectorPost = (session: any, method: string, params?: any): Promise<any> =>
   new Promise((resolve, reject) => {
@@ -242,13 +258,146 @@ export default async function (cmd: ModApi): Promise<void> {
   };
   setStatus(statusText());
 
+  /* M-4: per-request telemetry, and the only writer this machine has for `duration_ms`.
+   *
+   * `cmd.on` is the observer seam - `cmd.hooks` mutates the AgentState, telemetry must not -
+   * and it registers BEFORE both leader gates below on purpose. There is one mod host per
+   * chat: a leader-only listener would report the first session's calls and go silent for
+   * every other chat in the process, which is the same shape as the status-row mistake
+   * already recorded in docs/MODS-INJECTION.md.
+   *
+   * The queue is per instance because it holds one session's calls. The totals are per
+   * process because that is what one log line and the lock heartbeat report. */
+  const usage = (globalThis.__ccqGaugeUsage ??= {
+    rows: 0,
+    posts: 0,
+    failures: 0,
+    drops: 0,
+    refused: "",
+    shape: "",
+  });
+  const usageQueue: any[] = [];
+  let usagePendingStart = 0;
+  let usageSeq = 0;
+  let usagePosting = false;
+
+  const requeueUsage = (batch: any[]): void => {
+    for (const row of batch) usageQueue.push(row);
+    usage.failures += 1;
+    // A service that is not running is a state of the user's machine, not news every
+    // request: the first failure and then every twentieth says it started and stopped.
+    if (usage.failures === 1 || usage.failures % 20 === 0) {
+      writeLog(`USAGE_POST_FAILED inst=${token} failures=${usage.failures} queued=${usageQueue.length}`);
+    }
+    if (usageQueue.length > USAGE_QUEUE_MAX) {
+      // Keep the newest rows: an hour-old call is not what "how fast is it writing now"
+      // means, and an unbounded queue is a leak charged to the host process.
+      usage.drops += usageQueue.splice(0, usageQueue.length - USAGE_QUEUE_MAX).length;
+    }
+  };
+
+  const flushUsage = async (): Promise<void> => {
+    if (usagePosting || !usageQueue.length) return;
+    usagePosting = true;
+    const batch = usageQueue.splice(0, USAGE_QUEUE_MAX);
+    try {
+      const reply = await fetch(`http://127.0.0.1:${SERVICE_PORT}${USAGE_PATH}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ records: batch }),
+        signal: AbortSignal.timeout(USAGE_POST_TIMEOUT_MS),
+      });
+      // The body is read for one thing only: the service's reason for declining. A refusal
+      // by policy is not a blip, and re-queueing it would retry for the life of the session.
+      let reason = "";
+      if (reply.ok && typeof reply.json === "function") {
+        const body = await reply.json().catch(() => null);
+        if (body && body.ok === false) reason = String(body.error || "refused");
+      }
+      if (reason) {
+        if (usage.refused !== reason) {
+          usage.refused = reason;
+          writeLog(`USAGE_REFUSED inst=${token} reason=${reason} rows=${batch.length}`);
+        }
+      } else if (!reply.ok) {
+        requeueUsage(batch);
+      } else {
+        usage.posts += 1;
+        usage.rows += batch.length;
+        if (usage.posts === 1 || usage.posts % 25 === 0) {
+          writeLog(`USAGE_POSTED inst=${token} posts=${usage.posts} rows=${usage.rows} drops=${usage.drops}`);
+        }
+      }
+    } catch {
+      requeueUsage(batch);
+    } finally {
+      usagePosting = false;
+    }
+  };
+
+  const recordUsage = (event: any): void => {
+    const used = (event && event.usage) || {};
+    const input = Number(used.inputTokens) || 0;
+    const output = Number(used.outputTokens) || 0;
+    const cost = Number(used.costUsd);
+    const at = Date.now();
+    // An unpaired end - a nested subagent overwrote our stamp, or the mod host mounted while
+    // a call was already in flight - reports no duration rather than somebody else's. Absence
+    // leaves `tokens_per_sec` unpublished; a wrong denominator would publish a wrong speed
+    // with a confident face.
+    const gap =
+      usagePendingStart && at >= usagePendingStart && at - usagePendingStart <= USAGE_REQUEST_MAX_MS
+        ? at - usagePendingStart
+        : 0;
+    usagePendingStart = 0;
+    if (!usage.shape) {
+      // Key names and types only, never values (D-5). This single line is the difference
+      // between "the harness fields we read are right" and a silent zero forever.
+      usage.shape = Object.keys(used).map((key: string) => `${key}:${typeof used[key]}`).join(",") || "none";
+      writeLog(`USAGE_SHAPE inst=${token} keys=${usage.shape}`);
+    }
+    if (input + output <= 0) return; // a call that moved no tokens measures nothing
+    usageSeq += 1;
+    usageQueue.push({
+      // Stable per mount: the store deduplicates on id, so a retried POST cannot count the
+      // same call twice.
+      id: `${token}-${usageSeq}`,
+      model: String((event && event.model) || (typeof cmd.getModel === "function" ? cmd.getModel() : "") || ""),
+      tokens_in: input,
+      tokens_out: output,
+      cost_total: Number.isFinite(cost) && cost > 0 ? cost : 0,
+      duration_ms: gap,
+      created_ms: at,
+    });
+    void flushUsage().catch(() => {});
+  };
+
+  if (USAGE_REPORTING && typeof cmd.on === "function") {
+    try {
+      cmd.on("model_request_start", () => {
+        usagePendingStart = Date.now();
+      });
+      cmd.on("model_request_end", recordUsage);
+    } catch (error: any) {
+      writeLog(`USAGE_HOOK_FAILED inst=${token} ${String(error?.message ?? error).slice(0, 120)}`);
+    }
+  } else if (USAGE_REPORTING) {
+    writeLog(`USAGE_UNAVAILABLE inst=${token} reason=cmd.on-missing`);
+  }
+
   /* `carrier` is what separates a claim from a corpse in the same file: a record left by
    * a mod that never got electron, or by one that stopped, must not make another process
    * stand down. */
   let holding = false;
 
   const stampBody = (patch: Record<string, unknown>): string =>
-    JSON.stringify({ pid: process.pid, token, at: Date.now(), version, carrier: holding, ...patch }, null, 2);
+    // `rows` rides every heartbeat so `entry.py --status` can answer "is M-4 reporting?"
+    // without a screenshot: it is the process total, and the leader writes the stamp.
+    JSON.stringify(
+      { pid: process.pid, token, at: Date.now(), version, carrier: holding, rows: usage.rows, ...patch },
+      null,
+      2,
+    );
 
   const heartbeat = (patch: Record<string, unknown>): void => {
     const started = Date.now();

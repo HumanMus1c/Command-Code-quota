@@ -26,7 +26,21 @@ const localAppData = path.join(work, "localappdata");
 const logPath = path.join(localAppData, "CommandCodeQuota", "mod.log");
 const lockPath = path.join(localAppData, "CommandCodeQuota", "mod.lock");
 
-const counted = { intervals: 0, cleared: 0, evaluates: [], status: [], fetches: 0, navHooks: 0, quits: [], rejections: [] };
+const counted = {
+  intervals: 0,
+  cleared: 0,
+  evaluates: [],
+  status: [],
+  fetches: 0,
+  navHooks: 0,
+  quits: [],
+  rejections: [],
+  usagePosts: [],
+};
+// What the usage POST answers, so one phase can be a transport failure and another a
+// policy refusal without touching the payload poll.
+let usageOutcome = "ok";
+const USAGE_HINT = "/api/usage/local";
 const liveTimers = new Set();
 // The whole point for the host: nothing the carrier does may surface as an unhandled
 // rejection, because the desktop app turns one into a modal crash dialog
@@ -181,16 +195,51 @@ if (!fs.readFileSync(path.join(modDir, "index.fast.mts"), "utf8").includes("CLAI
 }
 
 process.env.LOCALAPPDATA = localAppData;
-globalThis.fetch = async () => {
+globalThis.fetch = async (url, init) => {
+  const target = String(url || "");
+  if (target.includes(USAGE_HINT)) {
+    // The M-4 write path. The body is kept verbatim: the assertions are about what the
+    // carrier actually serialised, not about what a fixture hoped it would send.
+    let records = null;
+    try {
+      records = JSON.parse(String(init?.body || "{}")).records;
+    } catch {
+      records = "unparseable-body";
+    }
+    counted.usagePosts.push({ records, timeout: Boolean(init?.signal) });
+    if (usageOutcome === "down") throw new Error("connection refused");
+    if (usageOutcome === "refused") {
+      return { ok: true, status: 200, json: async () => ({ ok: false, error: "upstream-sync-active", inserted: 0 }) };
+    }
+    if (usageOutcome === "flaky") return { ok: false, status: 500, json: async () => ({}) };
+    const inserted = Array.isArray(records) ? records.length : 0;
+    return { ok: true, status: 200, json: async () => ({ ok: true, received: inserted, accepted: inserted, inserted, mode: "live" }) };
+  }
   counted.fetches += 1;
   return { ok: true, status: 200, json: async () => ({ version: "19", mode: "live", rates: {} }) };
 };
 
-const newCmd = () => ({
-  name: "ccq-gauge",
-  cwd: modDir,
-  ui: { setStatus: (text) => counted.status.push({ pid: process.pid, text }) },
-});
+/* The harness seam the carrier observes (reference/api.md: `cmd.on` returns a Disposable and
+ * a throwing handler becomes a mod_error, never a crash). The fixture keeps the handlers so
+ * a phase can fire a real request bracket instead of trusting the carrier's own wording. */
+const newCmd = () => {
+  const handlers = new Map();
+  return {
+    name: "ccq-gauge",
+    cwd: modDir,
+    ui: { setStatus: (text) => counted.status.push({ pid: process.pid, text }) },
+    getModel: () => "deepseek/deepseek-v4.1-flash",
+    on: (event, handler) => {
+      if (!handlers.has(event)) handlers.set(event, []);
+      handlers.get(event).push(handler);
+      return { dispose: () => handlers.set(event, []) };
+    },
+    fire: (event, payload) => {
+      for (const handler of handlers.get(event) || []) handler(payload);
+    },
+    observed: () => [...handlers.keys()],
+  };
+};
 
 /* One call = one mod host, which is what the desktop app creates per chat. Keeping the
  * pid and globalThis means "same process"; a new pid plus a dropped registry means "a
@@ -211,7 +260,8 @@ const openSession = async (pid, entry) => {
   }
   const mod = await import(pathToFileURL(path.join(modDir, entry)).href);
   const startedBefore = [...liveTimers];
-  await mod.default(newCmd());
+  const cmd = newCmd();
+  await mod.default(cmd);
   const delta = () => ({
     intervals: counted.intervals - before.intervals,
     evaluates: counted.evaluates.length - before.evaluates,
@@ -221,6 +271,8 @@ const openSession = async (pid, entry) => {
   });
   // Which timers this particular "process" owns, so a later step can kill just that one.
   delta.handles = [...liveTimers].filter((handle) => !startedBefore.includes(handle));
+  // The host's own seam, kept so a phase can fire the events the carrier observes.
+  delta.cmd = cmd;
   return delta;
 };
 
@@ -651,15 +703,192 @@ check(
   `ran_ms=${rotRanMs}`,
 );
 
-const sessions = 19; // 5 in phase A, plus the 14 mod hosts opened one by one in phase B
+// ---- M-4: the per-request rows the board's tok/s is built from -----------------------
+// There is one mod host per chat, so these observers cannot sit behind the leader gates: a
+// leader-only listener would report the first session's calls and go silent for every other
+// chat in the process. One leader, one passenger in the same process, one standing-down
+// second process - then a real request bracket fired on each.
+stopAll();
+await settle(100);
+fs.rmSync(lockPath, { force: true });
+for (const name of tempFiles()) {
+  fs.rmSync(path.join(path.dirname(lockPath), name), { force: true });
+}
+usageOutcome = "ok";
+const m4Leader = await openSession(61610, "index.mts");
+const m4LeaderIntervals = m4Leader().intervals;
+const m4Passenger = await openSession(undefined, "index.mts");
+const m4PassengerIntervals = m4Passenger().intervals;
+const m4Standby = await openSession(61620, "index.fast.mts");
+const m4StandbyIntervals = m4Standby().intervals;
+const seen = (session) => session.cmd.observed();
+check(
+  "every chat observes the request bracket, leader or not",
+  ["model_request_start", "model_request_end"].every(
+    (name) => seen(m4Leader).includes(name) && seen(m4Passenger).includes(name) && seen(m4Standby).includes(name),
+  ),
+  [m4Leader, m4Passenger, m4Standby].map((session) => seen(session).join("+")).join(" | "),
+);
+// Read at open time: the delta is measured against a counter that later sessions in this
+// very process keep moving.
+check(
+  "observing requests costs no extra timer",
+  m4LeaderIntervals === 1 && m4PassengerIntervals === 0 && m4StandbyIntervals === 1,
+  `leader=${m4LeaderIntervals} passenger=${m4PassengerIntervals} standby=${m4StandbyIntervals}`,
+);
+
+const posts = () => counted.usagePosts;
+const postsBefore = posts().length;
+m4Passenger.cmd.fire("model_request_start", { model: "minimax/MiniMax-M2.7" });
+await settle(40);
+m4Passenger.cmd.fire("model_request_end", {
+  model: "minimax/MiniMax-M2.7",
+  usage: { inputTokens: 40000, outputTokens: 620, cacheReadTokens: 1200, cacheWriteTokens: 0, costUsd: 0.04 },
+  stopReason: "end_turn",
+});
+await settle(150);
+const first = (posts()[postsBefore]?.records || [])[0] || {};
+check(
+  "a passenger session's call is reported with the duration it actually took",
+  first.tokens_in === 40000 && first.tokens_out === 620 && first.model === "minimax/MiniMax-M2.7" &&
+    first.duration_ms >= 30 && first.duration_ms < 5000,
+  JSON.stringify(first),
+);
+check(
+  "the carrier sends numbers and never the service's own vocabulary",
+  !("status" in first) && !("entry_type" in first) && !("mode" in first) && !("provider" in first),
+  Object.keys(first).join(","),
+);
+check(
+  "the report is a timed request, not an unbounded wait",
+  posts()[postsBefore]?.timeout === true,
+  JSON.stringify({ timeout: posts()[postsBefore]?.timeout }),
+);
+const shapeLine = logLines().filter((line) => line.includes("USAGE_SHAPE")).slice(-1)[0] || "";
+const shapeKeys = (shapeLine.match(/keys=([^ ]+)/) || [, ""])[1];
+check(
+  "the mount states which usage fields it read, as key names and types only",
+  shapeKeys.includes("inputTokens:number") && shapeKeys.includes("outputTokens:number") && !/[0-9]/.test(shapeKeys),
+  shapeLine || "no USAGE_SHAPE line",
+);
+
+const orphanBefore = posts().length;
+m4Passenger.cmd.fire("model_request_end", { model: "minimax/MiniMax-M2.7", usage: { inputTokens: 10, outputTokens: 5 } });
+await settle(150);
+const orphan = (posts()[orphanBefore]?.records || [])[0] || {};
+check(
+  "an end with no start reports no duration rather than borrowing somebody else's",
+  posts().length === orphanBefore + 1 && orphan.duration_ms === 0 && orphan.tokens_out === 5,
+  JSON.stringify(orphan),
+);
+
+const quietBefore = posts().length;
+m4Passenger.cmd.fire("model_request_end", { model: "x/y", usage: { inputTokens: 0, outputTokens: 0 } });
+await settle(150);
+check(
+  "a call that moved no tokens is not a row",
+  posts().length === quietBefore,
+  `extra posts=${posts().length - quietBefore}`,
+);
+
+usageOutcome = "down";
+m4Passenger.cmd.fire("model_request_start", { model: "x/y" });
+await settle(20);
+m4Passenger.cmd.fire("model_request_end", { model: "x/y", usage: { inputTokens: 1, outputTokens: 2 } });
+await settle(150);
+usageOutcome = "ok";
+const retryBefore = posts().length;
+m4Passenger.cmd.fire("model_request_start", { model: "x/y" });
+await settle(20);
+m4Passenger.cmd.fire("model_request_end", { model: "x/y", usage: { inputTokens: 3, outputTokens: 4 } });
+await settle(150);
+const retried = posts()[retryBefore]?.records || [];
+check(
+  "an undelivered row is kept for the next call instead of vanishing",
+  retried.length === 2 && counted.rejections.length === 0,
+  JSON.stringify({ rows: retried.length, rejections: counted.rejections.length }),
+);
+check(
+  "a retry carries the same ids rather than a second count of the same call",
+  new Set(retried.map((row) => row.id)).size === retried.length,
+  retried.map((row) => row.id).join(","),
+);
+
+usageOutcome = "refused";
+const refuseBefore = posts().length;
+m4Passenger.cmd.fire("model_request_end", { model: "x/y", usage: { inputTokens: 5, outputTokens: 6 } });
+await settle(150);
+m4Passenger.cmd.fire("model_request_end", { model: "x/y", usage: { inputTokens: 7, outputTokens: 8 } });
+await settle(150);
+const refuseLines = logLines().filter((line) => line.includes("USAGE_REFUSED"));
+usageOutcome = "ok";
+const afterRefuse = posts().length;
+m4Passenger.cmd.fire("model_request_end", { model: "x/y", usage: { inputTokens: 9, outputTokens: 10 } });
+await settle(150);
+check(
+  "a refusal by policy is said once and not retried for the life of the session",
+  refuseBefore + 2 === afterRefuse && refuseLines.length === 1 &&
+    refuseLines[0].includes("upstream-sync-active") &&
+    (posts()[afterRefuse]?.records || []).length === 1,
+  JSON.stringify({
+    refusedPosts: afterRefuse - refuseBefore,
+    lines: refuseLines.length,
+    nextRows: (posts()[afterRefuse]?.records || []).length,
+  }),
+);
+
+// A long outage: 200 calls while the service is unreachable. The queue must stop at its
+// cap (newest kept, oldest dropped) and the log must not gain a line per request.
+usageOutcome = "down";
+const outageBefore = posts().length;
+for (let index = 0; index < 200; index += 1) {
+  m4Passenger.cmd.fire("model_request_end", { model: "x/y", usage: { inputTokens: 1, outputTokens: 1 } });
+}
+await settle(250);
+const outagePosts = posts().slice(outageBefore);
+const failLines = logLines().filter((line) => line.includes("USAGE_POST_FAILED"));
+usageOutcome = "ok";
+const drainBefore = posts().length;
+m4Passenger.cmd.fire("model_request_end", { model: "x/y", usage: { inputTokens: 1, outputTokens: 1 } });
+await settle(250);
+const drained = (posts()[drainBefore]?.records || []).length;
+check(
+  "an outage holds the queue to its cap and drains on the next call",
+  outagePosts.length === 1 && drained === 120,
+  JSON.stringify({ outagePosts: outagePosts.length, drained }),
+);
+check(
+  "two hundred undeliverable calls cost one log line",
+  failLines.length <= 4,
+  `failLines=${failLines.length}`,
+);
+// The claim --status reads back: the leader stamps how many rows this process handed to the
+// service. A heartbeat is one push interval apart, so wait for one to land.
+await settle(2800);
+const usageStamp = readLock();
+check(
+  "the heartbeat carries the row count so entry.py --status can read M-4 back",
+  Number(usageStamp?.rows) >= 120 && usageStamp?.token === "61610#1",
+  JSON.stringify({ rows: usageStamp?.rows, token: usageStamp?.token }),
+);
+
+const sessions = 22; // 5 in phase A, the 14 opened one by one in phase B, and the three M-4 hosts
 const stalls = stallLines().length;
+/* Telemetry gets its own bound rather than being folded into the per-session budget: the
+ * whole point is that hundreds of watched calls may not become hundreds of log lines. */
+const telemetryLines = logLines().filter((line) => line.includes("USAGE_"));
+check(
+  "the telemetry lines are per process, not per request",
+  telemetryLines.length <= 8,
+  `lines=${telemetryLines.length} :: ${telemetryLines.join(" | ").slice(0, 180)}`,
+);
 /* One stall costs the line it always cost plus at most two explaining lines: the profile it
  * captured (or the loud note that it could not) and the ring it read back. Naming them here
  * is what keeps "the log is bounded" a claim anybody can check. */
 check(
-  "the log stays proportional to sessions opened and stalls explained",
-  logLines().length <= sessions * 3 + stalls * 3,
-  `lines=${logLines().length} sessions=${sessions} stalls=${stalls}`,
+  "the log stays proportional to sessions opened, stalls explained and telemetry written",
+  logLines().length <= sessions * 3 + stalls * 3 + telemetryLines.length,
+  `lines=${logLines().length} sessions=${sessions} stalls=${stalls} telemetry=${telemetryLines.length}`,
 );
 
 stopAll();

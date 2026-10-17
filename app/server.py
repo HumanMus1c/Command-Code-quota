@@ -6,6 +6,7 @@ import json
 import math
 import mimetypes
 import os
+import re
 import sys
 import threading
 import time
@@ -208,6 +209,16 @@ LIVE_RATE_WINDOW_MINUTES = 30
 LIVE_BURN_SPAN_MS = 20 * 60_000
 LIVE_BURN_LOOKBACK_MS = 2 * 3_600_000
 
+# POST /api/usage/local 的边界。写方是本机任意进程(载体只是第一个), 所以每一条都要过一遍
+# 范围与字符检查, 而不是"内部代码可信"。
+LOCAL_USAGE_MAX_ROWS = 200
+LOCAL_USAGE_TOKEN_MAX = 10_000_000
+LOCAL_USAGE_COST_MAX = 100.0
+LOCAL_USAGE_DURATION_MAX = 3_600_000
+LOCAL_USAGE_CLOCK_SLACK_MS = 60_000
+LOCAL_USAGE_MAX_AGE_MS = 6 * 3_600_000
+LOCAL_USAGE_ID = re.compile(r"^[A-Za-z0-9_:.#-]{1,80}$")
+
 # 跌幅超过窗口上限的这个比例才算重置; 更小的回落是上游四舍五入抖动,
 # 若也当成重置, 燃烧率会毫无必要地退化成未知
 RESET_DROP_RATIO = 0.2
@@ -278,6 +289,101 @@ def _burn_sample(
         "per_hour": round(per_hour, 4),
         "span_ms": elapsed_ms,
         "samples": len(segment),
+    }
+
+
+def _int_in_range(value: Any, low: int, high: int) -> int | None:
+    """None when the value is not a number or falls outside the range.
+
+    Deliberately not a clamp: a row claiming 10^12 tokens is a broken pairing, and storing
+    it as the maximum would put a plausible-looking number in the dashboard's totals.
+    """
+    number = _float_or_none(value)
+    if number is None or number < low or number > high:
+        return None
+    return int(number)
+
+
+def _clean_label(value: Any, limit: int) -> str:
+    """A host string that reaches the dashboard's tables must stay short and shapeless.
+
+    Token counts and model ids travel over loopback from our own carrier, but the port is
+    open to anything on this machine, so nothing from the body is trusted to be a label:
+    control characters and oversized values are dropped rather than truncated (a truncated
+    model id would read like a real, different model).
+    """
+    text = value if isinstance(value, str) else ""
+    if len(text) > limit or any(ord(char) < 32 or ord(char) == 127 for char in text):
+        # A non-string is not a label: str() of a dict would be stored as a model name that
+        # looks like a real, different model in the dashboard's tables.
+        return ""
+    return text.strip()
+
+
+def _local_usage_row(raw: Any, *, mode: str, now_ms: int) -> dict[str, Any] | None:
+    """One row of POST /api/usage/local, or None when it proves nothing.
+
+    The carrier reports a model call it watched finish, so the vocabulary is decided here
+    and not in the body: `status` is always completed (the event only fires on a response),
+    `entry_type` is always mod (which writer), and `mode` is this service's own demo/live
+    judgement (D-11 - a caller cannot relabel a demo instance as live).
+    """
+    if not isinstance(raw, dict):
+        return None
+    record_id = _clean_label(raw.get("id"), 80)
+    if not record_id or not LOCAL_USAGE_ID.match(record_id):
+        # The id is the deduplication key, so a caller must not be able to smuggle a
+        # separator or an overlong blob into it.
+        return None
+    model = _clean_label(raw.get("model"), 120) or "unknown"
+    tokens_in = _int_in_range(raw.get("tokens_in"), 0, LOCAL_USAGE_TOKEN_MAX)
+    tokens_out = _int_in_range(raw.get("tokens_out"), 0, LOCAL_USAGE_TOKEN_MAX)
+    if tokens_in is None or tokens_out is None:
+        return None
+    # A turn that moved no tokens is not a measurement of anything, and storing it would
+    # put a 0.0 tok/s-shaped row in front of the rate maths.
+    if tokens_in + tokens_out <= 0:
+        return None
+    created_ms = _int_in_range(raw.get("created_ms"), 1, now_ms + LOCAL_USAGE_CLOCK_SLACK_MS)
+    if created_ms is None or created_ms < now_ms - LOCAL_USAGE_MAX_AGE_MS:
+        # A queued row from a carrier that could not reach us for hours would otherwise
+        # draw a traffic spike at a moment the service cannot account for.
+        return None
+    duration = raw.get("duration_ms")
+    if duration is None or duration == "":
+        # No pairing (a request already in flight when the mod host mounted): the row still
+        # counts as traffic, but `tokens_per_sec` needs a denominator and gets none from it.
+        duration_ms = 0
+    else:
+        duration_ms = _int_in_range(duration, 0, LOCAL_USAGE_DURATION_MAX)
+        if duration_ms is None:
+            return None
+    cost = _float_or_none(raw.get("cost_total"))
+    # Cost is decoration on this path - the rate maths never reads it - so an out-of-range
+    # cost becomes absence (0) instead of throwing away a correctly timed token count.
+    # Tokens and duration are the opposite case above: a wrong one of those is a wrong rate.
+    cost_total = cost if cost is not None and 0 < cost <= LOCAL_USAGE_COST_MAX else 0.0
+    return {
+        "id": record_id,
+        "created_at": datetime.fromtimestamp(created_ms / 1000, timezone.utc).isoformat(
+            timespec="milliseconds"
+        ).replace("+00:00", "Z"),
+        "model": model,
+        "provider": "",
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "cost_total": cost_total,
+        "cost_input": 0.0,
+        "cost_output": 0.0,
+        "cost_cache": 0.0,
+        # duration_ms is the whole point of this writer: it is the only streaming time on
+        # this machine that is measured around the request itself (D-7). A missing pairing
+        # arrives as 0 and keeps `tokens_per_sec` unpublished rather than dividing by zero.
+        "duration_ms": duration_ms,
+        "status": "completed",
+        "entry_type": "mod",
+        "mode": mode,
+        "trace_id": "",
     }
 
 
@@ -785,6 +891,47 @@ class QuotaService:
             "fetched": meta.get("fetched", 0),
             "window": meta.get("window", {}),
             **bounds,
+        }
+
+    def record_local_usage(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Accept rows the carrier watched happen, and make them a rate source.
+
+        This is M-4's write side: upstream only gives per-request records when a browser
+        session exists, so without it `rates.basis` is structurally "none" and every
+        per-second figure on the board is a dash. The carrier can see the request happen,
+        so it reports duration and tokens and this method owns everything else about the
+        row - status, entry_type, mode - because a caller over a loopback socket does not
+        get to decide what the local vocabulary means (D-11).
+        """
+        rows = body.get("records")
+        if not isinstance(rows, list) or not rows:
+            return {"ok": False, "error": "records-must-be-a-non-empty-list", "inserted": 0}
+        with self._lock:
+            cookie = self._browser_cookie
+        if cookie:
+            # Upstream sync is the authoritative writer when it works; accepting both would
+            # describe the same call twice and the rate would read double the real traffic.
+            return {"ok": False, "error": "upstream-sync-active", "inserted": 0}
+        now_ms = _now_ms()
+        mode = "demo" if self.demo else "live"
+        accepted = [
+            record
+            for record in (
+                _local_usage_row(raw, mode=mode, now_ms=now_ms)
+                for raw in rows[:LOCAL_USAGE_MAX_ROWS]
+            )
+            if record
+        ]
+        if not accepted:
+            return {"ok": False, "error": "no-usable-rows", "inserted": 0, "received": len(rows)}
+        inserted = self.store.insert_usage_records(accepted)
+        return {
+            "ok": True,
+            "received": len(rows),
+            "accepted": len(accepted),
+            "inserted": inserted,
+            "mode": mode,
+            **self.store.usage_record_bounds(),
         }
 
     def live(self, *, since_ms: int = 0) -> dict[str, Any]:
@@ -1368,6 +1515,14 @@ class QuotaHandler(BaseHTTPRequestHandler):
         if path == "/api/usage/sync" and method == "POST":
             result = self.service.sync_usage_records()
             _json_response(self, {"ok": True, **result})
+            return
+
+        if path == "/api/usage/local" and method == "POST":
+            # The carrier's write path (M-4). Answered with 200 even when it refuses the
+            # body: the caller is a fire-and-forget observer inside the user's host, and a
+            # reason in the JSON is something it can log instead of an exception to retry.
+            result = self.service.record_local_usage(_read_body(self))
+            _json_response(self, result)
             return
 
         if path == "/api/refresh" and method == "POST":

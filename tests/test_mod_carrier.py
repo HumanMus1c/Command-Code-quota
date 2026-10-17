@@ -296,5 +296,73 @@ class StallWitnessTests(unittest.TestCase):
         self.assertNotIn("registry.profiling", self.code)
 
 
+class UsageReportingTests(unittest.TestCase):
+    """M-4's wire contract: the same URL and the same field names, written in two languages."""
+
+    def setUp(self) -> None:
+        self.mod = mod_install.MOD_SOURCE.read_text(encoding="utf-8")
+        self.code = code_only(self.mod)
+        self.server = (mod_install.REPO / "app" / "server.py").read_text(encoding="utf-8")
+
+    def carrier_fields(self) -> set[str]:
+        block = self.code.split("usageQueue.push({", 1)[1].split("});", 1)[0]
+        return set(re.findall(r"^\s+([a-z_]+):", block, flags=re.M))
+
+    def server_fields(self) -> set[str]:
+        body = self.server.split("def _local_usage_row", 1)[1].split("\ndef ", 1)[0]
+        return set(re.findall(r'raw\.get\("([a-z_]+)"', body))
+
+    def test_the_route_is_the_same_string_on_both_sides(self) -> None:
+        # Written twice, in TypeScript and in Python, for one socket: this is the drift that
+        # makes a feature look implemented while it silently 404s.
+        posted = re.search(r'const USAGE_PATH = "([^"]+)";', self.mod)
+        registered = re.search(r'path == "(/api/usage/local)" and method == "POST"', self.server)
+        self.assertIsNotNone(posted, "mod/index.ts no longer names the usage route")
+        self.assertIsNotNone(registered, "server.py no longer registers the usage route")
+        self.assertEqual(posted.group(1), registered.group(1))
+
+    def test_the_fields_the_carrier_sends_are_the_fields_the_server_reads(self) -> None:
+        sent, read = self.carrier_fields(), self.server_fields()
+        self.assertEqual(sent, read, f"carrier sends {sorted(sent - read)}, server reads {sorted(read - sent)}")
+
+    def test_the_carrier_never_sends_the_local_vocabulary(self) -> None:
+        # status / entry_type / mode are the service's judgements; a carrier that started
+        # sending them would make a demo instance look live (D-11).
+        for forbidden in ("status", "entry_type", "mode", "provider"):
+            self.assertNotIn(f"{forbidden}:", self.code.split("usageQueue.push({", 1)[1].split("});", 1)[0], forbidden)
+
+    def test_the_observers_are_registered_before_every_leader_gate(self) -> None:
+        # One mod host per chat. Registering inside the carrier would report the first
+        # session's calls and go silent for every other chat - the same trap the status row
+        # already fell into (docs/MODS-INJECTION.md).
+        registered = self.code.index('cmd.on("model_request_end"')
+        self.assertLess(registered, self.code.index("if (registry.leaderToken)"), "the in-process passenger would not report")
+        self.assertLess(registered, self.code.index("const yielded = claimCarrier()"), "the standing-down process would not report")
+
+    def test_the_queue_and_the_request_are_bounded_because_they_run_in_the_users_process(self) -> None:
+        for name, low, high in (
+            ("USAGE_QUEUE_MAX", 10, 500),
+            ("USAGE_POST_TIMEOUT_MS", 500, 10_000),
+            ("USAGE_REQUEST_MAX_MS", 10_000, 3_600_000),
+        ):
+            match = re.search(rf"const {name} = ([\d_]+);", self.mod)
+            self.assertIsNotNone(match, f"mod/index.ts no longer declares {name}")
+            value = int(match.group(1).replace("_", ""))
+            self.assertGreaterEqual(value, low, name)
+            self.assertLessEqual(value, high, name)
+
+    def test_the_roll_back_switch_is_the_one_the_plan_promised(self) -> None:
+        # M-4's rollback was specified as "one switch on the mod side, no hook registered".
+        self.assertIn("const USAGE_REPORTING = true;", self.mod)
+        self.assertIn("if (USAGE_REPORTING && typeof cmd.on ===", self.code)
+
+    def test_the_row_count_reaches_the_status_report(self) -> None:
+        # Without this the only way to know M-4 is reporting is to watch the screen.
+        self.assertIn("rows: usage.rows", self.code)
+        watchdog = (mod_install.REPO / "app" / "watchdog.py").read_text(encoding="utf-8")
+        self.assertIn('rows = int(record.get("rows") or 0)', watchdog)
+        self.assertIn('"rows": rows,', watchdog)
+
+
 if __name__ == "__main__":
     unittest.main()

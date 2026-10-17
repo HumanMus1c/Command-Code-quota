@@ -157,6 +157,13 @@ def mod_report(
         owner = int(record.get("pid") or -1)
     except (TypeError, ValueError):
         owner = -1
+    try:
+        # M-4's readback: how many model calls this carrier has handed to the service.
+        # Read as "0" it means nothing watched yet, which is a different statement from
+        # the service refusing them - that reason lands in mod.log, not here.
+        rows = int(record.get("rows") or 0)
+    except (TypeError, ValueError):
+        rows = 0
     return {
         "present": bool(record),
         "pid": owner if record else 0,
@@ -170,6 +177,7 @@ def mod_report(
         "injected": bool(record.get("injected")),
         "age_seconds": round(age_ms / 1000, 1) if age_ms is not None else None,
         "fresh": age_ms is not None and 0 <= age_ms <= MOD_STALE_MS,
+        "rows": rows,
     }
 
 

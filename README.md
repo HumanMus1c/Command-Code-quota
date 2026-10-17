@@ -299,12 +299,15 @@ Command Code 是 Electron 应用，页面 CSP 为 `script-src 'self' …`，注�
 - 燃烧率与命中率由本机服务算好后由载体经 `window.__ccqUpdate(payload)`
   交进去（载体每 2.5 秒向 `127.0.0.1:18927/api/payload` 取一次）；服务给的是**每小时**
   credits，读数条除以 60 显示成 `c/m`，只换单位不重算；
-- 输出速率 `tok/s` 有两级来源：服务给得出就优先用它（按请求实际流式时长 `Σ duration_ms`
-  归一，而不是按首末记录的墙钟跨度——后者会把空闲间隙算进分母，把速度低估一个量级）；
-  服务给不出时（本机的 `usage_records` 还是空的，见 `docs/MODS-INJECTION.md` M-4）由读数条
-  自己对本线程 `sessionStats.tokens.output` 差分，**只把计数器前进的轮询算进分母**，
-  且忙时不足 5 秒不发布数字。账期级 `usage.totalTokensOut` 是带缓存的聚合值、从不动，
-  所以速率绝不从它算（D-12）；
+- 输出速率 `tok/s` 有两级来源：**主源是本地服务**——载体观测每次模型调用的起止，把真实流式
+  时长随 token 数写回 `POST /api/usage/local`，服务按 `Σ duration_ms` 归一（不是按首末记录的
+  墙钟跨度——后者会把空闲间隙算进分母，把速度低估一个量级）。观测走宿主官方给的观察者面
+  `cmd.on("model_request_start"/"model_request_end")`，**不碰 agent 的状态**；
+- 服务给不出时（本地服务没在跑）由读数条自己对本线程 `sessionStats.tokens.output` 差分，
+  **只把计数器前进的轮询算进分母**，且忙时不足 5 秒不发布数字。账期级 `usage.totalTokensOut`
+  是带缓存的聚合值、从不动，所以速率绝不从它算（D-12）；
+- 本地写入方补的是 `usage_records`（速率、请求数、时延）。**缓存命中率不在收益里**：它取自
+  计费接口的按小时桶，只有浏览器会话那条腿会写；本地行去写同一张桶表会与上游同主键互相覆盖。
 - 读数条挂在 `.cc-composer` 的同一 flex 列里、位于其前一个兄弟位置，是真实布局节点
   而不是浮层；空间不足时先丢弃右侧可选指标，再不行就整体 `visibility:hidden` 并置
   `inert`，绝不覆盖宿主按钮；

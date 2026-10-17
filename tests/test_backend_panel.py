@@ -40,7 +40,7 @@ class BackendStatusTests(unittest.TestCase):
         self.assertEqual(
             set(status["carrier"]),
             {"present", "pid", "alive", "version", "carrier", "push", "injected",
-             "age_seconds", "fresh"},
+             "age_seconds", "fresh", "rows"},
         )
 
     def test_no_account_data_leaks_into_the_operator_view(self) -> None:
