@@ -223,8 +223,12 @@ class StallWitnessTests(unittest.TestCase):
         self.assertIn('--desktop-perf', self.code)
 
     def test_the_ring_is_only_read_when_it_can_exist(self):
-        self.assertIn("performanceSnapshot", self.code)
+        # The host's method is `getPerformanceSnapshot`; the shorter name does not exist on
+        # the bridge, and calling it used to come back as a plausible-looking "no-bridge".
+        self.assertIn("getPerformanceSnapshot", self.code)
+        self.assertNotIn("typeof api.performanceSnapshot", self.code)
         self.assertIn("STALL_RING", self.code)
+        self.assertIn("hasApi", self.code)
         self.assertRegex(self.code, r"if \(!perfOn\) \{\n *return;")
         # A witness may never delay the push it is watching, nor leave a rejection behind:
         # the host turns an unhandled rejection into a modal crash dialog.
@@ -242,6 +246,10 @@ class StallWitnessTests(unittest.TestCase):
         self.assertIn('"Profiler.stop"', self.code)
         self.assertIn("active.session.disconnect()", self.code)
         self.assertIn("void stopProfiler(", self.code)
+        # A native block has no url of its own; without the caller chain the line would read
+        # "(anon) 5686ms" and name nothing.
+        self.assertIn("parents.set(", self.code)
+        self.assertIn("<=[", self.code)
         for name, low, high in (
             ("PROFILE_WINDOW_MS", 1_000, 120_000),
             ("PROFILE_SAMPLING_US", 1_000, 20_000),

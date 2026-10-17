@@ -48,10 +48,12 @@ const LOOP_IDLE_MS = 60_000;
 const PERF_SWITCH = "COMMANDCODE_DESKTOP_PERF";
 const RING_TIMEOUT_MS = 3000;
 const RING_SAMPLES_MAX = 1500; // 30s of the host's ring at its own 20ms cadence
-const PROFILE_WINDOW_MS = 45_000;
-// A freeze recurs inside one session, so one dump per process would describe only the first
-// of them. Three is the bound: after that the sampler stays off until the host restarts.
-const PROFILE_CAPTURES_MAX = 3;
+const PROFILE_WINDOW_MS = 30_000;
+// The user's freezes come in bursts (three inside 16 seconds on 2026-10-17), so three
+// captures were spent before the burst was over and the fourth stall got nothing. Five
+// windows of 30 s is the bound: about two and a half minutes of sampling per host process,
+// and only ever paid for while freezes are actually happening.
+const PROFILE_CAPTURES_MAX = 5;
 // 2ms, not 1ms: the sampler runs inside the user's own host, so its cost is theirs too.
 const PROFILE_SAMPLING_US = 2000;
 const PROFILE_FRAMES_MAX = 5;
@@ -63,9 +65,30 @@ const inspectorPost = (session: any, method: string, params?: any): Promise<any>
 
 /* Self time is timeDeltas[i] microseconds against samples[i]. "(idle)" and "(program)"
  * are kept on purpose: an idle frame on top of a seven second window is itself the
- * finding - it means the thread waited instead of worked. */
+ * finding - it means the thread waited instead of worked. The ancestor chain matters just
+ * as much, because a block inside native code lands in an "(anon)" node with no url at
+ * all, and only its callers say which JS put the thread there. */
+const frameLabel = (frame: any): string =>
+  `${frame?.functionName || "(anon)"}@${String(frame?.url || "?").split(/[\\/]/).pop()}:${frame?.lineNumber}`;
+
 const describeProfile = (profile: any): string => {
   const nodes = new Map((profile?.nodes || []).map((node: any) => [node.id, node]));
+  const parents = new Map<number, number>();
+  for (const node of profile?.nodes || []) {
+    for (const child of node.children || []) parents.set(Number(child), Number(node.id));
+  }
+  const ancestors = (id: number): string => {
+    const chain: string[] = [];
+    let current = parents.get(id);
+    while (current !== undefined && chain.length < PROFILE_FRAMES_MAX) {
+      const frame = nodes.get(current)?.callFrame;
+      // A frame with a real url is JS the host actually ran; the nameless synthetic nodes
+      // would flood the chain without saying anything.
+      if (frame?.url) chain.push(frameLabel(frame));
+      current = parents.get(current);
+    }
+    return chain.join(" < ") || "root";
+  };
   const self = new Map<number, number>();
   const samples = profile?.samples || [];
   for (let index = 0; index < samples.length; index += 1) {
@@ -73,26 +96,32 @@ const describeProfile = (profile: any): string => {
     self.set(id, (self.get(id) || 0) + (Number(profile?.timeDeltas?.[index]) || 0));
   }
   const rows = [...self.entries()]
-    .map(([id, us]) => ({ frame: nodes.get(id)?.callFrame, us }))
+    .map(([id, us]) => ({ id, us, frame: nodes.get(id)?.callFrame }))
     .filter((row: any) => row.frame)
     .sort((a: any, b: any) => b.us - a.us)
     .slice(0, PROFILE_FRAMES_MAX)
-    .map((row: any) =>
-      `${row.frame.functionName || "(anon)"}@${String(row.frame.url || "?").split(/[\\/]/).pop()}:${
-        row.frame.lineNumber
-      } ${Math.round(row.us / 1000)}ms`,
-    );
+    .map((row: any) => `${frameLabel(row.frame)} ${Math.round(row.us / 1000)}ms<=[${ancestors(row.id)}]`);
   return `frames=${self.size} top=[${rows.join(" | ") || "none"}]`;
 };
 
 /* The host keeps its own 20ms event-loop ring (6000 samples = two minutes) but only starts
- * it under the diagnostics switch, and the only reader is the renderer-facing IPC bridge.
- * So the ring is read from the page, once, and only after a stall. */
+ * it under the diagnostics switch, and the only reader is the renderer-facing IPC bridge
+ * (`electronAPI.getPerformanceSnapshot()` - the bare `performanceSnapshot` name does not
+ * exist, and a wrong method name reads back as a healthy "no-bridge" if we do not report
+ * what the page actually has). So the ring is read from the page, once, and only after a
+ * stall. */
 const PERF_RING_EXPRESSION = `(async () => {
   try {
     const api = window.electronAPI;
-    if (!api || typeof api.performanceSnapshot !== "function") return { ccq: "no-bridge" };
-    const snap = await api.performanceSnapshot();
+    if (!api || typeof api.getPerformanceSnapshot !== "function") {
+      return {
+        ccq: "no-bridge",
+        hasApi: Boolean(api),
+        perfKeys: Object.keys(api || {}).filter((key) => /perf/i.test(key)).slice(0, 4),
+        href: String(location.href).slice(0, 48),
+      };
+    }
+    const snap = await api.getPerformanceSnapshot();
     if (!snap || !snap.enabled) return { ccq: "disabled" };
     const ring = (snap.eventLoopLag && snap.eventLoopLag.samples) || [];
     return {
@@ -606,7 +635,7 @@ export default async function (cmd: ModApi): Promise<void> {
         });
         const reply: any = await Promise.race([settled, lapse]);
         if (!reply || reply.ccq !== "ok") {
-          writeLog(`STALL_RING unusable inst=${token} ${JSON.stringify(reply ?? "timeout").slice(0, 90)}`);
+          writeLog(`STALL_RING unusable inst=${token} ${JSON.stringify(reply ?? "timeout").slice(0, 200)}`);
           return;
         }
         const samples = Array.isArray(reply.lag) ? reply.lag : [];

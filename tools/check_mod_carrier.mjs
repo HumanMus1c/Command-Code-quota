@@ -68,7 +68,9 @@ const panelWindow = {
     },
     executeJavaScript: (source) => {
       counted.evaluates.push(source);
-      if (source.includes("performanceSnapshot")) {
+      if (source.includes("getPerformanceSnapshot")) {
+        // Only the real bridge method name answers: a typo in the carrier comes back as
+        // "undefined" and fails the ring check instead of looking like a dead page.
         return Promise.resolve(typeof ringReply === "function" ? ringReply() : ringReply);
       }
       return Promise.resolve(source.startsWith("Boolean(") ? true : undefined);
@@ -485,6 +487,13 @@ check(
 check(
   "the stall captures a CPU profile with a named top frame",
   logLines().some((line) => line.includes("PROFILE stop=captured") && line.includes("top=[")),
+  logLines().filter((line) => line.includes("PROFILE")).slice(-1)[0] || "no profile line",
+);
+/* A block inside native code lands in an "(anon)" node with no url, so the caller chain is
+ * the only part of the line that says who put the thread there. */
+check(
+  "the profile names the callers behind each hot frame",
+  logLines().some((line) => line.includes("PROFILE stop=captured") && line.includes("<=[")),
   logLines().filter((line) => line.includes("PROFILE")).slice(-1)[0] || "no profile line",
 );
 check(
