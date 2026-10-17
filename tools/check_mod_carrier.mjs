@@ -450,10 +450,16 @@ while (Date.now() < blockedUntil) { /* hold the event loop, like a blocking host
 await settle(200);
 const windowMatch = shipped.match(/const PROFILE_WINDOW_MS = ([\d_]+);/);
 const captureMatch = shipped.match(/const PROFILE_CAPTURES_MAX = ([\d_]+);/);
+const sightMatch = shipped.match(/const PROFILE_SIGHT_ARM_MS = ([\d_]+);/);
 const PROFILE_WINDOW_LIMIT = windowMatch ? Number(windowMatch[1].replace(/_/g, "")) : 0;
 const CAPTURE_BOUND = captureMatch ? Number(captureMatch[1].replace(/_/g, "")) : 0;
+const SIGHT_ARM_WINDOW = sightMatch ? Number(sightMatch[1].replace(/_/g, "")) : 0;
 const PROFILE_WINDOW_LIMIT_OK = PROFILE_WINDOW_LIMIT > 0 && PROFILE_WINDOW_LIMIT <= 120_000;
 const CAPTURE_BOUND_OK = CAPTURE_BOUND >= 1 && CAPTURE_BOUND <= 5;
+/* The freezes came 4-9 minutes after the last mount on 2026-10-17, so a sighting has to arm a
+ * window that a *later* freeze can still fall inside - otherwise the leg that names the
+ * function never runs, which is exactly what happened at 12:39 / 12:43 / 12:48. */
+const SIGHT_ARM_OK = SIGHT_ARM_WINDOW >= 120_000 && SIGHT_ARM_WINDOW <= 600_000;
 const stallLines = () => logLines().filter((line) => line.includes("LOOP_STALL ms="));
 check(
   "a blocked main thread is reported as LOOP_STALL",
@@ -497,11 +503,10 @@ check(
   logLines().filter((line) => line.includes("PROFILE")).slice(-1)[0] || "no profile line",
 );
 check(
-  "the profile window is bounded and re-armed by mounts",
-  PROFILE_WINDOW_LIMIT_OK && CAPTURE_BOUND_OK,
-  `window=${PROFILE_WINDOW_LIMIT} captures=${CAPTURE_BOUND}`,
+  "the profile window is bounded, re-armed by mounts and by sightings",
+  PROFILE_WINDOW_LIMIT_OK && CAPTURE_BOUND_OK && SIGHT_ARM_OK,
+  `window=${PROFILE_WINDOW_LIMIT} captures=${CAPTURE_BOUND} sight_arm=${SIGHT_ARM_WINDOW}`,
 );
-
 // The per-tick stamp is the async one: it has to keep the claim fresh over many ticks
 // without queueing writes or leaving a temp file behind for each of them.
 await settle(600);
@@ -541,7 +546,9 @@ await settle(300);
 const ringLines = () => logLines().filter((line) => line.includes("STALL_RING"));
 check(
   "the host's 20ms ring is read back after a stall",
-  ringLines().some((line) => line.includes("max_lag_ms=6980") && line.includes("interval_ms=20") && line.includes("samples=3")),
+  ringLines().some(
+    (line) => line.includes("max_lag_ms=6980") && line.includes("interval_ms=20") && line.includes("samples=3") && line.includes("host_block=["),
+  ),
   ringLines().slice(-1)[0] || "no ring line",
 );
 check(
@@ -551,6 +558,14 @@ check(
 );
 delete process.env.COMMANDCODE_DESKTOP_PERF;
 ringReply = { ccq: "disabled" };
+
+/* Two freezes in the same host process must both get a dump: a one-shot sampler would have
+ * described the burst and gone blind for the rest of the session. */
+check(
+  "a burst of freezes keeps getting captured",
+  logLines().filter((line) => line.includes("PROFILE stop=captured")).length >= 2,
+  `captured=${logLines().filter((line) => line.includes("PROFILE stop=captured")).length}`,
+);
 
 const sessions = 18; // 5 in phase A, plus the 13 mod hosts opened one by one in phase B
 const stalls = stallLines().length;
@@ -569,8 +584,8 @@ check("every interval started was cleared again", counted.intervals === counted.
 
 /* Read the stall legs back before the temp directory goes away: the checks assert substrings,
  * and "did the profiler name a real frame, or only (idle)" is a thing a person has to see. */
-const witness = logLines().filter((line) => /LOOP_STALL ms=|STALL_RING|PROFILE stop=captured/.test(line));
-process.stderr.write(`${witness.slice(-3).join("\n")}\n`);
+const witness = logLines().filter((line) => /LOOP_STALL ms=|STALL_RING|PROFILE/.test(line));
+process.stderr.write(`${witness.slice(-20).join("\n")}\n`);
 
 fs.rmSync(work, { recursive: true, force: true });
 

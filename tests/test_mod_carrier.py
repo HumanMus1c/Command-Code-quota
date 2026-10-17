@@ -238,6 +238,25 @@ class StallWitnessTests(unittest.TestCase):
         self.assertIsNotNone(bound, "mod/index.ts no longer bounds the ring read")
         self.assertLessEqual(int(bound.group(1).replace("_", "")), 5_000)
 
+    def test_the_ring_names_the_hosts_own_block_window(self):
+        # The ring's late sample carries the moment the thread came back, which is the one
+        # timestamp worth aligning other evidence against.
+        self.assertIn("host_block=[", self.code)
+        self.assertIn("worst?.atEpochMs", self.code)
+
+    def test_a_sighting_arms_the_hunt_for_the_next_freeze(self):
+        # Measured 2026-10-17 12:39-12:48: three freezes, all minutes after the last mount,
+        # all writing `PROFILE none … window_left_ms=0`. A mount-sized window cannot cover a
+        # freeze that arrives after the window closes, so the sighting has to arm the hunt.
+        sight = re.search(r"const PROFILE_SIGHT_ARM_MS = ([\d_]+);", self.source)
+        window = re.search(r"const PROFILE_WINDOW_MS = ([\d_]+);", self.source)
+        self.assertIsNotNone(sight, "mod/index.ts no longer declares PROFILE_SIGHT_ARM_MS")
+        self.assertIsNotNone(window, "mod/index.ts no longer declares PROFILE_WINDOW_MS")
+        self.assertGreater(int(sight.group(1).replace("_", "")), int(window.group(1).replace("_", "")))
+        self.assertIn("profiler.until = started + PROFILE_SIGHT_ARM_MS", self.code)
+        self.assertIn("profiler.until = Date.now() + PROFILE_SIGHT_ARM_MS", self.code)
+
+
     def test_the_profiler_is_bounded_and_always_closed(self):
         # The only leg that can name a function, running inside the user's own process: the
         # sampler's cost is theirs, so it needs a window, a capture bound, and one close.

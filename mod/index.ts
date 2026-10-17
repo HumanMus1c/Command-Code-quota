@@ -49,10 +49,13 @@ const PERF_SWITCH = "COMMANDCODE_DESKTOP_PERF";
 const RING_TIMEOUT_MS = 3000;
 const RING_SAMPLES_MAX = 1500; // 30s of the host's ring at its own 20ms cadence
 const PROFILE_WINDOW_MS = 30_000;
-// The user's freezes come in bursts (three inside 16 seconds on 2026-10-17), so three
-// captures were spent before the burst was over and the fourth stall got nothing. Five
-// windows of 30 s is the bound: about two and a half minutes of sampling per host process,
-// and only ever paid for while freezes are actually happening.
+/* A sighting means the freeze is live and the next one is usually a few minutes away. On
+ * 2026-10-17 12:29 all three stalls wrote `PROFILE none … window_left_ms=0`: the freezes
+ * came 4-9 minutes after the last mount, so a mount-sized window never covered one. The
+ * arming has to follow the sighting, not the mount. */
+const PROFILE_SIGHT_ARM_MS = 300_000;
+// The freezes come in bursts (three inside 16 seconds on 2026-10-17), so three
+// captures were spent before the burst was over and the fourth stall got nothing.
 const PROFILE_CAPTURES_MAX = 5;
 // 2ms, not 1ms: the sampler runs inside the user's own host, so its cost is theirs too.
 const PROFILE_SAMPLING_US = 2000;
@@ -499,9 +502,8 @@ export default async function (cmd: ModApi): Promise<void> {
           `PROFILE stop=captured inst=${token} ran_ms=${Date.now() - active.startedAt} ${describeProfile(reply?.profile)}`,
         );
         profiler.captures += 1;
-        // A freeze recurs, and the next one should get a window even if nobody opens another
-        // view: re-arming here is what stops the coverage from being mount-shaped.
-        profiler.until = Date.now() + PROFILE_WINDOW_MS;
+        // Keep hunting: the freezes recur every few minutes, and a capture is a sighting.
+        profiler.until = Date.now() + PROFILE_SIGHT_ARM_MS;
       }
       // An expiry that found nothing is the normal ending, and this log has a line budget:
       // the stall-time "PROFILE none" line is what reports a window that ran out.
@@ -643,10 +645,20 @@ export default async function (cmd: ModApi): Promise<void> {
           (item: any) => Number(item?.atEpochMs) >= fromMs && Number(item?.atEpochMs) <= toMs + RING_TIMEOUT_MS,
         );
         const lags = inside.map((item: any) => Number(item?.lagMs) || 0).sort((a: number, b: number) => b - a);
+        // The probe records the *late* sample when it finally fires, so its atEpochMs is the
+        // moment the thread came back - which is the one timestamp worth aligning other
+        // evidence against.
+        const worst = inside.reduce(
+          (best: any, item: any) => ((Number(item?.lagMs) || 0) >= (Number(best?.lagMs) || 0) ? item : best),
+          inside[0] || {},
+        );
+        const blockedMs = Number(worst?.lagMs) || 0;
         writeLog(
           `STALL_RING inst=${token} window_ms=${toMs - fromMs} interval_ms=${reply.intervalMs}` +
             ` samples=${inside.length} max_lag_ms=${lags[0] ?? 0}` +
-            ` over_200ms=${lags.filter((value: number) => value > 200).length} procs=${reply.procs} events=${reply.events}`,
+            ` over_200ms=${lags.filter((value: number) => value > 200).length}` +
+            ` host_block=[${Number(worst?.atEpochMs) - blockedMs}->${Number(worst?.atEpochMs)}]` +
+            ` procs=${reply.procs} events=${reply.events}`,
         );
       } catch (error: any) {
         writeLog(`STALL_RING failed inst=${token} ${String(error?.message ?? error).slice(0, 100)}`);
@@ -681,6 +693,9 @@ export default async function (cmd: ModApi): Promise<void> {
           writeLog(`${kind} ms=${gap} expected=${PUSH_INTERVAL_MS} inst=${token}${tail}`);
           if (kind === "LOOP_STALL") {
             stalled = { from: started - gap, to: started };
+            // Arm from the sighting: the freeze is live, and the next one arrives long after
+            // any mount would have re-armed a mount-sized window.
+            profiler.until = started + PROFILE_SIGHT_ARM_MS;
             // The block is already over by the time the late timer runs, so whatever the
             // sampler holds is the answer: stop and dump straight away.
             void stopProfiler("captured");
