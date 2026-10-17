@@ -35,6 +35,19 @@ class BuildTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.build = self.tmp / "build"
 
+    def test_entry_is_installed_with_the_line_endings_git_stores(self) -> None:
+        # Editing mod/index.ts with a Windows text-mode writer leaves CRLF in the file, and the
+        # copy installed next to it then never matches `git show HEAD:mod/index.ts` byte for
+        # byte. A parity check that quietly always fails is worse than no parity check.
+        source = self.tmp / "entry.ts"
+        # Bytes, not the text-mode helper: on Windows write_text() would turn the \n in this
+        # fixture into \r\n and the test would compare against a file it made itself.
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(b"const a = 1;\r\nconst b = 2;\r\n")
+        mod_install.build_mod(self.build, mod_install.WIDGET_SOURCE, source)
+        built = (self.build / mod_install.ENTRY_NAME).read_bytes()
+        self.assertEqual(built, b"const a = 1;\nconst b = 2;\n")
+
     def test_payload_is_the_widget_byte_for_byte(self) -> None:
         mod_install.build_mod(self.build)
         installed = (self.build / mod_install.PAYLOAD_NAME).read_bytes()

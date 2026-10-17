@@ -71,7 +71,10 @@ def build_mod(
     fixture serves and the bytes the host will execute must not differ by a character,
     so there is no wrapper here to keep in sync."""
     payload = widget_source.read_bytes()
-    entry = mod_source.read_bytes()
+    # The entry is normalized to LF so "what is installed" can be compared byte-for-byte with
+    # what git stores. Editing this file with a Windows text-mode writer otherwise leaves CRLF
+    # in the copy, and a parity check that quietly never matches is worse than no check.
+    entry = mod_source.read_bytes().replace(b"\r\n", b"\n")
     version = widget_version(widget_source)
     build_dir.mkdir(parents=True, exist_ok=True)
     (build_dir / PAYLOAD_NAME).write_bytes(payload)
