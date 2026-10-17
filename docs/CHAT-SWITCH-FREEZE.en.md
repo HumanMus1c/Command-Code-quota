@@ -837,6 +837,37 @@ reproduction - then A2-1 is worth building as a deliverable, not as an investiga
 ### Commits
 - No code change this round; documentation only (and §8 twice corrected - first overstating, then stating the real cost).
 
+## 6o. 2026-10-17 19:47 clean-environment retest: **the subscribed root finally has a name**, and 13x the size costs the same time
+
+§6n was an empty cell (`reg delete` does not broadcast, so that host still carried the flag). This time the instance was
+launched from a shell that never saw the variable, and the carrier self-reports `on=none` - only now does the cell count.
+
+### Readings (pid 39132, local times; `perf=off`, so no `STALL_RING` this round)
+| project changed to | wall | main-process CPU | machine busy | `(anon)` native frame |
+| --- | --- | --- | --- | --- |
+| `antigrative-dashboard` (**524 files**) | 6178ms | 328 | 14% | **5850ms** |
+| `MoePlayer` (4,773) | 6164ms | 468 | 34% | 5772ms |
+| `Make-GitHub-Great-Again` (6,932) | 6355ms | 391 | 15% | 5687ms |
+| `antigrative-dashboard` (**524**) | 6728ms | 485 | 13% | 5682ms |
+
+⇒ three new facts:
+1. **`STALL_ROOT` produced data**: the subscribed path is **the project root itself** - not the home directory, not the
+   install directory. Directory size is now ruled out **inside** the app too: **13x the file count, 5.68-5.85 s, the same
+   number every time**.
+2. **Removing the flag brings the freeze straight back** (4 of 4), so §6n's "no freeze" was the flag's causal effect.
+3. `main_cpu_ms` 328-485 ms against 6.2-6.7 s of wall (5-8%) and `machine_busy` 13-34% ⇒ consistent with a native wait
+   that is neither computation nor contention.
+
+### A small mistake of mine in this cell
+Writing the new table through a Python string turned backslash+a into a BEL (byte 0x07), so `antigrative` lost its leading `a` and two
+0x07 bytes went into the files. Fixed, and the whole tree was scanned for control characters. **Lesson: do not put
+Windows paths in non-raw strings** - third time I broke source material that was correct before I touched it.
+
+### The last cell still missing
+**Switch projects twice with the plugin removed** (`entry.py --uninstall-mod`) - that turns the user's original question
+("would it freeze without your plugin?") from inference into measurement. It needs two more gestures from them, so it
+awaits their go-ahead; `--install-mod` restores everything after.
+
 ## 7. What is still open, and how to close it
 
 Unproven: **which function owns the user's 6.5-8.6 s**. The cells above exclude subscription, snapshot,

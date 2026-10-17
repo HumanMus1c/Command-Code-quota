@@ -70,7 +70,21 @@ In `out/main/index.js`:
 | subscriptions piling up (`watches` is keyed by `webContents.id`, so each session holds its own) | subscribe the same root 8 times in one process | 1st = 80 ms, **2nd-8th = 0–1 ms** |
 | an event backlog making a later subscribe queue | write 4000 files into a **nested** `node_modules` (8 listeners received 32,024 events), then subscribe another root | **38 ms, then 0 ms** |
 | directory size | subscribe `%USERPROFILE%` (~340k files), the app's own install dir, `%APPDATA%\Roaming` | **83 / 66 / 63 ms** |
-| the same call inside the app | three profiles above | **5748–5884 ms** |
+| the same call inside the app | four profiles, four different roots | **5682-5850 ms** |
+
+And the subscribed root is now named by the app itself, read from inside the frozen process:
+
+| project change | subscribed root (`getAppState().state.projectPath`) | files in it | the `(anon)` native frame |
+| --- | --- | --- | --- |
+| 1 | `...\GitHub\antigrative-dashboard` | **524** | 5850 ms |
+| 2 | `...\GitHub\MoePlayer` | 4,773 | 5772 ms |
+| 3 | `...\GitHub\Make-GitHub-Great-Again` | 6,932 | 5687 ms |
+| 4 | `...\GitHub\antigrative-dashboard` | **524** | 5682 ms |
+
+**13x the file count, the same 5.7 s.** The wait is a fixed cost per project change, paid on whatever that
+project root happens to be - so "the repository is too big" is now ruled out *inside* the app as well as
+outside it, and the path being subscribed is an ordinary project root (not a fallback to the home directory
+or to the install directory).
 
 So it is neither subscription count, nor backlog, nor size. **The remaining difference lives inside the
 app's main process**, which is why we are asking: what is it about Electron's main process (napi setup,
