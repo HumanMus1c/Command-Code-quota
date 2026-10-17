@@ -680,6 +680,70 @@ reason was my window following my assumption. It now follows the measurements.
 - `153e590` `[diag] Keep the sampler open for the whole session, because the freeze is unscheduled`
 - `9dd4bb6` `[fix] Make the installed carrier comparable byte-for-byte with what git stores`
 
+## 6l. 2026-10-17 13:53, fourth real-machine run: **found it** - the freeze is inside `startProjectWatch` → `@parcel/watcher`'s native `subscribe`, and the trigger is **switching project**
+
+### The user's discrimination first (a better cell than anything my tooling built)
+> Switching between chats **in different projects** freezes; switching chats **inside the same project** does not.
+
+That closes the question §6k left open ("was there a gesture?"): yes, and it is specifically the *change of project root*.
+
+### Numbers (pid 20804, started 13:53:47, the always-on sampler build)
+| Local | wall | `main_cpu_ms` | `machine_busy` | host ring | **`PROFILE` top frame with its caller chain** |
+| --- | --- | --- | --- | --- | --- |
+| 13:54:17.748 | 7918 | 516 | 42% | 6120 | `(anon) 5884ms <= [subscribe@wrapper.js:68 < startProjectWatch@index.js:20651]` |
+| 13:54:47.593 | 7337 | 422 | 46% | 6075.2 | `(anon) 5852ms <= [same]` |
+| 13:54:59.018 | 6424 | 360 | 33% | 6001.7 | `(anon) 5748ms <= [same]` |
+
+All three are the **same chain**, 5748-5884 ms. The always-on design paid for itself immediately: the
+*first* freeze of the process (30 s after start) is the one that got named.
+
+### Source check (`out/main/index.js`, the installed 0.1.55)
+- `:20652 async function startProjectWatch(webContents, projectPath, displayPath)`
+- `:20656 if (desktopFlagOn("DISABLE_FILE_WATCHER")) return { success: true, active: false };` ⇒ **there is a switch**
+- `:20662 if (existing && existing.projectPath === projectPath) return { active: true };` ⇒ **this is why staying in one project is free**
+- `:20706 await watcher.subscribe(projectPath, …, { ignore: IGNORED })` with
+  `IGNORED = [".git","node_modules","dist","out","build",".next",".turbo",".cache","coverage",".DS_Store"]` (bare names, see §9.2)
+- `:20766` a second `subscribe(<root>/.git, …)` right after ⇒ one project change costs **two native subscriptions**
+- `wrapper.js:68` (`@parcel/watcher` 2.6.0) is `await binding.subscribe(dir, fn, opts)` ⇒ **the time is inside native
+  code**, which is exactly why V8 has no url for it and why CPU (Central Processing Unit) never rises.
+- Corroborates §9.6 in passing: the profile also shows `spawn@… < runGit@index.js:6014` at 90-180 ms - the host's git
+  polling really does sit on the main thread.
+
+### My own probe (the host's own `@parcel/watcher`, the same `ignore` list, all four registered roots)
+| Root | first subscribe | unsubscribe | second subscribe | `.git` subscribe |
+| --- | --- | --- | --- | --- |
+| MoePlayer | 85ms | 0ms | 69ms | 65ms |
+| WinWin | 65ms | 0ms | 64ms | 63ms |
+| antigrative-dashboard | 65ms | 0ms | 67ms | 72ms |
+| Make-GitHub-Great-Again | 65ms | 1ms | 71ms | 63ms |
+
+⇒ **Same binary, same directories, same arguments: 65-85 ms outside the host, ~5.8 s inside it.** So the 5.8 s is
+**not** the size of the root - independently ruled out by the durations differing by 136 ms across roots that differ
+25x in file count - it is **state inside the host process**. Unproven mechanism candidates: `watches` is keyed by
+`webContents.id`, so every session keeps its own subscription until that webContents is destroyed, and each new
+`subscribe` pays for the accumulated ones; or the native backend's lock/event drain on the main thread. **That is what
+the next cell has to bisect.**
+
+### My fourth withdrawn conclusion
+§6 listed "subscription / snapshot / realpath / watchman probe" as **excluded**, measured in an isolated instance that
+only ever clicked `New thread`. **Wrong scope again (third time)**: the change-project path was never exercised. §6l
+withdraws it formally.
+
+### Verification
+- Fixture **43/43**, full suite **191 OK** (no code changed this round; source reading plus a probe).
+- Probe discipline: 4 subscribe + 4 unsubscribe + 4 `.git` subscriptions, all released in the same run; the script
+  lived in `%LOCALAPPDATA%\Temp` and was deleted (0 leftovers confirmed).
+  ⚠ The host was **running** (4 processes) during the probe, so 65-85 ms is a "host present" reading, not an idle baseline.
+
+### Summary of the round
+**Trigger**: changing project (staying in one project hits the `:20662` fast path). **Where the time goes**:
+`@parcel/watcher`'s native `subscribe` inside `startProjectWatch`, ~5.8 s, one whole block of the main thread,
+almost no CPU, independent of machine load and of directory size. **Mitigation exists**: `CMD_DISABLE_FILE_WATCHER=1`
+skips the whole function at `:20656` (functional cost documented in §8). **Unproven**: why it costs 90x more inside the host.
+
+### Commits
+- No code change this round (previous: `9dd4bb6`).
+
 ## 7. What is still open, and how to close it
 
 Unproven: **which function owns the user's 6.5-8.6 s**. The cells above exclude subscription, snapshot,
@@ -712,8 +776,13 @@ by a host start the user makes themselves (we never restart or drive the user's 
   after the host is up) and a `.lnk` `Arguments` field cannot carry environment variables. The only
   persistent form is a user-level variable: `setx CMD_DISABLE_FILE_WATCHER 1`
   (undo: `reg delete "HKCU\Environment" /v CMD_DISABLE_FILE_WATCHER /f`).
-  **We did not run it, and we now recommend against it**: it switches off the host's real ability to
-  notice external file changes, and this round could not demonstrate that it buys anything.
+  **The "recommend against it" in this section is withdrawn (2026-10-17)**: it was written when the flag could not be
+  shown to buy anything, while §6l pins the 5.8 s inside `startProjectWatch` and `:20656` skips that function whole.
+  ⇒ it is now a **known-plausible mitigation with a real cost**: the host stops noticing external file changes in the
+  project (no `IPC_PUSH.FILE_CHANGES_TICK`, so the file tree and branch state do not refresh on outside edits), and the
+  second `.git` subscription disappears with it. ⚠ Not executed, and not yet A/B'd on the real machine - if it is run,
+  judge it by **whether changing projects still freezes**, reading `LOOP_STALL` / `STALL_RING max_lag_ms` /
+  `PROFILE … <=[…startProjectWatch…]` together rather than by eye.
 - Configuration the host wrote into the user's repositories (present in all four roots):
   `git -C <repo> config --local --unset core.fsmonitor` / `--unset core.untrackedcache`;
   to stop it being written: `setx CMD_DISABLE_GIT_FSMONITOR 1`.
@@ -721,8 +790,16 @@ by a host start the user makes themselves (we never restart or drive the user's 
 ## 9. Points for the upstream report (rewritten to match this evidence)
 
 1. The `FILE_WATCH_START` handler `await`s two recursive native subscriptions **in the main process**
-   and returns their result to the renderer, which is waiting on it while creating a chat — so any
-   downstream congestion becomes "the window ignores clicks" directly.
+   (`out/main/index.js:20706` for the project root, `:20766` for `.git`) and returns their result to the renderer.
+   **This is no longer an inference**: three in-process CPU (Central Processing Unit) profiles from the user's own
+   machine all land on `(anon) ≈ 5.75-5.88 s <= [subscribe@wrapper.js:68 < startProjectWatch@index.js:20651]`
+   (`wrapper.js:68` is `await binding.subscribe(dir, fn, opts)` in `@parcel/watcher` 2.6.0). The trigger is
+   **changing project**: the fast path at `:20662` (same `webContents`, same `projectPath`) returns immediately, which
+   is why switching chats inside one project never freezes. Two concrete asks: ① do not wait for these two
+   subscriptions on the main thread (move them to a worker, or return first and attach later); ② `watches` is keyed by
+   `webContents.id`, so subscriptions accumulate with the number of sessions and are only released when that
+   webContents is destroyed - that is the first candidate for why one subscribe costs 5.8 s inside the host but
+   65-85 ms outside it, using the same binary and the same arguments.
 2. The ignore list passed to `@parcel/watcher` is a set of bare non-glob names, which `normalizeOptions`
    resolves to `<root>/node_modules` only ⇒ nested `node_modules` and the host's own `.commandcode/`
    are watched (measured: 2 nested events and 1 `.commandcode` event reach the callback, 0 top-level).

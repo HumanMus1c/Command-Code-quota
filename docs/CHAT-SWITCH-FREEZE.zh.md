@@ -8,10 +8,12 @@
 本文取代 `docs/MODS-INJECTION.md` §12–§13 里的四处表述，那四处已就地标注（见 §5）。其中一条是
 **把我本轮刚写下的撤回再撤回**——这条也写在 §5，免得后来人以为它已经定案。
 
-一句话判定（2026-10-17 中午，**未定位；头号嫌疑=主线程一次约 5.7 秒的原生阻塞等待、约每 4–5 分钟一次，见 §6i/§6j**）：能站住的只有
+一句话判定（2026-10-17 下午，**已定位到函数与调用链，见 §6l**；"未修"仍然成立）：能站住的只有
 **现象学**：`mod.log` 里 28 条 `LOOP_STALL`（6.4–8.6 秒）分布在 6 个宿主进程上，而另外 6 个各开了
-3–11 个视图的进程**一次都没卡** —— 所以"新建视图"只是必要条件，不是开关。渲染层是清白的（50s 里 45.9s idle），
-文件监视订阅/递归快照、索引、转录大小、内存换页、旗标、以及我们自己的载体，全部被逐项实测排除。
+3–11 个视图的进程**一次都没卡** —— 所以"新建视图"只是必要条件，不是开关（**这一条 §6l 也已撤销：真正的扳机是换项目**）。
+渲染层是清白的（50s 里 45.9s idle），索引、转录大小、内存换页、旗标、以及我们自己的载体，全部被逐项实测排除。
+⚠ **本节原先写的"文件监视订阅/递归快照…已被逐项排除"于 2026-10-17 正式撤销**（§6l）：那次排除只测了 `New thread`
+这条路径，从没点过侧栏的项目行，而排除项里恰好就是现在的凶手。
 **最新一格（§6e，决定性的）**：用户在自己那台长跑实例上 42 秒内连开 10 个视图，**0 次 stall**、
 `factory_ms=0–1`、25 秒窗口里主线程最长采样间隔 63ms —— 而当时我的工装是停的。
 对照 3204 那 10 次 stall 的 5 个爆发段，全部落在我并发跑隔离实例 / 40 万条目录走树 / 250ms CIM 全表扫描的时段。
@@ -575,6 +577,62 @@ B/C 格连摆两次都撞上**没人操作**：抓包器分别挂了 5.5 分钟�
 - `153e590` `[diag] Keep the sampler open for the whole session, because the freeze is unscheduled`
 - `9dd4bb6` `[fix] Make the installed carrier comparable byte-for-byte with what git stores`
 
+## 6l. 2026-10-17 13:53 第四次真机：**找到了** —— 冻结在 `startProjectWatch` → `@parcel/watcher` 的原生 subscribe 里，扳机是**换项目**
+
+### 先记用户的判别（比我任何工装都强的一格）
+> **在不同项目的对话之间切换会冻结；同一项目内切换对话不冻结。**
+
+这一句直接把 §6k 遗留的"是否需要手势"结清了：需要，而且是**换项目**那一种。
+
+### 读数（pid 20804，13:53:47 起，常开采样版）
+| 本地时刻 | 墙钟 | `main_cpu_ms` | `machine_busy` | 宿主环 | **`PROFILE` 顶帧与调用链** |
+| --- | --- | --- | --- | --- | --- |
+| 13:54:17.748 | 7918 | 516 | 42% | 6120.0 | `(anon) 5884ms <= [subscribe@wrapper.js:68 < startProjectWatch@index.js:20651]` |
+| 13:54:47.593 | 7337 | 422 | 46% | 6075.2 | `(anon) 5852ms <= [同上]` |
+| 13:54:59.018 | 6424 | 360 | 33% | 6001.7 | `(anon) 5748ms <= [同上]` |
+
+三条都是**同一条链**，5748–5884ms。常开采样第一次冻结就抓到（启动后 30 秒），这正是要它常开的原因。
+
+### 源码核对（`out/main/index.js`，装的就是 0.1.55）
+- `:20652 async function startProjectWatch(webContents, projectPath, displayPath)`
+- `:20656 if (desktopFlagOn("DISABLE_FILE_WATCHER")) return { success: true, active: false };` ⇒ **有旗标可关**
+- `:20662 if (existing && existing.projectPath === projectPath) return { active: true };` ⇒ **这就是"同项目不卡"的快路**
+- `:20706 await watcher.subscribe(projectPath, …, { ignore: IGNORED })`，`IGNORED = [".git","node_modules","dist","out","build",".next",".turbo",".cache","coverage",".DS_Store"]`（裸名，见 §9.2）
+- `:20766` 紧跟着第二次 `subscribe(<root>/.git, …)` ⇒ 一次换项目要**两次原生订阅**
+- `wrapper.js:68`（`@parcel/watcher` 2.6.0）= `await binding.subscribe(dir, fn, opts)` ⇒ **时间在原生调用里**，
+  所以 V8（Chrome/Node 的 JavaScript 引擎）给不出 url、CPU（中央处理器）也不涨。
+- 顺带证实 §9.6：profile 里还有 `spawn@… < runGit@index.js:6014` 各 90–180ms（宿主的 git 轮询确实在主线程上）。
+
+### 我这边的独立探针（用宿主自带那份 `@parcel/watcher`、原样 ignore、四个注册根各测）
+| 根 | 第一次 subscribe | unsubscribe | 第二次 subscribe | `.git` subscribe |
+| --- | --- | --- | --- | --- |
+| MoePlayer | 85ms | 0ms | 69ms | 65ms |
+| WinWin | 65ms | 0ms | 64ms | 63ms |
+| antigrative-dashboard | 65ms | 0ms | 67ms | 72ms |
+| Make-GitHub-Great-Again | 65ms | 1ms | 71ms | 63ms |
+
+⇒ **同一份二进制、同一批目录、同样的参数，在宿主外面是 65–85ms，在宿主里面是 ~5.8 秒。**
+所以这 5.8 秒**不是目录规模**，是**宿主进程里的状态**（四个根规模差 25 倍而时长只差 136ms，也独立否证了规模说）。
+未证的具体机制候选：`watches` 按 `webContents.id` 键 ⇒ 每个会话各一份订阅、旧的要等那个 webContents 销毁才释放，
+累积的原生订阅让下一次 subscribe 变贵；或原生后端在主线程上的锁/事件排空。**这是下一格要分二的东西。**
+
+### 我自己的第四条要撤的旧结论
+§6 当年把"订阅/快照/realpath/watchman 探测"列为**已排除**，用的是隔离实例 + 只点 `New thread` 的测量。
+**范围又错了**（这是第三次）：换项目这条路径一次都没点过。⚠ 本节把它正式撤销。
+
+### 效果验证
+- 工装 **43/43**、全量 **191 OK**（本轮没改代码，只核对源码与探针）。
+- 探针纪律：4 次 subscribe + 4 次 unsubscribe + 4 次 `.git`，全部当场回收；临时脚本写在 `%LOCALAPPDATA%\Temp` 并删除（已确认 0 残留）。
+  ⚠ 探针跑的时候宿主**正在运行**（4 个进程），所以那 65–85ms 是"有宿主在场"的读数，不是空机基线。
+
+### 本轮总结
+**扳机**：换项目（同项目切换有 `:20662` 快路）。**耗时处**：`startProjectWatch` 里 `@parcel/watcher` 的原生
+`subscribe`，约 5.8 秒，主线程整块阻塞、几乎不烧 CPU、与机器负载无关、与目录规模无关。**能缓解**：
+`CMD_DISABLE_FILE_WATCHER=1`（`:20656` 正好整段跳过，代价见 §8）。**未证**：为什么在宿主里面贵 90 倍。
+
+### commit 提交记录
+- 本轮无代码改动（上一条为 `9dd4bb6`）。
+
 ## 7. 还差什么，以及怎么关掉它
 
 未证：**用户那 6.5–8.6 秒究竟在哪个函数里**。上面六格已经把"订阅/快照/realpath/git/探针"全部排除，
@@ -598,16 +656,26 @@ B/C 格连摆两次都撞上**没人操作**：抓包器分别挂了 5.5 分钟�
 - 旗标只在宿主**启动时的环境**里有效；mod 是宿主起来之后才被读进来的，改不了；`.lnk` 的
   `Arguments` 带不动环境变量。唯一持久做法是用户级环境变量：
   `setx CMD_DISABLE_FILE_WATCHER 1`（撤销：`reg delete "HKCU\Environment" /v CMD_DISABLE_FILE_WATCHER /f`）。
-  **我们没有执行它，现在也不建议执行**：它关掉的是宿主"感知外部文件改动"的真实功能，
-  而本轮实测没能证明它能换回任何东西。
+  **本节这条"不建议执行"于 2026-10-17 撤销**：当时不建议是因为"没能证明它能换回任何东西"，
+  而 §6l 已经把 5.8 秒钉在 `startProjectWatch` 里，而 `:20656` 恰好整段跳过它
+  ⇒ **它现在是已知有效的缓解候选，代价是真实的**：宿主不再感知项目里的外部文件改动
+  （`IPC_PUSH.FILE_CHANGES_TICK` 不再发，文件树/分支状态不会因为外部改动而刷新），并且 `.git` 那第二次订阅也一并没了。
+  ⚠ 还没有执行，也没有在真机 A/B 过 —— 要跑就按 §7 的判据：**换项目时还卡不卡**，用 `mod.log` 的
+  `LOOP_STALL` / `STALL_RING max_lag_ms` / `PROFILE … <=[…startProjectWatch…]` 三条一起判，不靠肉眼。
 - 宿主写进用户仓库的配置（4 个根都已存在）：
   `git -C <仓库> config --local --unset core.fsmonitor` / `--unset core.untrackedcache`；
   想让它别再写：`setx CMD_DISABLE_GIT_FSMONITOR 1`。
 
 ## 9. 给上游的要点（已按本轮证据改写）
 
-1. `FILE_WATCH_START` 处理器在**主进程**里 `await` 两次递归原生订阅，并把结果回给渲染层，
-   渲染层新建会话时正等这个返回——任何下游拥塞都会直接变成"点不动"。
+1. `FILE_WATCH_START` 处理器在**主进程**里 `await` 两次递归原生订阅（`out/main/index.js:20706` 项目根 + `:20766` `.git`），
+   并把结果回给渲染层。**这条不再是推断**：2026-10-17 用户真机的进程内 CPU（中央处理器）采样三次都落在
+   `(anon) ≈ 5.75-5.88 秒 <= [subscribe@wrapper.js:68 < startProjectWatch@index.js:20651]`
+   （`wrapper.js:68` 即 `await binding.subscribe(dir, fn, opts)`，`@parcel/watcher` 2.6.0）。
+   扳机是**换项目**：`:20662` 的快路（同一 `webContents` 且 `projectPath` 未变）直接返回，所以同项目切对话不卡。
+   两个具体请求：①**别在主线程上等这两次 subscribe**（丢给 worker，或先返回再补订阅）；
+   ②`watches` 按 `webContents.id` 存 ⇒ 会话越多累积的原生订阅越多，而旧的要等那个 webContents 销毁才释放，
+   这是"同一次订阅在宿主里 5.8 秒、在宿主外用同一份二进制同一参数只要 65-85ms"最该先排掉的差异。
 2. 传给 `@parcel/watcher` 的忽略名单是非 glob 裸名，`normalizeOptions` 只解析成
    `<根>/node_modules` 一个路径 ⇒ 嵌套 `node_modules` 与宿主自己的 `.commandcode/` 全被监视
    （实测：嵌套目录事件回到回调 2 条，`.commandcode` 1 条，顶层 0 条）。改成 `**/node_modules/**`
