@@ -742,6 +742,33 @@ STALL_ROOT inst=… project=<宿主当时的 projectPath> name=<projectName> thr
 ### commit 提交记录
 - 本轮：报告两版加"被订阅的根"表；本节记录干净环境重测。
 
+## 6p. 2026-10-17 22:17 最后一格：**没有我们的插件，切项目照样卡**（另一个进程从外面量）
+
+**条件**：`entry.py --uninstall-mod` 已执行；`mod.log` 自 21:57:41 之后再无一行 ⇒ 载体确实不在场；
+`main.log` 22:00:56 后无新行 ⇒ 用户没重启应用；`app-state.json` 在 22:17:02 与 22:17:14 两次换根 ⇒ 手势真的发生了。
+
+**观测**：`tools/watch_window_response.py`（独立进程，`SendMessageTimeout(WM_NULL, ABORTIFHUNG)`，50ms 轮询）
+
+```
+22:17:02 ROOT -> D:\Documents\GitHub\MoePlayer
+22:17:08…22:17:13  连续 25 条 STALL no reply（wait_ms≈200 = 我们的超时上限）
+22:17:14 ROOT -> D:\Documents\GitHub\Make-GitHub-Great-Again
+done: polls=11489 stall_reports=134
+```
+
+⇒ **窗口在两次换根之间约 5.5 秒完全不答话**，长度与 §6l/§6o 里 `startProjectWatch` 的原生等待（5.68–5.85s）同级。
+**结论：冻结与我们的插件无关。** 此前那条"我们的帧只占 0.4%"由推断升级为实测否证——摘掉插件不影响现象。
+
+### 我在这两格里犯的错（都是同一类：把自己写成没法失败的样子）
+1. 第一次 7 分钟的观测**没有任何手势见证**，而 `main.log` 在 22:00:16 另有一次 `starting`（无法证明那 7 分钟探的是哪个窗口）⇒ 那格的 `0 stall` 我拒绝记账。
+2. 后台命令我写成 `... | tail -40`，管道缓冲 ⇒ 只留下最后 40 行，前面全部丢失。后台任务应**直接落文件**。
+3. 工具原来把 `GetLastError()` 在别的调用之后才读，打出来永远是 0（假信息）；现在读数当下就取。
+4. 工具原来把窗口句柄钉死在启动那一刻；现在每秒重扫，并把 `ROOT ->` 与 stall 写在同一份输出里 —— 空窗不可能再被当成否证。
+
+### 效果验证 / 提交
+- 上游报告两版加了"无扩展条件下同样复现"一句；观测器 `tools/watch_window_response.py` 入仓。
+- 插件已 `--install-mod` 装回（下次重启宿主生效）。
+
 ## 7. 还差什么，以及怎么关掉它
 
 未证：**用户那 6.5–8.6 秒究竟在哪个函数里**。上面六格已经把"订阅/快照/realpath/git/探针"全部排除，

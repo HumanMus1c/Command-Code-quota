@@ -868,6 +868,39 @@ Windows paths in non-raw strings** - third time I broke source material that was
 ("would it freeze without your plugin?") from inference into measurement. It needs two more gestures from them, so it
 awaits their go-ahead; `--install-mod` restores everything after.
 
+## 6p. 2026-10-17 22:17, the last cell: **it freezes without our plugin too** - measured from another process
+
+**Conditions**: `entry.py --uninstall-mod` had been run; `mod.log` has not gained a single line since 21:57:41, so the
+carrier really was absent; `main.log` shows nothing after 22:00:56, so the app was not restarted; `app-state.json`
+records two root changes at 22:17:02 and 22:17:14, so the gestures really happened.
+
+**Observation** (`tools/watch_window_response.py`, a separate process polling with `SendMessageTimeout(WM_NULL,
+SMTO_ABORTIFHUNG)` every 50 ms):
+
+```
+22:17:02 ROOT -> ...\GitHub\MoePlayer
+22:17:08..22:17:13  25 consecutive STALL / no reply lines (wait_ms~200 = our own timeout ceiling)
+22:17:14 ROOT -> ...\GitHub\Make-GitHub-Great-Again
+done: polls=11489 stall_reports=134
+```
+
+⇒ **The window stopped answering for about 5.5 s between the two root changes** - the same magnitude as the
+`startProjectWatch` native wait (5.68-5.85 s) in §6l/§6o. **The freeze has nothing to do with our plugin**: what was
+previously an inference ("our own frames cost 0.4%") is now a measured falsification.
+
+### My mistakes in these two cells - all the same shape: building something that cannot fail
+1. The first 7-minute watch had **no witness of any gesture**, and `main.log` shows a separate `starting` at 22:00:16,
+   so I could not prove which window was being polled. I refuse to record that cell's `0 stalls` as a result.
+2. I ran the background command as `... | tail -40`, so the pipe buffered and only the last 40 lines survived.
+   Background jobs must write to a file directly.
+3. The tool read `GetLastError()` after other calls, so it always printed 0 - a made-up field. It is read at the call now.
+4. The tool pinned its window handle at start; it now re-scans every second and prints `ROOT ->` into the same output,
+   so an empty window cannot be mistaken for a negative result again.
+
+### Verification / commits
+- Both upstream report copies gained the "reproduces with no extension installed" line; the probe is committed as a tool.
+- The plugin is reinstalled with `--install-mod` (takes effect on the next host start).
+
 ## 7. What is still open, and how to close it
 
 Unproven: **which function owns the user's 6.5-8.6 s**. The cells above exclude subscription, snapshot,

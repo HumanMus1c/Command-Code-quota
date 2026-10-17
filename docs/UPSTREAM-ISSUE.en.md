@@ -23,6 +23,9 @@ appears only after the block ends. Switching between chats inside the **same** p
 2. Switch chats from a chat of project A to a chat of project B.
 3. The window stops answering for ~6 s. Repeat: it reproduces on every project change, and not once
    within a single project.
+4. **No extension needed**: with the only third-party mod in `~/.commandcode/mods` uninstalled, an external probe
+   (`SendMessageTimeout(WM_NULL, SMTO_ABORTIFHUNG)` every 50 ms from another process) recorded 25 consecutive
+   no-reply samples - about **5.5 s** of an unanswering window - between two project changes.
 
 **Measurements (same process, minutes apart)**
 
