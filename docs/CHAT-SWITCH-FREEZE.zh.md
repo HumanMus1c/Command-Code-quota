@@ -768,6 +768,8 @@ done: polls=11489 stall_reports=134
 ### 效果验证 / 提交
 - 上游报告两版加了"无扩展条件下同样复现"一句；观测器 `tools/watch_window_response.py` 入仓。
 - 插件已 `--install-mod` 装回（下次重启宿主生效）。
+- 22:40 按用户指令**恢复缓解**：`setx CMD_DISABLE_FILE_WATCHER 1`，`reg query` 读回 `REG_SZ 1`。
+  `setx` 改不到已在跑的进程 ⇒ 完整退出并重启宿主后才生效；届时以载体自报 `FLAGS … on=DISABLE_FILE_WATCHER` 为判据。
 
 ## 7. 还差什么，以及怎么关掉它
 

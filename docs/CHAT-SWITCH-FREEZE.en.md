@@ -900,6 +900,9 @@ previously an inference ("our own frames cost 0.4%") is now a measured falsifica
 ### Verification / commits
 - Both upstream report copies gained the "reproduces with no extension installed" line; the probe is committed as a tool.
 - The plugin is reinstalled with `--install-mod` (takes effect on the next host start).
+- 22:40, on the user's instruction, **the mitigation is restored**: `setx CMD_DISABLE_FILE_WATCHER 1`, read back as
+  `REG_SZ 1`. `setx` cannot reach a running process, so it needs a full quit and restart of the host; the check after
+  that is the carrier's own `FLAGS ... on=DISABLE_FILE_WATCHER` line, not the registry.
 
 ## 7. What is still open, and how to close it
 
