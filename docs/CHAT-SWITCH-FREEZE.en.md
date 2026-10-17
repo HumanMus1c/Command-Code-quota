@@ -567,6 +567,62 @@ wait with a timeout's shape. The price was catching two of my own errors that we
 ### Commits
 - `537259a` `[diag] Name the caller behind a hot frame, and call the bridge by its real name`
 
+## 6j. 2026-10-17 12:29, second real-machine run: the host's own 20 ms ring speaks and contention is measured dead
+
+### Numbers (pid 29328, `perf=on`; the ring produced data on the user's machine for the first time)
+| Local | our wall clock | `main_cpu_ms` | `machine_busy` | **the host ring's own block** | samples >200 ms |
+| --- | --- | --- | --- | --- | --- |
+| 12:39:08 | 6471ms | 140 | **10%** | **5937.9ms** | 1 |
+| 12:43:27 | 6722ms | 375 | **29%** | **6029.9ms** | 1 |
+| 12:48:27 | 7063ms | 188 | **39%** | **6038.1ms** | 1 |
+
+### The four hardest conclusions of the whole investigation
+1. **Contention as the driver is quantitatively falsified**: `machine_busy` went 10% → 29% → 39% (4x the load)
+   while the block barely moved (5938/6030/6038 ms). The load hypothesis predicts the duration drifts with load,
+   and that prediction **failed**. §6g could only say "my synthetic load was not enough"; here the machine's own
+   load varied and the freeze did not, which is a stronger falsification than anything I can manufacture.
+2. **It is one clean stall, not a stutter**: exactly **one** sample above 200 ms per freeze at 20 ms resolution
+   ⇒ a single ~6.0 s block, not a chain of small hitches (which is what GC / microtask storms look like).
+3. **Not computation**: 140/375/188 ms of CPU (Central Processing Unit) against 6.5-7.1 s of wall time ⇒ the host
+   spent 2-5% of the window working and the rest waiting.
+4. **Consistent with §6i's native frame**: `(anon)@?:-1` was 5686/5727/5686 ms there and the ring says
+   5938/6030/6038 ms here ⇒ about 5.7 s of a ~6.0 s block sits in native code with no JS script of its own, and
+   **across two sessions and six freezes the number is the same number**.
+5. **A new necessary-condition observation**: these three freezes landed 4-9 minutes after the most recent mount and
+   recurred roughly every 4.3-5.0 minutes ⇒ this particular await does **not** wait for a view, it is
+   **periodic**. Nothing measured before this ran long enough to see that shape.
+
+### My third mistake (same lesson, third time)
+**Gauge C captured nothing this run** - all three wrote `PROFILE none … window_left_ms=0`. I had sized the window
+as "30 s after a mount" while the freezes arrived 4-9 minutes after one: **the window followed the trigger I had
+assumed (mounts) instead of the one already on record**. The leg that can name a function idled for a whole round,
+and last round I shipped it as "to be verified" rather than noticing the shape was wrong.
+
+### Plan (third iteration)
+- **Arm from the sighting**: any `LOOP_STALL` immediately opens a **5-minute** window (`PROFILE_SIGHT_ARM_MS`),
+  still capped at 5 captures per process, and a successful capture re-arms, because these come in bursts.
+- `STALL_RING` now carries `host_block=[from->to]`: the host's own probe gives the second the thread resumed,
+  which is the only timestamp worth aligning other evidence against.
+- Two new fixture rules: `sight_arm` must sit between 120 and 600 s (otherwise it cannot cover minute-scale
+  spacing), and **at least two captures in one process** (the bound must not blind the sampler during a burst).
+
+### Verification
+- Fixture **39/39**, `tests.test_mod_carrier` **23 OK**, full suite **190 OK**.
+- Red/green: `PROFILE_SIGHT_ARM_MS=60_000` ⇒ the bound check FAILs; deleting the sighting arm ⇒ the carrier test
+  FAILs; reverted and re-greened.
+- Install check: `--install-mod` ⇒ `action=updated`; installed `index.ts` shares the byte SHA `6dd9b74b…` with `HEAD`.
+- **Real machine: still to do** (a third host restart is required) - the numbers above came from the previous build,
+  so the sighting arm and `host_block` have not yet run on the user's host.
+
+### Summary of the round
+"About 6 seconds" now has three independent, mutually consistent sources (our tick, the host's 20 ms ring, the V8
+sampling frame), constant across sessions and immune to a 4x load swing. Contention and computation are both
+measured dead; what is left is **one ~5.7 s native wait, recurring roughly every 4-5 minutes**. The function name
+is still missing, and the reason is my own window shape - now fixed to follow the sighting.
+
+### Commits
+- `8fca8ce` `[diag] Arm the hunt from a sighting, because the freezes do not wait for mounts`
+
 ## 7. What is still open, and how to close it
 
 Unproven: **which function owns the user's 6.5-8.6 s**. The cells above exclude subscription, snapshot,
