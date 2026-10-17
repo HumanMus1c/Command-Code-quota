@@ -48,17 +48,17 @@ const LOOP_IDLE_MS = 60_000;
 const PERF_SWITCH = "COMMANDCODE_DESKTOP_PERF";
 const RING_TIMEOUT_MS = 3000;
 const RING_SAMPLES_MAX = 1500; // 30s of the host's ring at its own 20ms cadence
-const PROFILE_WINDOW_MS = 30_000;
-/* A sighting means the freeze is live and the next one is usually a few minutes away. On
- * 2026-10-17 12:29 all three stalls wrote `PROFILE none … window_left_ms=0`: the freezes
- * came 4-9 minutes after the last mount, so a mount-sized window never covered one. The
- * arming has to follow the sighting, not the mount. */
-const PROFILE_SIGHT_ARM_MS = 300_000;
-// The freezes come in bursts (three inside 16 seconds on 2026-10-17), so three
-// captures were spent before the burst was over and the fourth stall got nothing.
+/* The sampler is always on, because the thing it is hunting is not. On 2026-10-17 13:18 the
+ * freeze arrived 12.6 minutes into a session with one view and no gesture in front of it,
+ * after two rounds of arming that followed mounts (30 s) and then sightings (5 min) had each
+ * missed the first freeze of every process. 10ms sampling costs what the last runs measured
+ * for the inspector leg: under half a percent. */
+const PROFILE_ROTATE_MS = 60_000;
+// 10ms, not 2ms: a six second wait is still 600 samples, and the cost is charged to the host.
+const PROFILE_SAMPLING_US = 10_000;
+// The freezes come in bursts (three inside 16 seconds on 2026-10-17), so three captures were
+// spent before the burst was over and the fourth stall got nothing.
 const PROFILE_CAPTURES_MAX = 5;
-// 2ms, not 1ms: the sampler runs inside the user's own host, so its cost is theirs too.
-const PROFILE_SAMPLING_US = 2000;
 const PROFILE_FRAMES_MAX = 5;
 
 const inspectorPost = (session: any, method: string, params?: any): Promise<any> =>
@@ -176,7 +176,6 @@ export default async function (cmd: ModApi): Promise<void> {
    * its own global: one V8 session per host process is the whole budget, and every mount
    * re-arms the window because the trigger we are chasing is "a view is being created". */
   const profiler = (globalThis.__ccqGaugeProfiler ??= {
-    until: 0,
     profiling: null,
     armed: false,
     captures: 0,
@@ -184,7 +183,6 @@ export default async function (cmd: ModApi): Promise<void> {
   });
   registry.instances += 1;
   const token = `${process.pid}#${registry.instances}`;
-  profiler.until = Date.now() + PROFILE_WINDOW_MS;
 
   let version = "?";
   try {
@@ -414,8 +412,8 @@ export default async function (cmd: ModApi): Promise<void> {
 
   /* The only leg that can name a function. V8's sampling profiler is started from inside the
    * host's own main process, so it needs no debugging port and works on the double-click
-   * path - the only path that has ever frozen. It runs until the first capture, or until the
-   * window the most recent mount opened expires, and never restarts once it has captured. */
+   * path - the only path that has ever frozen. It stays open from the first tick and rotates
+   * every minute, and it retires only after the capture bound is spent. */
   const loadInspector = async (): Promise<any> => {
     const { createRequire } = await import("node:module");
     try {
@@ -437,9 +435,6 @@ export default async function (cmd: ModApi): Promise<void> {
     }
     // Off whenever nobody has opened a view for a whole window: the sampler's cost is
     // charged to the user's process, and the freeze lives next to view creation.
-    if (Date.now() > profiler.until) {
-      return;
-    }
     profiler.armed = true;
     try {
       await openProfiler();
@@ -475,9 +470,6 @@ export default async function (cmd: ModApi): Promise<void> {
       return;
     }
     profiler.profiling = { session, startedAt: Date.now() };
-    if (Date.now() > profiler.until) {
-      await stopProfiler("expired");
-    }
   };
 
   const stopProfiler = async (reason: string): Promise<void> => {
@@ -490,7 +482,7 @@ export default async function (cmd: ModApi): Promise<void> {
         writeLog(
           `PROFILE none inst=${token} captures=${profiler.captures}` +
             ` unavailable=${profiler.unavailable ? 1 : 0}` +
-            ` window_left_ms=${Math.max(0, profiler.until - Date.now())}`,
+            ` armed=${profiler.armed ? 1 : 0}`,
         );
       }
       return;
@@ -502,8 +494,6 @@ export default async function (cmd: ModApi): Promise<void> {
           `PROFILE stop=captured inst=${token} ran_ms=${Date.now() - active.startedAt} ${describeProfile(reply?.profile)}`,
         );
         profiler.captures += 1;
-        // Keep hunting: the freezes recur every few minutes, and a capture is a sighting.
-        profiler.until = Date.now() + PROFILE_SIGHT_ARM_MS;
       }
       // An expiry that found nothing is the normal ending, and this log has a line budget:
       // the stall-time "PROFILE none" line is what reports a window that ran out.
@@ -657,7 +647,7 @@ export default async function (cmd: ModApi): Promise<void> {
           `STALL_RING inst=${token} window_ms=${toMs - fromMs} interval_ms=${reply.intervalMs}` +
             ` samples=${inside.length} max_lag_ms=${lags[0] ?? 0}` +
             ` over_200ms=${lags.filter((value: number) => value > 200).length}` +
-            ` host_block=[${Number(worst?.atEpochMs) - blockedMs}->${Number(worst?.atEpochMs)}]` +
+            ` host_block=[${Math.round(Number(worst?.atEpochMs) - blockedMs)}->${Math.round(Number(worst?.atEpochMs))}]` +
             ` procs=${reply.procs} events=${reply.events}`,
         );
       } catch (error: any) {
@@ -693,9 +683,6 @@ export default async function (cmd: ModApi): Promise<void> {
           writeLog(`${kind} ms=${gap} expected=${PUSH_INTERVAL_MS} inst=${token}${tail}`);
           if (kind === "LOOP_STALL") {
             stalled = { from: started - gap, to: started };
-            // Arm from the sighting: the freeze is live, and the next one arrives long after
-            // any mount would have re-armed a mount-sized window.
-            profiler.until = started + PROFILE_SIGHT_ARM_MS;
             // The block is already over by the time the late timer runs, so whatever the
             // sampler holds is the answer: stop and dump straight away.
             void stopProfiler("captured");
@@ -799,8 +786,11 @@ export default async function (cmd: ModApi): Promise<void> {
        * stopped once the window the newest mount opened has expired. Its cost belongs to the
        * user's process, so it must never be the thing still running an hour later. */
       if (profiler.profiling) {
-        if (Date.now() > profiler.until) {
-          void stopProfiler("expired");
+        if (Date.now() - profiler.profiling.startedAt > PROFILE_ROTATE_MS) {
+          // Rotate, do not retire: the in-memory sample buffer must stay one minute deep even
+          // though the hunt is always on. The discarded window says nothing on purpose - a
+          // rotation is the normal case, and only a capture is news.
+          void stopProfiler("rotated");
         }
       } else if (!profiler.armed && profiler.captures < PROFILE_CAPTURES_MAX && !profiler.unavailable) {
         void armProfiler();

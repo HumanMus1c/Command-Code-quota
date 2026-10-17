@@ -121,6 +121,21 @@ fs.writeFileSync(
     .replace("const CLAIM_RETRY_MS = 10_000;", "const CLAIM_RETRY_MS = 400;")
     .replace("const PUSH_INTERVAL_MS = 2500;", "const PUSH_INTERVAL_MS = 60;"),
 );
+// A fourth copy whose sampler rotates every 300 ms, so "a window that found nothing stays
+// silent" is a claim about a real rotation instead of about a clock the fixture never reaches.
+fs.writeFileSync(
+  path.join(modDir, "index.rot.mts"),
+  shipped
+    .replace("const CLAIM_RETRY_MS = 10_000;", "const CLAIM_RETRY_MS = 400;")
+    .replace("const PUSH_INTERVAL_MS = 2500;", "const PUSH_INTERVAL_MS = 60;")
+    .replace("const PROFILE_ROTATE_MS = 60_000;", "const PROFILE_ROTATE_MS = 300;"),
+);
+if (!fs.readFileSync(path.join(modDir, "index.rot.mts"), "utf8").includes("PROFILE_ROTATE_MS = 300")) {
+  process.stdout.write(`${JSON.stringify({ ok: false, total: 1, passed: 0 })}\nFAIL the fixture cannot shorten PROFILE_ROTATE_MS\n`);
+  process.exitCode = 1;
+  fs.rmSync(work, { recursive: true, force: true });
+  process.exit(1);
+}
 if (!fs.readFileSync(path.join(modDir, "index.fast.mts"), "utf8").includes("CLAIM_RETRY_MS = 400")) {
   process.stdout.write(`${JSON.stringify({ ok: false, total: 1, passed: 0 })}\nFAIL the fixture cannot shorten CLAIM_RETRY_MS\n`);
   process.exitCode = 1;
@@ -448,18 +463,17 @@ await settle(200);
 const blockedUntil = Date.now() + 900;
 while (Date.now() < blockedUntil) { /* hold the event loop, like a blocking host task */ }
 await settle(200);
-const windowMatch = shipped.match(/const PROFILE_WINDOW_MS = ([\d_]+);/);
+const rotateMatch = shipped.match(/const PROFILE_ROTATE_MS = ([\d_]+);/);
 const captureMatch = shipped.match(/const PROFILE_CAPTURES_MAX = ([\d_]+);/);
-const sightMatch = shipped.match(/const PROFILE_SIGHT_ARM_MS = ([\d_]+);/);
-const PROFILE_WINDOW_LIMIT = windowMatch ? Number(windowMatch[1].replace(/_/g, "")) : 0;
+const intervalMatch = shipped.match(/const PROFILE_SAMPLING_US = ([\d_]+);/);
+const ROTATE_MS = rotateMatch ? Number(rotateMatch[1].replace(/_/g, "")) : 0;
 const CAPTURE_BOUND = captureMatch ? Number(captureMatch[1].replace(/_/g, "")) : 0;
-const SIGHT_ARM_WINDOW = sightMatch ? Number(sightMatch[1].replace(/_/g, "")) : 0;
-const PROFILE_WINDOW_LIMIT_OK = PROFILE_WINDOW_LIMIT > 0 && PROFILE_WINDOW_LIMIT <= 120_000;
+const SAMPLING_US = intervalMatch ? Number(intervalMatch[1].replace(/_/g, "")) : 0;
+const ROTATE_OK = ROTATE_MS >= 10_000 && ROTATE_MS <= 180_000;
 const CAPTURE_BOUND_OK = CAPTURE_BOUND >= 1 && CAPTURE_BOUND <= 5;
-/* The freezes came 4-9 minutes after the last mount on 2026-10-17, so a sighting has to arm a
- * window that a *later* freeze can still fall inside - otherwise the leg that names the
- * function never runs, which is exactly what happened at 12:39 / 12:43 / 12:48. */
-const SIGHT_ARM_OK = SIGHT_ARM_WINDOW >= 120_000 && SIGHT_ARM_WINDOW <= 600_000;
+/* 10ms is what keeps an always-on sampler affordable inside somebody else's app; below 5ms the
+ * cost stops being negligible, above 50ms a short freeze would be sampled too thinly to name. */
+const SAMPLING_OK = SAMPLING_US >= 5_000 && SAMPLING_US <= 50_000;
 const stallLines = () => logLines().filter((line) => line.includes("LOOP_STALL ms="));
 check(
   "a blocked main thread is reported as LOOP_STALL",
@@ -503,9 +517,14 @@ check(
   logLines().filter((line) => line.includes("PROFILE")).slice(-1)[0] || "no profile line",
 );
 check(
-  "the profile window is bounded, re-armed by mounts and by sightings",
-  PROFILE_WINDOW_LIMIT_OK && CAPTURE_BOUND_OK && SIGHT_ARM_OK,
-  `window=${PROFILE_WINDOW_LIMIT} captures=${CAPTURE_BOUND} sight_arm=${SIGHT_ARM_WINDOW}`,
+  "the always-on sampler rotates on a bounded window at a bounded rate",
+  ROTATE_OK && CAPTURE_BOUND_OK && SAMPLING_OK,
+  `rotate=${ROTATE_MS} captures=${CAPTURE_BOUND} sampling=${SAMPLING_US}`,
+);
+check(
+  "a window that ends without news stays silent",
+  !logLines().some((line) => line.includes("PROFILE stop=rotated")) && !logLines().some((line) => line.includes("window_left_ms")),
+  logLines().filter((line) => line.includes("PROFILE")).slice(-1)[0] || "no profile line",
 );
 // The per-tick stamp is the async one: it has to keep the claim fresh over many ticks
 // without queueing writes or leaving a temp file behind for each of them.
@@ -567,7 +586,39 @@ check(
   `captured=${logLines().filter((line) => line.includes("PROFILE stop=captured")).length}`,
 );
 
-const sessions = 18; // 5 in phase A, plus the 13 mod hosts opened one by one in phase B
+/* Rotation is the normal ending of a sampling window, and a normal ending must not cost a log
+ * line. This copy rolls the window every 300 ms, so 1.5 s is five real rotations - without it
+ * the silence claim would be about a clock the fixture never reaches. */
+stopAll();
+await settle(100);
+fs.rmSync(lockPath, { force: true });
+const rotBefore = logLines().length;
+await openSession(43434, "index.rot.mts");
+await settle(1500);
+const rotIdle = logLines().slice(rotBefore);
+const blockedAgain = Date.now() + 900;
+while (Date.now() < blockedAgain) { /* freeze the loop, after several windows have rolled by */ }
+await settle(500);
+const rotNew = logLines().slice(rotBefore);
+const rotCapture = rotNew.filter((line) => line.includes("PROFILE stop=captured")).slice(-1)[0] || "";
+const rotRanMs = Number((rotCapture.match(/ran_ms=(\d+)/) || [0, "0"])[1]);
+check(
+  "a rotated window writes no PROFILE line",
+  !rotIdle.some((line) => line.includes("PROFILE")),
+  `lines=${rotIdle.length} :: ${rotIdle.slice(-1)[0] || "silent"}`,
+);
+check(
+  "a freeze that arrives after rotations is still captured",
+  Boolean(rotCapture),
+  rotNew.filter((line) => line.includes("PROFILE")).slice(-1)[0] || "no profile line",
+);
+check(
+  "the capture reads a rolled window, not one that grew without bound",
+  rotRanMs > 0 && rotRanMs <= 1_500,
+  `ran_ms=${rotRanMs}`,
+);
+
+const sessions = 19; // 5 in phase A, plus the 14 mod hosts opened one by one in phase B
 const stalls = stallLines().length;
 /* One stall costs the line it always cost plus at most two explaining lines: the profile it
  * captured (or the loud note that it could not) and the ring it read back. Naming them here

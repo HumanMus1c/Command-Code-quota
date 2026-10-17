@@ -244,17 +244,16 @@ class StallWitnessTests(unittest.TestCase):
         self.assertIn("host_block=[", self.code)
         self.assertIn("worst?.atEpochMs", self.code)
 
-    def test_a_sighting_arms_the_hunt_for_the_next_freeze(self):
-        # Measured 2026-10-17 12:39-12:48: three freezes, all minutes after the last mount,
-        # all writing `PROFILE none … window_left_ms=0`. A mount-sized window cannot cover a
-        # freeze that arrives after the window closes, so the sighting has to arm the hunt.
-        sight = re.search(r"const PROFILE_SIGHT_ARM_MS = ([\d_]+);", self.source)
-        window = re.search(r"const PROFILE_WINDOW_MS = ([\d_]+);", self.source)
-        self.assertIsNotNone(sight, "mod/index.ts no longer declares PROFILE_SIGHT_ARM_MS")
-        self.assertIsNotNone(window, "mod/index.ts no longer declares PROFILE_WINDOW_MS")
-        self.assertGreater(int(sight.group(1).replace("_", "")), int(window.group(1).replace("_", "")))
-        self.assertIn("profiler.until = started + PROFILE_SIGHT_ARM_MS", self.code)
-        self.assertIn("profiler.until = Date.now() + PROFILE_SIGHT_ARM_MS", self.code)
+    def test_the_sampler_stays_open_because_the_freeze_does_not_wait(self):
+        # Two rounds of window-shaped arming each missed the first freeze of every process:
+        # 30 s after a mount (12:39-12:48) then 5 min after a sighting (13:18, which landed
+        # 12.6 minutes into a session with one view). Arming must not depend on a trigger.
+        self.assertNotIn("profiler.until", self.code)
+        self.assertNotIn("PROFILE_WINDOW_MS", self.code)
+        self.assertIn('void stopProfiler("rotated")', self.code)
+        # Rotation is the normal case; only a capture is news, and the log has a line budget.
+        self.assertIn("PROFILE stop=captured inst=", self.code)
+        self.assertNotIn("PROFILE stop=${", self.code)
 
 
     def test_the_profiler_is_bounded_and_always_closed(self):
@@ -270,8 +269,8 @@ class StallWitnessTests(unittest.TestCase):
         self.assertIn("parents.set(", self.code)
         self.assertIn("<=[", self.code)
         for name, low, high in (
-            ("PROFILE_WINDOW_MS", 1_000, 120_000),
-            ("PROFILE_SAMPLING_US", 1_000, 20_000),
+            ("PROFILE_ROTATE_MS", 10_000, 180_000),
+            ("PROFILE_SAMPLING_US", 5_000, 50_000),
             ("PROFILE_CAPTURES_MAX", 1, 5),
         ):
             match = re.search(rf"const {name} = ([\d_]+);", self.source)
