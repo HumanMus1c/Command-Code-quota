@@ -358,8 +358,8 @@ function run(env) {
   return { win, timers, fire, fireHeartbeat, context };
 }
 
-// The context chip is pulled from sessionStats, so a world that counts every metric
-// has to answer the whole bridge - accountOverview alone no longer covers all eleven.
+// The context and per-chat chips are pulled from sessionStats, so a world that counts
+// every metric has to answer the whole bridge - accountOverview alone covers no `ctx`.
 const BRIDGE = (extra) => Object.assign({
   accountOverview: async () => OVERVIEW,
   getAppState: async () => ({ success: true, state: { activeThreadId: "t1" } }),
@@ -375,6 +375,11 @@ function check(name, condition, detail) {
   results.push({ name, ok: Boolean(condition), detail: detail === undefined ? "" : String(detail) });
 }
 const tick = () => new Promise((r) => setTimeout(r, 5));
+
+// The board's metric count, pinned once: DEFAULT_ORDER in app/web/widget.js.
+// Adding a metric is a deliberate act, so every test below derives from this
+// number instead of each carrying its own literal that rots silently.
+const METRICS = 12;
 
 (async () => {
   // ---- 1. mounts directly above the composer, inside its flex column ----
@@ -510,7 +515,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   });
 
   const baseline = metricCount();
-  check("tier: all eleven metrics render when there is room", baseline === 11, `got ${baseline}`);
+  check("tier: every metric renders when there is room", baseline === METRICS, `got ${baseline}`);
 
   midRow.clientWidth = 400;
   PUSH();
@@ -534,7 +539,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     /5h<\/b><em>0\.22\/3/.test(tallHtml) && /月<\/b><em>12\.8\/20/.test(tallHtml),
     tallHtml.slice(0, 140));
 
-  // Wide enough for eleven chips *and* the 12px of slack the tier needs to climb
+  // Wide enough for the whole row *and* the 12px of slack the tier needs to climb
   // back to one line - the context meter made 800px a wrapping width.
   midRow.clientWidth = 900;
   const resizer = resizeObservers.find((o) => o.targets.includes(midWidget));
@@ -576,7 +581,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   agree.win.window.__ccqLayout("cancel");
   await tick();
   check("consistency: editor shows exactly what the board shows at 180px",
-    boardMetrics === editorMetrics && boardMetrics.split(",").length === 11,
+    boardMetrics === editorMetrics && boardMetrics.split(",").length === METRICS,
     `board=${boardMetrics} editor=${editorMetrics}`);
   // Exiting the editor used to leave data-layout="editing" behind, which matches no
   // tier rule: the row fell back to nowrap + overflow hidden and clipped the tail.
@@ -584,7 +589,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
     ["full", "wrapped", "tall"].indexOf(agreeWidget.dataset.layout) >= 0,
     agreeWidget.dataset.layout);
   check("exit editor: the narrow board still shows every metric",
-    agreeRow.children.map((c) => c.attrs["data-metric"]).filter(Boolean).length === 11,
+    agreeRow.children.map((c) => c.attrs["data-metric"]).filter(Boolean).length === METRICS,
     String(agreeRow.children.length));
 
   // ---- 9. dispose leaves nothing behind ----
@@ -696,8 +701,8 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   await tick();
   const edRow = () => edW.shadow.getElementById("row").innerHTML;
   const labels0 = edW.shadow.getElementById("row").children.map((c) => c.label).join(",");
-  check("fixture: all eleven metrics are live before editing",
-    labels0.split(",").filter(Boolean).length === 11, labels0);
+  check("fixture: every metric is live before editing",
+    labels0.split(",").filter(Boolean).length === METRICS, labels0);
   check("edit: closed by default, gear offered",
     edW.dataset.edit === "off" && /data-act="edit"/.test(edRow()) && !/data-act="save"/.test(edRow()));
   ed.win.window.__ccqLayout("edit");
@@ -816,7 +821,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   const rendered = [...gapWidget.shadowRoot.getElementById("row").querySelectorAll(".chip")]
     .map((c) => c.attrs["data-metric"]).filter((id) => id && id !== "waiting");
   check("board: every kept metric is present, dash or not",
-    rendered.length === 11 && rendered.includes("ctx") && rendered.includes("rate"),
+    rendered.length === METRICS && rendered.includes("ctx") && rendered.includes("rate"),
     rendered.join(","));
 
   gap.win.window.__ccqLayout("hide", "avg");
@@ -828,9 +833,9 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   await tick();
   const afterCommit = gap.win.window.__ccqLayout().order;
   check("commit: a hidden metric keeps the slot it had",
-    afterCommit.indexOf("avg") === 10 && afterCommit.length === 11, afterCommit.join(","));
+    afterCommit.indexOf("avg") === METRICS - 1 && afterCommit.length === METRICS, afterCommit.join(","));
   check("commit: the metrics on screen took the committed order",
-    afterCommit.slice(0, 10).join(",") === onBoard.join(","), afterCommit.join(","));
+    afterCommit.slice(0, METRICS - 1).join(",") === onBoard.join(","), afterCommit.join(","));
 
   // ---- host contract: the bridge answers an envelope, and only a visible,
   // unambiguous composer is an anchor (both were proven against the live host) ----
@@ -981,9 +986,37 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   await tick();
   const healed = heal.win.window.__ccqLayout();
   check("storage: a duplicated order entry is read once",
-    healed.order.length === 11 && new Set(healed.order).size === 11, healed.order.join(","));
+    healed.order.length === METRICS && new Set(healed.order).size === METRICS, healed.order.join(","));
   check("storage: a duplicated hidden entry is read once",
     healed.hidden.join(",") === "cache", healed.hidden.join(","));
+
+  // ---- a layout saved before a metric existed must adopt it, not lose it ----
+  // This is the shipping path for every board that already has a saved order: the
+  // user's own slots stay exactly where they put them and the new metric joins at
+  // the tail. Losing it silently would mean a metric nobody can un-hide, and
+  // shuffling the row would read as "the update rearranged my board".
+  const AGED_ORDER = ["month", "five", "week", "ctx", "burn", "cache", "rate",
+                      "requests", "tokens", "cost", "avg"];
+  const agedStore = fakeStorage();
+  agedStore.setItem("command-code-quota-layout-v2",
+    JSON.stringify({ order: AGED_ORDER, hidden: ["cache"] }));
+  const agedWorld = composerDoc("zh-Hans");
+  const aged = run({
+    doc: agedWorld.doc,
+    electronAPI: { accountOverview: async () => ({ success: true, overview: OVERVIEW }) },
+    storage: agedStore,
+  });
+  await aged.fire("timeout");
+  await tick();
+  const agedLayout = aged.win.window.__ccqLayout();
+  check("merge: an older saved layout keeps every slot in the order it saved",
+    agedLayout.order.slice(0, AGED_ORDER.length).join(",") === AGED_ORDER.join(","),
+    agedLayout.order.join(","));
+  check("merge: the metric added after that save joins at the tail",
+    agedLayout.order.length === METRICS && agedLayout.order[METRICS - 1] === "session",
+    agedLayout.order.join(","));
+  check("merge: the hide choice from the saved layout survives the merge",
+    agedLayout.hidden.join(",") === "cache", agedLayout.hidden.join(","));
 
   const commitWorld = composerDoc("zh-Hans");
   const commitRun = run({
@@ -994,18 +1027,20 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   await tick();
   const beforeCommit = commitRun.win.window.__ccqLayout().order.join(",");
   // A row holding week twice and no month: somebody else's write, not a request.
+  // Every other metric is present, so the duplicate is the only thing that can
+  // make this refusal happen - a shorter row would pass for the wrong reason.
   commitRun.win.window.__ccqLayout("commit",
-    ["five", "week", "week", "ctx", "burn", "cache", "rate", "requests", "tokens", "cost", "avg"]);
+    ["five", "week", "week", "ctx", "session", "burn", "cache", "rate", "requests", "tokens", "cost", "avg"]);
   await tick();
   check("commit: a duplicated or missing metric in the row is never baked in",
     commitRun.win.window.__ccqLayout().order.join(",") === beforeCommit,
     commitRun.win.window.__ccqLayout().order.join(","));
   commitRun.win.window.__ccqLayout("commit",
-    ["avg", "cost", "tokens", "requests", "rate", "cache", "burn", "ctx", "month", "week", "five"]);
+    ["avg", "cost", "session", "tokens", "requests", "rate", "cache", "burn", "ctx", "month", "week", "five"]);
   await tick();
   check("commit: a genuine full reorder is still accepted",
     commitRun.win.window.__ccqLayout().order.join(",") ===
-      "avg,cost,tokens,requests,rate,cache,burn,ctx,month,week,five",
+      "avg,cost,session,tokens,requests,rate,cache,burn,ctx,month,week,five",
     commitRun.win.window.__ccqLayout().order.join(","));
 
   // ---- the output pace is sampled from this thread's moving counter ----
@@ -1163,6 +1198,75 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   }
   check("sample: a real burst is published again", isFinite(trickRate()) && trickRate() > 50,
     `${trickRate()} tok/s`);
+
+  // ---- the per-conversation total ----
+  // Same `sessionStats` reply as `ctx`, summed input+output: the same pool the panel's
+  // per-conversation rows add up. The failure this pins is a chip that outlives its
+  // conversation - `state.stats` is dropped when the thread changes, so a leftover here
+  // would print the previous chat's total under this chat's label.
+  const sessWorld = composerDoc("zh-Hans");
+  const SESS = { "t-a": { input: 1200, output: 3400 }, "t-b": { input: 0, output: 0 },
+                "t-c": { input: undefined, output: 700 } };
+  let sessThread = "t-a";
+  let sessBroken = false;
+  const sessRun = run({
+    doc: sessWorld.doc,
+    electronAPI: {
+      accountOverview: async () => ({ success: true, overview: OVERVIEW }),
+      getAppState: async () => ({ success: true, state: { activeThreadId: sessThread } }),
+      sessionStats: async () => (sessBroken ? { success: false, error: "no such session" } : {
+        success: true,
+        stats: {
+          branches: 1, messages: 1, contextUsage: { current: 10, limit: 100 },
+          tokens: { input: SESS[sessThread].input, output: SESS[sessThread].output,
+                    cacheRead: 5, cacheWrite: 6 },
+        },
+      }),
+    },
+  });
+  const sessRow = () => findById(sessWorld.doc.documentElement, "command-code-quota-widget")
+    .shadow.getElementById("row").innerHTML;
+  const sessText = () => {
+    const match = /data-metric="session"><b>([^<]*)<\/b><em>([^<]*)</.exec(sessRow());
+    return match ? { label: match[1], value: match[2] } : null;
+  };
+  const sessPoll = async () => { await sessRun.fire("timeout"); await tick(); };
+  // Null-safe reads: a board that has no such chip must fail these checks, not
+  // abort the driver before the other metrics are tested.
+  const sess = () => sessText() || { label: "(no chip)", value: "(no chip)" };
+  await sessPoll();   // the first cycle only adopts the thread id
+  await sessPoll();
+  check("session: the chip prints this conversation's input+output, in compact form",
+    sessText() && sessText().value === "4.6K", JSON.stringify(sess()));
+  check("session: the label comes from the board's own locale",
+    sessText() && sessText().label === "本对话", sess().label);
+  const tokensText = () => {
+    const match = /data-metric="tokens"><b>[^<]*<\/b><em>([^<]*)</.exec(sessRow());
+    return match ? match[1] : null;
+  };
+  check("session: the two pools stay two pools - the period total is not the chat total",
+    tokensText() === "351.47M" && Boolean(sessText()) && sessText().value !== tokensText(),
+    `tokens=${tokensText()} session=${sess().value}`);
+
+  sessThread = "t-b";
+  await sessPoll();
+  await sessPoll();
+  check("session: a fresh conversation reads its own zero, not the last one's total",
+    sessText() && sessText().value === "0", JSON.stringify(sessText()));
+
+  // A host that stops reporting one of the two counters is the reason this sums
+  // strictly: `0 + output` would print a real-looking total for a chat whose
+  // input is simply unknown (D-2).
+  sessThread = "t-c";
+  await sessPoll();
+  await sessPoll();
+  check("session: one missing counter is a dash, not a total padded with a zero",
+    sessText() && sessText().value === "—", JSON.stringify(sessText()));
+
+  sessBroken = true;
+  await sessPoll();
+  check("session: a sessionStats that stops answering goes to a dash, not a stale total",
+    sessText() && sessText().value === "—", JSON.stringify(sessText()));
 
   // ---- the monthly ceiling must survive the backend being down ----
   // Measured on the user's machine on 2026-10-18 with no service answering: the meter fell

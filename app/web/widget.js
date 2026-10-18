@@ -1,8 +1,9 @@
 /*
  * Command Code Quota widget — a compact usage readout injected above the Command Code
  * composer. Quota, credits and period totals come from the host's own preload
- * bridge (window.electronAPI, whose calls answer an envelope); output speed is sampled
- * here from the thread's own token counter, and the local service may push a better
+ * bridge (window.electronAPI, whose calls answer an envelope); everything about
+ * the conversation on screen - context window, its token total, output speed - comes
+ * from sessionStats for that thread id, and the local service may push a better
  * figure in via __ccqUpdate. No charts: parameters, numbers, and plain
  * progress bars only.
  */
@@ -62,6 +63,7 @@
       cost: "费用",
       average: "均价",
       context: "上下文",
+      session: "本对话",
       consumption: "消耗",
       cacheHit: "命中",
       throughput: "吞吐",
@@ -91,6 +93,7 @@
       cost: "Cost",
       average: "Avg",
       context: "Ctx",
+      session: "Chat",
       consumption: "Burn",
       cacheHit: "Cache",
       throughput: "Rate",
@@ -224,6 +227,7 @@
     { id: "week", label: () => locale().week, meter: true },
     { id: "month", label: () => locale().month, meter: true },
     { id: "ctx", label: () => locale().context },
+    { id: "session", label: () => locale().session },
     { id: "burn", label: () => locale().consumption },
     { id: "cache", label: () => locale().cacheHit },
     { id: "rate", label: () => locale().throughput },
@@ -819,6 +823,16 @@
           // No countdown: a context window has no reset moment, and an empty .cd
           // would be a shed target with nothing to shed.
           chrome("ctx") + "</span>";
+      }
+      case "session": {
+        // What this one conversation has sent and received. Same `sessionStats` reply
+        // as `ctx`, same in+out pool as the panel's per-conversation rows; `tokens`
+        // beside it sums the whole billing period, so the two never agree and are not
+        // meant to. Both counters must be present: a total from one of them would be
+        // a different number wearing this label (D-2).
+        const tokens = (state.stats && state.stats.tokens) || {};
+        const total = number(tokens.input) + number(tokens.output);
+        return isFinite(total) && total >= 0 ? chip("session", L.session, compact(total)) : "";
       }
       case "burn":
         // The host and the service both report credits per hour; the board reads

@@ -157,12 +157,15 @@
       }),
       // Same envelope the host really answers with, so the cache chip is proven
       // on the fixture before it is ever claimed on the host.
+      // Scaled to ONE conversation, not to the account: this reply is what both
+      // `ctx` and `本对话` read, and a fixture that carried the period totals in
+      // here would make the two pools look like the same number on screen.
       // ?pace=1 walks this thread's output counter forward the way a running
       // generation does, so the sampled tok/s can be seen without restarting the
       // host. Left off, every value stays constant - which is what makes the
       // harness able to call any DOM write ghosting.
       sessionStats: (() => {
-        let output = 1141771;
+        let output = 1142;
         const paced = new URLSearchParams(location.search).has("pace");
         return async () => ({
           success: true,
@@ -170,7 +173,7 @@
             branches: 3,
             messages: 41,
             contextUsage: { current: 92000, limit: 256000 },
-            tokens: { input: 350329637, output: paced ? (output += 320) : output, cacheRead: 305786260, cacheWrite: 4102933 },
+            tokens: { input: 350330, output: paced ? (output += 320) : output, cacheRead: 305786, cacheWrite: 4103 },
           },
         });
       })(),
