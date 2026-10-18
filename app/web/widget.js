@@ -70,6 +70,9 @@
       cacheFromTranscriptsToday: "来源：转录重算（今日）",
       cacheFromTranscripts7d: "来源：转录重算（近 7 天）",
       cacheFromThread: "来源：本对话计数器",
+      cacheFromChat: "来源：本对话转录",
+      poolAccount: "账户本期合计，与当前对话无关",
+      poolChat: "只算当前这一个对话",
       throughput: "吞吐",
       remaining: "cr 剩余",
       pendingReset: "待重置",
@@ -104,6 +107,9 @@
       cacheFromTranscriptsToday: "source: recomputed from transcripts (today)",
       cacheFromTranscripts7d: "source: recomputed from transcripts (last 7 days)",
       cacheFromThread: "source: this conversation's counters",
+      cacheFromChat: "source: this conversation's transcript",
+      poolAccount: "account total for this period, not this chat",
+      poolChat: "this conversation only",
       throughput: "Rate",
       remaining: "cr left",
       pendingReset: "reset pending",
@@ -868,7 +874,7 @@
         if (total === 0 && !isFinite(recorded) && isFinite(messages) && messages > 0) {
           return "";
         }
-        return chip("session", L.session, compact(total));
+        return chip("session", L.session, compact(total), "", L.poolChat);
       }
       case "burn":
         // The host and the service both report credits per hour; the board reads
@@ -878,6 +884,15 @@
               burn.verdict === "before_reset" ? "bad" : "")
           : "";
       case "cache": {
+        // Per conversation first. A share that never moves when the chat changes is not
+        // measuring the chat, and this row is the same formula over this conversation's own
+        // cached and uncached prompt tokens. The account-wide share is the fallback, and the
+        // tooltip always says which of the two is on screen (D-12).
+        const row = conversationRow(pushed, state.threadId);
+        const own = row ? cacheShare(number(row.cache_read), number(row.input)) : NaN;
+        if (isFinite(own)) {
+          return chip("cache", L.cacheHit, `${own.toFixed(1)}%`, "", L.cacheFromChat);
+        }
         if (!isFinite(rates.hit_rate_pct)) {
           return "";
         }
@@ -900,13 +915,13 @@
           ? chip("rate", L.throughput, `${rates.tokens_per_sec.toFixed(1)} tok/s`)
           : "";
       case "requests":
-        return host && isFinite(host.requests) ? chip("requests", L.requests, compact(host.requests)) : "";
+        return host && isFinite(host.requests) ? chip("requests", L.requests, compact(host.requests), "", L.poolAccount) : "";
       case "tokens":
-        return host && isFinite(host.tokens) ? chip("tokens", L.tokens, compact(host.tokens)) : "";
+        return host && isFinite(host.tokens) ? chip("tokens", L.tokens, compact(host.tokens), "", L.poolAccount) : "";
       case "cost":
-        return host && isFinite(host.cost) ? chip("cost", L.cost, money(host.cost)) : "";
+        return host && isFinite(host.cost) ? chip("cost", L.cost, money(host.cost), "", L.poolAccount) : "";
       case "avg":
-        return host && isFinite(host.average) ? chip("avg", L.average, money(host.average)) : "";
+        return host && isFinite(host.average) ? chip("avg", L.average, money(host.average), "", L.poolAccount) : "";
       default:
         return "";
     }
@@ -1894,17 +1909,19 @@
     });
   }
 
+  function cacheShare(read, input) {
+    if (!isFinite(read) || !isFinite(input) || read + input <= 0) {
+      return NaN;  // absence is not zero (D-2)
+    }
+    return (read / (read + input)) * 100;
+  }
+
   function cacheHit(stats) {
     const tokens = stats && stats.tokens;
     if (!tokens) {
       return NaN;
     }
-    const read = Number(tokens.cacheRead);
-    const input = Number(tokens.input);
-    if (!isFinite(read) || !isFinite(input) || read + input <= 0) {
-      return NaN;  // absence is not zero (D-2)
-    }
-    return (read / (read + input)) * 100;
+    return cacheShare(Number(tokens.cacheRead), Number(tokens.input));
   }
 
   /* used and cap must come from the SAME pool: the service's plan quota

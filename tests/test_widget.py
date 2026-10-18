@@ -1048,11 +1048,12 @@ const METRICS = 12;
   // the number is recomputed from the transcripts, and just after midnight that fallback
   // widens to a week. Same label, three different windows - so the window has to be said.
   const cacheWorld = composerDoc("zh-Hans");
+  let cacheThread = "t-cache";
   const cacheRun = run({
     doc: cacheWorld.doc,
     electronAPI: {
       accountOverview: async () => ({ success: true, overview: OVERVIEW }),
-      getAppState: async () => ({ success: true, state: { activeThreadId: "t-cache" } }),
+      getAppState: async () => ({ success: true, state: { activeThreadId: cacheThread } }),
       sessionStats: async () => ({
         success: true,
         stats: {
@@ -1069,13 +1070,51 @@ const METRICS = 12;
       .exec(html);
     return seg ? { title: seg[1] || "", value: seg[2], html } : null;
   };
-  const pushCache = (rates) => cacheRun.win.window.__ccqUpdate({
+  const pushCache = (rates, conversations) => cacheRun.win.window.__ccqUpdate({
     version: VERSION, server_time: Date.now(), rates, projections: {},
+    conversations: conversations || {},
   });
-  await cacheRun.fire("timeout");   // the first cycle only adopts the thread id
+  const cachePoll = async () => { await cacheRun.fire("timeout"); await tick(); };
+  await cachePoll();   // the first cycle only adopts the thread id
+  await cachePoll();
+
+  // ---- the share is computed over THIS conversation's own halves ----
+  // Reported by the user as "切来切去都一样": the account share is one number for the whole
+  // billing period, so on an api-key machine every chat showed it. The row now carries
+  // cache_read and input per conversation, and the chip prefers them.
+  pushCache({ hit_rate_pct: 49.2, cache_basis: "transcripts", cache_window: "7d" }, {
+    "t-cache": { tokens: 5000, requests: 3, cache_read: 1800, input: 200 },
+    "t-other": { tokens: 9000, requests: 7, cache_read: 100, input: 900 },
+  });
   await tick();
-  await cacheRun.fire("timeout");
+  check("cache: this conversation's own share beats the account-wide one",
+    cacheChip() && cacheChip().value === "90.0%" && /本对话转录/.test(cacheChip().title),
+    JSON.stringify(cacheChip() && { v: cacheChip().value, t: cacheChip().title }));
+  cacheThread = "t-other";
+  await cachePoll();
+  await cachePoll();
   await tick();
+  check("cache: switching conversations switches the reading",
+    cacheChip() && cacheChip().value === "10.0%",
+    JSON.stringify(cacheChip() && cacheChip().value));
+
+  // A row without both halves must not invent a share, and must not keep the previous
+  // chat's either - it falls back to the account number, labelled as such.
+  cacheThread = "t-third";
+  await cachePoll();
+  await cachePoll();
+  pushCache({ hit_rate_pct: 49.2, cache_basis: "transcripts", cache_window: "today" }, {
+    "t-cache": { tokens: 5000, requests: 3, cache_read: 1800, input: 200 },
+  });
+  await tick();
+  check("cache: an unknown conversation falls back to the account share, and says so",
+    cacheChip() && cacheChip().value === "49.2%" && /今日/.test(cacheChip().title),
+    JSON.stringify(cacheChip() && { v: cacheChip().value, t: cacheChip().title }));
+  cacheThread = "t-cache";
+  await cachePoll();
+  await cachePoll();
+  await tick();
+
   pushCache({ hit_rate_pct: 49.2, cache_basis: "transcripts", cache_window: "7d" });
   await tick();
   check("cache: a recomputed share says so, and says which window it covers",

@@ -264,7 +264,20 @@ class ConversationServiceTestCase(unittest.TestCase):
         self.service.scan_conversations(force=True)
         digest = self.service.conversation_digest()
         self.assertEqual(list(digest), ["s1"])
-        self.assertEqual(digest["s1"], {"tokens": 4400, "requests": 2})
+        self.assertEqual(digest["s1"], {"tokens": 4400, "requests": 2, "cache_read": 0, "input": 4000})
+
+    def test_a_row_carries_both_halves_of_its_own_cache_share(self) -> None:
+        # The cache chip recomputes per conversation, so the row must ship the two counts
+        # rather than a pre-divided ratio - a ratio could not be reconciled with the
+        # account-wide number, and the two are meant to be the same formula over two pools.
+        (self.project / "s-cache.jsonl").write_text(
+            usage("2026-10-18T03:00:00Z", model="m/x", out=10, inp=200, cache_read=1800) + "\n",
+            encoding="utf-8",
+        )
+        self.service.scan_conversations(force=True)
+        row = self.service.conversation_digest()["s-cache"]
+        self.assertEqual((row["cache_read"], row["input"]), (1800, 200))
+        self.assertAlmostEqual(row["cache_read"] / (row["cache_read"] + row["input"]) * 100, 90.0, places=2)
 
     def test_the_digest_carries_numbers_only_and_stays_inside_its_bound(self) -> None:
         for index in range(6):
@@ -277,7 +290,7 @@ class ConversationServiceTestCase(unittest.TestCase):
         # The bound is real: this map is serialised into a host-side script call on every push.
         self.assertEqual(len(digest), 3, "only the newest conversations travel")
         for row in digest.values():
-            self.assertEqual(set(row), {"tokens", "requests"})
+            self.assertEqual(set(row), {"tokens", "requests", "cache_read", "input"})
         self.assertEqual(max(row["tokens"] for row in digest.values()), 115)
         # A model name, a project slug or any message text here would be host data leaving the
         # database and entering a page this plugin does not own (spec D-5).

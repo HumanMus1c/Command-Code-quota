@@ -1304,6 +1304,11 @@ class QuotaService:
             digest[session_id] = {
                 "tokens": int(row.get("tokens_in") or 0) + int(row.get("tokens_out") or 0),
                 "requests": int(row.get("requests") or 0),
+                # The two halves of the cache share, not the ratio: a chip that switches
+                # conversations has to recompute over this row, and a pre-divided number
+                # could not be reconciled with the account-wide one.
+                "cache_read": int(row.get("cache_read") or 0),
+                "input": int(row.get("tokens_in") or 0),
             }
         return digest
 
