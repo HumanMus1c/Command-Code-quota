@@ -1,0 +1,551 @@
+"""Land the two cells that only a real turn can land, in one isolated host instance.
+
+Cell 1 (M-4, the local usage writer): `rates.tokens_per_sec` needs a real streaming
+duration, and the only thing that measures it is our carrier watching `model_request_end`
+inside the host. No fixture can substitute - the whole point is a duration we do not invent.
+
+Cell 2 (the `本对话` premise): the chip reads `sessionStats.tokens`, whose semantics were
+inferred from a fixture we wrote ourselves. The transcript side (`conversation_usage`) is
+the authority for "what did this conversation cost", so the two are compared for one and
+the same session id.
+
+The user's own window is never touched: this starts a second instance with its own
+--user-data-dir (the app makes no setPath call, and requestSingleInstanceLock keys on the
+profile directory), gives *that* instance a debugging port, and drives it over CDP.
+
+Unavoidable side effect, stated up front: the turn creates a real conversation under
+~/.commandcode/projects/, so it appears in the sidebar. The prompt is the one given by
+--prompt, kept tiny.
+
+    python tools/verify_usage_landing.py
+    python tools/verify_usage_landing.py --prompt "reply with the single word OK"
+
+Everything the run observes is printed as ASCII; identifiers are truncated, because host
+identifiers must not end up in artifacts (spec D-5). The temp profile and the instance
+process tree are removed on the way out, including on failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import atexit
+import json
+import os
+import shutil
+import subprocess  # noqa: S404 - the harness launches the host it measures
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from app.watchdog import runtime_dir  # noqa: E402
+from host_cdp import (  # noqa: E402
+    CdpConnection,
+    InjectError,
+    commandcode_profile_dir,
+    devtools_port,
+    discover_targets,
+    find_host_exe,
+)
+from isolate_host_freeze import (  # noqa: E402
+    NEW_CHAT_PATTERN,
+    SEED_IGNORE,
+    find_label,
+    kill_tree,
+)
+
+PORT = 18927
+TEXTAREA_WAIT = 30.0
+
+# Only field names and numbers are read out of the page. A session id is an identifier, so
+# it is never printed in full and never written anywhere.
+PAGE_JS = r"""
+(async () => {
+  const api = window.electronAPI || {};
+  const out = { bridge: Boolean(api.sessionStats) };
+  try {
+    const reply = await api.getAppState();
+    const state = (reply && reply.state) || {};
+    const id = state.activeThreadId || null;
+    out.thread = id ? String(id).slice(0, 8) : null;
+    out.model = state.model || null;
+    const thread = (state.threads || []).find((row) => row.id === id) || {};
+    out.messages = Array.isArray(thread.messages) ? thread.messages.length : null;
+    if (id && api.sessionStats) {
+      const stats = await api.sessionStats(id);
+      out.envelope = stats && Object.keys(stats).join(",");
+      out.stats = (stats && stats.stats) || null;
+      out.error = (stats && stats.error) || null;
+    }
+  } catch (error) { out.failed = String(error); }
+  const host = document.getElementById("command-code-quota-widget");
+  const root = host && host.shadowRoot;
+  const cell = root && root.querySelector("[data-metric=session] em");
+  out.chip = cell ? cell.textContent : null;
+  out.probe = window.__ccqProbe ? window.__ccqProbe().session : "no-probe";
+  return JSON.stringify(out);
+})()
+"""
+
+# The heaviest conversation on disk is the one worth opening - it is the case the user
+# complained about, and the host's resume path has to prove itself on a real transcript.
+# Only the session id crosses into the page: the title is read there, used there, and never
+# carried out, because a title is derived from the user's own prompt (spec D-5).
+OPEN_BY_ID_JS = r"""
+(async () => {
+  const want = %s;
+  const api = window.electronAPI || {};
+  let title = null;
+  let indexed = 0;
+  try {
+    const list = await api.threadIndexList();
+    const rows = (list && list.threads) || [];
+    indexed = rows.length;
+    const found = rows.find((row) => String(row.id || "") === want);
+    if (!found) {
+      return JSON.stringify({ clicked: false, reason: "not in the thread index", indexed });
+    }
+    title = String(found.title || "").trim();
+  } catch (error) {
+    return JSON.stringify({ clicked: false, reason: "index read failed: " + error });
+  }
+  if (!title) {
+    return JSON.stringify({ clicked: false, reason: "indexed thread has no title", indexed });
+  }
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const nodes = [...document.querySelectorAll("*")].filter((n) => {
+      const text = (n.textContent || "").trim();
+      return text && text.startsWith(title) && text.length <= title.length + 24;
+    });
+    if (nodes.length) {
+      const hit = nodes[nodes.length - 1];
+      for (const type of ["mousedown", "mouseup", "click"]) {
+        hit.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+      }
+      return JSON.stringify({ clicked: true, tag: hit.tagName, attempt, indexed });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  return JSON.stringify({ clicked: false, reason: "row never painted", indexed });
+})()
+"""
+
+FOCUS_JS = r"""
+(() => {
+  const ta = document.querySelector('textarea[rows="1"]') || document.querySelector("textarea");
+  if (!ta) {
+    return JSON.stringify({ ok: false, textareas: document.querySelectorAll("textarea").length });
+  }
+  ta.focus();
+  return JSON.stringify({ ok: true, value: String(ta.value || "").length });
+})()
+"""
+
+
+def api(path: str, *, body: dict | None = None, timeout: float = 8.0) -> dict:
+    request = urllib.request.Request(  # noqa: S310 - loopback only, no redirects followed
+        f"http://127.0.0.1:{PORT}{path}",
+        data=None if body is None else json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST" if body is not None else "GET",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+        return json.loads(response.read().decode("utf-8", errors="replace"))
+
+
+def compact(value: float) -> str:
+    """The widget's own `compact()` form, so the expected chip text is derived, not guessed."""
+    magnitude = abs(value)
+    if magnitude >= 1e9:
+        return f"{value / 1e9:.2f}B"
+    if magnitude >= 1e6:
+        return f"{value / 1e6:.2f}M"
+    if magnitude >= 1e3:
+        return f"{value / 1e3:.1f}K"
+    return str(round(value))
+
+
+def transcript_row(prefix: str) -> dict:
+    """The authority for "what did this conversation cost": the table built from the host's own
+    transcripts. The host's in-page counter is what is being checked against it, so the two
+    must not share a code path - this reads files, the chip reads the bridge."""
+    if not prefix:
+        return {}
+    try:
+        # The route takes no body - forcing is what POST means here, and the scan is
+        # incremental, so this only re-reads the transcript that just changed.
+        api("/api/conversations/scan", body={}, timeout=90.0)
+        rows = (api("/api/conversations?limit=200", timeout=30.0).get("conversations") or [])
+    except (OSError, urllib.error.URLError, ValueError) as exc:
+        print(f"conversations scan failed: {exc}")
+        return {}
+    hits = [row for row in rows if str(row.get("session_id", "")).startswith(prefix)]
+    return hits[0] if hits else {}
+
+
+def heaviest_row(exclude_prefix: str = "") -> dict:
+    """The biggest conversation the transcript side knows about, i.e. the row worth reopening."""
+    try:
+        rows = (api("/api/conversations?limit=200", timeout=30.0).get("conversations") or [])
+    except (OSError, urllib.error.URLError, ValueError) as exc:
+        print(f"conversations read failed: {exc}")
+        return {}
+    ranked = sorted(
+        (row for row in rows if not str(row.get("session_id", "")).startswith(exclude_prefix)),
+        key=lambda row: -int(row.get("tokens_in") or 0) - int(row.get("tokens_out") or 0),
+    )
+    return ranked[0] if ranked else {}
+
+
+def snapshot() -> dict:
+    live = api("/api/live")
+    rates = live.get("rates") or {}
+    records = api("/api/usage/records?range=today&page_size=1")
+    row = (records.get("records") or [{}])[0]
+    return {
+        "records_total": int(records.get("total") or 0),
+        "basis": rates.get("basis"),
+        "tokens_per_sec": rates.get("tokens_per_sec"),
+        "requests": rates.get("requests"),
+        "newest_entry_type": row.get("entry_type"),
+        "newest_duration_ms": row.get("duration_ms"),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prompt", default="CCQ self-check: reply with the single word OK",
+                        help="text typed into the composer")
+    parser.add_argument("--turn-timeout", type=float, default=150.0,
+                        help="seconds to wait for the carrier's row to land")
+    parser.add_argument("--settle", type=float, default=40.0,
+                        help="seconds to watch the chip converge after the host counter moves")
+    parser.add_argument("--reopen", action=argparse.BooleanOptionalAction, default=True,
+                        help="also click into an existing conversation and compare its totals")
+    parser.add_argument("--send", action=argparse.BooleanOptionalAction, default=True,
+                        help="send a turn (needs the model); --no-send only reads an existing chat")
+    parser.add_argument("--boot", type=float, default=90.0)
+    parser.add_argument("--ready", type=float, default=75.0)
+    parser.add_argument("--keep", action="store_true",
+                        help="leave the instance running (its tree is still reaped on exit)")
+    args = parser.parse_args()
+
+    try:
+        before = snapshot()
+    except (OSError, urllib.error.URLError, ValueError) as exc:
+        print(f"SERVICE NOT ANSWERING on {PORT}: {exc}")
+        print("start it first:  python entry.py --serve --port 18927")
+        return 2
+    print(f"before: {json.dumps(before)}")
+
+    exe = find_host_exe()
+    if not exe:
+        print("HOST EXE NOT FOUND - cannot launch an isolated instance")
+        return 2
+
+    temp = Path(os.environ.get("TEMP", "/tmp"))
+    profile = temp / "ccq-usage-landing"
+    scratch = temp / "ccq-usage-landing-artifacts"
+    shutil.rmtree(profile, ignore_errors=True)
+    shutil.rmtree(scratch, ignore_errors=True)
+    profile.mkdir(parents=True, exist_ok=True)
+    scratch.mkdir(parents=True, exist_ok=True)
+
+    source = commandcode_profile_dir()
+    if source.exists():
+        # A copy of the user's profile is what makes the instance land on a real project and
+        # a priced model; caches, locks and the inherited port file are skipped.
+        shutil.copytree(source, profile, ignore=shutil.ignore_patterns(*SEED_IGNORE), dirs_exist_ok=True)
+        print(f"seeded profile from {source} (caches, locks, port file skipped)")
+
+    env = dict(os.environ)
+    for name in list(env):
+        if name.startswith(("CMD_", "CC_")) or name == "COMMANDCODE_DESKTOP_PERF":
+            env.pop(name)  # a plain launch: no inherited flags, no observer effect from the perf ring
+
+    modlog = runtime_dir() / "mod.log"
+    modlog_offset = modlog.stat().st_size if modlog.exists() else 0
+
+    process = subprocess.Popen(  # noqa: S603 - the host we are verifying, literal path
+        [exe, f"--user-data-dir={profile}", "--remote-debugging-port=0",
+         "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check"],
+        env=env,
+    )
+    torn_down = {"done": False}
+
+    def teardown() -> None:
+        if torn_down["done"]:
+            return
+        torn_down["done"] = True
+        kill_tree(process.pid)
+        # The instance holds LevelDB files in the profile; a delete issued in the same instant
+        # as the kill leaves the directory behind, and a leftover copy of the user's profile in
+        # TEMP is exactly the kind of trace this harness is not allowed to leave.
+        for _ in range(10):
+            shutil.rmtree(profile, ignore_errors=True)
+            shutil.rmtree(scratch, ignore_errors=True)
+            if not profile.exists() and not scratch.exists():
+                break
+            time.sleep(0.5)
+        print(f"teardown: process alive={process.poll() is None}, "
+              f"profile exists={profile.exists()}, scratch exists={scratch.exists()}")
+
+    atexit.register(teardown)
+
+    port = 0
+    deadline = time.time() + args.boot
+    while time.time() < deadline:
+        port = devtools_port(profile) or 0
+        if port:
+            break
+        if process.poll() is not None:
+            print(f"INSTANCE EXITED EARLY with code {process.returncode}")
+            return 2
+        time.sleep(0.5)
+    if not port:
+        print(f"NO DEBUG PORT after {args.boot:.0f}s")
+        return 2
+
+    pages: list = []
+    target_deadline = time.time() + 40.0
+    while time.time() < target_deadline and not pages:
+        try:
+            pages = [row for row in discover_targets(port)
+                     if row.ws_url.startswith(f"ws://127.0.0.1:{port}/")]
+        except InjectError:
+            pages = []
+        if not pages:
+            time.sleep(0.5)
+    if not pages:
+        print("NO PAGE TARGET - the window never came up")
+        return 2
+
+    # The first target is not always the workspace. A second instance can come up on a
+    # pre-workspace document (title `index.html`) that has no composer at all: nothing is
+    # mounted there, nothing is clickable, and every measurement would read as "no board".
+    opened: list = []
+    counts: list = []
+    for row in pages:
+        try:
+            candidate = CdpConnection(row.ws_url, timeout=120.0)
+        except InjectError as exc:
+            print(f"  attach {row.title!r} failed: {exc}")
+            continue
+        opened.append(candidate)
+        try:
+            count = int(candidate.call("Runtime.evaluate", {
+                "expression": "document.querySelectorAll('.cc-composer').length",
+                "returnByValue": True,
+            }).get("result", {}).get("value") or 0)
+        except (InjectError, TypeError, ValueError):
+            count = 0
+        counts.append(count)
+        print(f"  target {row.title!r} url={row.url[:60]} composer={count}")
+    if not opened:
+        print("NO ATTACHABLE PAGE")
+        return 2
+    # A composer may not exist yet even on the right document, so only prefer a page that
+    # reports one when another page exists to prefer it over.
+    connection = opened[counts.index(max(counts))] if max(counts) else opened[0]
+    for extra in opened:
+        if extra is not connection:
+            try:
+                extra.close()
+            except Exception:  # noqa: BLE001 - an uncloseable spare must not fail the run
+                pass
+    print(f"instance pid={process.pid} port={port} pages={len(opened)}")
+
+    def evaluate(expression: str):
+        return connection.call("Runtime.evaluate", {"expression": expression, "returnByValue": True})
+
+    def evaluate_async(expression: str):
+        return connection.call(
+            "Runtime.evaluate",
+            {"expression": expression, "returnByValue": True, "awaitPromise": True},
+        )
+
+    def page_state() -> dict:
+        try:
+            return json.loads(str(evaluate_async(PAGE_JS).get("result", {}).get("value", "{}")))
+        except (InjectError, TypeError, ValueError):
+            return {}
+
+    def send(text: str) -> str:
+        """Type through the Input domain and press Enter: the same trusted gesture the user makes.
+
+        Setting `textarea.value` and dispatching a synthetic input event is NOT the same
+        gesture - React owns that field, and a synthetic event can paint a value the send
+        handler never reads, which would look like "the host ignored my message".
+        """
+        deadline_at = time.time() + TEXTAREA_WAIT
+        focused = {}
+        while time.time() < deadline_at:
+            try:
+                focused = json.loads(str(evaluate(FOCUS_JS).get("result", {}).get("value", "{}")))
+            except (InjectError, TypeError, ValueError):
+                focused = {}
+            if focused.get("ok"):
+                break
+            time.sleep(0.5)
+        if not focused.get("ok"):
+            return f"NO TEXTAREA ({focused.get('textareas')})"
+        connection.call("Input.insertText", {"text": text})
+        for event in ("keyDown", "keyUp"):
+            connection.call("Input.dispatchKeyEvent", {
+                "type": event, "key": "Enter", "code": "Enter",
+                "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13,
+                "text": "\r" if event == "keyDown" else "",
+            })
+        return "sent"
+
+    def reopen(row: dict) -> dict:
+        """Click into a conversation the host has never opened in this process, then read what
+        the bridge and the board say about it. This is the user's complaint path: click into an
+        old chat and see numbers, not dashes."""
+        session_id = str(row.get("session_id") or "")
+        expected = int(row.get("tokens_in") or 0) + int(row.get("tokens_out") or 0)
+        try:
+            # awaitPromise is not optional here: this expression returns a Promise, and a plain
+            # evaluate hands back the handle, which reads as an empty object (bit me on the CDP
+            # leg already - `WidgetInjector.evaluate()` had the same hard-coded false).
+            reply = evaluate_async(OPEN_BY_ID_JS % json.dumps(session_id))
+            value = (reply or {}).get("result", {}).get("value")
+            if value is None:
+                print(f"reopen[{session_id[:8]}]: no value back - {json.dumps(reply)[:300]}")
+                return {"ok": False, "reason": "evaluate returned no value"}
+            hit = json.loads(str(value))
+        except (InjectError, TypeError, ValueError) as exc:
+            hit = {"clicked": False, "reason": f"evaluate failed: {exc}"}
+        print(f"reopen[{session_id[:8]}]: {json.dumps(hit)} expected transcript total={expected}")
+        if not hit.get("clicked"):
+            return {"ok": False, "reason": str(hit.get("reason"))}
+        switched: dict = {}
+        deadline_at = time.time() + 45.0
+        while time.time() < deadline_at:
+            time.sleep(2.0)
+            switched = page_state()
+            if switched.get("thread") == session_id[:8]:
+                break
+        again = switched.get("stats") or {}
+        counters = again.get("tokens") or {}
+        total = int(counters.get("input") or 0) + int(counters.get("output") or 0)
+        seen = [switched.get("chip")]
+        deadline_at = time.time() + args.settle
+        while time.time() < deadline_at:
+            time.sleep(2.0)
+            value = page_state().get("chip")
+            if value != seen[-1]:
+                seen.append(value)
+                if value not in (None, "", "0", "—"):
+                    break
+        ok = bool(expected) and total == expected and bool(seen) and seen[-1] == compact(expected)
+        print(f"resumed[{session_id[:8]}]: thread={switched.get('thread')} chip={seen} host={total} "
+              f"transcript={expected} requests={row.get('requests')} error={switched.get('error')} "
+              f"stats={json.dumps(again)[:180]}")
+        return {"ok": ok, "total": total, "expected": expected, "seen": seen}
+
+    outcome = 1
+    try:
+        evaluate("1")
+        after = before
+        if args.send:
+            clicked, state = find_label(evaluate, NEW_CHAT_PATTERN, args.ready, click=True)
+            if not clicked:
+                print(f"NO NEW-CHAT CONTROL after {args.ready:.0f}s; labels: {state.get('labels')}")
+                return 3
+            print(f"clicked {clicked!r}; before sending: {json.dumps(page_state())[:260]}")
+            time.sleep(2.0)
+            print(f"send -> {send(args.prompt)}")
+
+            polls = 0
+            deadline = time.time() + args.turn_timeout
+            while time.time() < deadline:
+                time.sleep(3.0)
+                polls += 1
+                now = snapshot()
+                if now["records_total"] > before["records_total"]:
+                    after = now
+                    break
+                if polls % 5 == 0:
+                    print(f"  waiting... {json.dumps(now)}")
+        else:
+            print("no turn sent: only the resumed-conversation path is being measured")
+
+        print(f"after : {json.dumps(after)}")
+
+        page = page_state()
+        print(f"page  : {json.dumps(page)[:420]}")
+
+        checks: list = []
+        if args.send:
+            stats = page.get("stats") or {}
+            tokens = stats.get("tokens") or {}
+            host_total = (tokens.get("input") or 0) + (tokens.get("output") or 0)
+            row = transcript_row(str(page.get("thread") or ""))
+            transcript_total = int(row.get("tokens_in") or 0) + int(row.get("tokens_out") or 0)
+            print(f"compare: host sessionStats={host_total} chip={page.get('chip')!r} "
+                  f"transcript={transcript_total} requests={row.get('requests')}")
+            checks.append(("live chat is one pool with the transcript",
+                           bool(host_total) and host_total == transcript_total))
+
+            # A chip painted `0` or a dash here is not a wrong reading: the board is a poll, and a
+            # brand-new conversation genuinely has spent nothing until its first call lands. Watch
+            # it converge, so "one cycle behind" can be told apart from "stuck".
+            seen = [page.get("chip")]
+            settle_deadline = time.time() + args.settle
+            while time.time() < settle_deadline:
+                time.sleep(2.0)
+                value = page_state().get("chip")
+                if value != seen[-1]:
+                    seen.append(value)
+                    if value not in (None, "", "0", "—"):
+                        break
+            print(f"chip converged: {seen} expected={compact(host_total)!r}")
+            checks.append(("the chip catches up to the host counter",
+                           bool(seen) and seen[-1] == compact(host_total)))
+
+        if args.reopen:
+            target_row = heaviest_row(exclude_prefix=str(page.get("thread") or ""))
+            if not target_row:
+                print("reopen: the transcript side has no other conversation to open")
+            else:
+                result = reopen(target_row)
+                if result.get("reason"):
+                    print(f"reopen blocked: {result['reason']}")
+                checks.append(("a reopened conversation replays its own transcript total",
+                               bool(result.get("ok"))))
+
+        if modlog.exists():
+            with modlog.open("r", encoding="utf-8", errors="replace") as handle:
+                handle.seek(modlog_offset)
+                tail = handle.read()
+            usage = [line for line in tail.splitlines() if "USAGE" in line]
+            print(f"mod.log USAGE lines ({len(usage)}):")
+            for line in usage[-6:]:
+                print(f"    {line[:190]}")
+
+        basis = after.get("basis")
+        ok_landing = basis not in (None, "none") and after.get("records_total", 0) > before["records_total"]
+        if args.send:
+            checks.insert(0, ("a row of usage_records landed from the carrier",
+                              ok_landing and after.get("newest_entry_type") == "mod"))
+        else:
+            print(f"not re-sent: the table already holds {after.get('records_total')} "
+                  f"row(s) today with basis={basis}")
+        print()
+        for name, passed in checks:
+            print(f"VERDICT {name}: {'PASS' if passed else 'FAIL'}")
+        outcome = 0 if checks and all(passed for _, passed in checks) else 1
+    finally:
+        connection.close()
+        if not args.keep:
+            teardown()
+    return outcome
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

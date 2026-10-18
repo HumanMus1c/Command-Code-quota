@@ -217,11 +217,19 @@
   ② `0/0` 是**真读数**不是缺席，照常显示 `0`（把 `>= 0` 改成 `> 0` 同样被抓）；
   ③ `Rate` **不许**用本对话的历史均值填（用户 2026-10-18 明确选"保持活窗口"）——转录里相邻
   记录的时间差含工具执行时间，摊出来的"速度"是个位数 tok/s，那是假的。
-  ⚠ **尚未真机证实的前提**：`sessionStats.tokens` 到底是**本会话累计**，还是宿主从别处（账期
-  聚合）继承的计数。夹具与预览页里这两个数都是我们自己写的，证不了语义。核对办法（一次真实
-  调用即可判定）：在同一会话里对比 `本对话` 与面板 `conversation_usage` 该行的
-  `tokens_in + tokens_out`（转录侧是权威）——若两者差出一个账期量级，前提不成立，这颗必须撤，
-  而不是改标签继续挂着。
+  ⚠ **那条前提已被真机否证（2026-10-18，隔离实例 CDP 实测，`tools/verify_usage_landing.py --no-send`）**：
+  `sessionStats.tokens` **不是**整场对话的历史累计，而是**本进程看见的那几次调用**的累计。点开一个
+  转录侧 1326 次调用 / `642,332,836` token 的老对话，宿主同一份应答给的是
+  `tokens{input:0,output:0,cacheRead:0,cacheWrite:0}` 而 `messages:261`、`contextUsage` 是真值——
+  它确实把会话恢复起来了，只是那份 per-session 计数器没被补上。宿主本该补（`out/main/index.js:13926`：
+  `resumeState && !sessionUsage.has(id)` ⇒ 逐条把转录里的 `usage` 加进 totals），但整段包在 `catch {}` 里
+  **静默失败**。⇒ 读数条当时画了个 `0`，正是 D-2 禁止的假零，而且落在用户抱怨的那条路径上。
+  **处置**：胶囊加一条可信度守卫（`total === 0 && messages > 0` ⇒ 破折号），夹具 `t-d` 钉住，
+  三个变异各只打红一条（删守卫 / 空对话也判假零 / 不看 messages 有无内容）。
+  **同一进程内**产生的数字仍与转录侧逐位相等（三次实测 23862=23862、23859=23859、23838=23838，
+  胶囊都在下一个轮询周期从破折号追上 `23.9K`）⇒ "本场对话在本次进程里花了多少"是真数；
+  **"这一整场对话历史上花了多少"必须换源**（转录侧 `conversation_usage` 已有权威值），
+  那要给载体加一条腿：重启宿主 + 重启服务 + 升版本，属待用户拍板项，不是本轮既成事实。
 - **D-8 诊断自述按账号隔离且不猜测**：`probe.json` 一类自述写入
   `%LOCALAPPDATA%\CommandCodeQuota\<accountHash>\`，哈希 = `sha256(userId)` 前 12 位。哈希隔离
   **不等于匿名化**（同哈希可跨文件关联，不许在 README 里写成隐私声明）；确认不了当前账号时**不猜、不写、
@@ -971,6 +979,36 @@
 - **还是没证的那格**：`sessionStats.tokens` 是不是**本会话累计**。核对办法写在 D-13——同一会话里
   拿这颗胶囊跟面板 `conversation_usage` 那行的 `tokens_in+tokens_out` 比（转录侧是权威）。
   差出一个量级就撤胶囊，不许改个标签继续挂着。
+  ⇒ **下一格已经把它证否了，见下面那条**。这条留在这里是为了记下"当时立过的判据"，不是待办。
+
+**两格真机收口：M-4 落了库，"本对话"的前提被否证（2026-10-18 第四格）**
+- **工装**：`tools/verify_usage_landing.py`。它复用 `tools/isolate_host_freeze.py` 的启动配方
+  （复制 profile + 自己的 `--user-data-dir` + 自带随机调试端口 + CDP），
+  动的是**我自己起的隔离实例**，用户那份宿主全程没碰。发送走 `Input.insertText` + `Input.dispatchKeyEvent(Enter)`
+  ——**必须是可信事件**：直接改 `textarea.value` 再派合成 `input` 事件不是同一个手势，React 可能把值画上去
+  而发送处理器读不到，看上去就像"宿主没理我"。
+- **M-4 收口（四次独立落库）**：`records_total` 0→1→2→3→4，`rates.basis` `none`→`single`→`active_span`，
+  `entry_type=mod`，`duration_ms` 分别 9399 / 6865 / 6758 / 136416 ms，载体日志四次
+  `USAGE_POSTED posts=1 rows=1 drops=0` ⇒ **`usage_records` 从此有了第三个写入方，tok/s 的分母是载体自己掐的表**。
+- **新观察到的形态（不是 bug，但要知道）**：第四次那一轮 `duration_ms=136416` ⇒ 服务算出的
+  `tokens_per_sec` 从 12–16 掉到 **2.1**。载体的区间是 `model_request_start`→`model_request_end` 的墙钟，
+  里面包含排队/等待 ⇒ 一次被拖长的调用会把整个窗口的速率整体压低。读数条侧的自采样不受影响，
+  但**"服务的 tok/s"是窗口内的 Σ，不是峰值速度**。
+- **前提否证**：见 D-13 的 ⚠ 段。判定：**同进程内逐位相等（三次实测），跨进程重开时为 0**，
+  而 0 与"真有 642M"同形 ⇒ 这不是量级差一点，是会把假零画上屏。
+- **当场修的**：胶囊加可信度守卫（见 D-13 处置），夹具 **130→131 条**，红绿打在改动前的 widget.js 上
+  **16 条红**；三个新变异各只打红该打的那条。真浏览器工装 **21/21**（`metrics: 12` 与空闲零写照旧）。
+  `payload_matches_source=true`，`VERSION` 仍未升 ⇒ 服务不需要重启，宿主新建会话/`Ctrl+R` 即换。
+- **工装自己踩的两个坑（都写成了代码，不是口头教训）**：
+  ① `Runtime.evaluate` **不带 `awaitPromise`** 去跑一个 async IIFE，拿到的是 Promise 句柄，
+  `returnByValue` 序列化后长得像 `{}` ⇒ "点击没生效"。这是本仓库第二次踩同一类（第一次是
+  `WidgetInjector.evaluate()` 写死 `false`），现在这条腿用 `evaluate_async`。
+  ② `kill_tree` 之后**立刻** `rmtree(profile)` 会失败：宿主进程还握着 LevelDB 的 `DIPS-wal` 等文件
+  ⇒ TEMP 里留了一份含用户 profile 内容的副本。⇒ 回收改成有界重试（10×0.5s）并把三个存在性打出来。
+  本轮确实外泄过一次（20:27 那份），已手工删除并核到 `TEMP/ccq-* = 0`。
+- **副产物**：真机多出 4 个自检对话（用的是 `stealth/glyph-cluster:free`，成本 0），
+  转录已被 `conversation_usage` 收进表里；它们的索引行只写在我那份已删除的 profile 副本里，
+  所以**侧栏看不到**，但"今日"视图里会有 4 行用量。
 - **生效**：本轮**没改载体**（`mod/index.ts` 一行未动）⇒ 不需要重启宿主；后端已重启（新端点），
   读数条的按会话分桶要**新建会话或 `Ctrl+R`**（`payload_matches_source=true`，`VERSION` 未升）。
 

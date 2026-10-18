@@ -120,7 +120,7 @@
   所以 M-3 是 M-2 的上线前置，不是可选项）。
   ⚠️ 实施后新增一条**不可回滚项**：让位进程必须保留一个认领重试定时器，见 §9.3。
 
-### M-4 补上 `usage_records` 的写入方 —— **已实施（2026-10-18），真机待证**
+### M-4 补上 `usage_records` 的写入方 —— **已实施并真机收口（2026-10-18）**
 
 - 原计划：mod 挂 `cmd.hooks.onTurnEnd({usage})` 与 `cmd.on("model_request_end")`，把本轮
   `{model, tokens_in, tokens_out, cost_total, created_ms, trace_id, mode}` 批量 POST 到
@@ -158,6 +158,12 @@
   **没有 `costUsd`** ⇒ 本地行成本恒 0 是确定代价，不是条件性代价（见 `docs/DESIGN.md` D-9/M-4 记录）。
 - **仍欠的一格**：`POST` 真正落库。当晚那次真实调用撞在服务已退出上
   （`USAGE_POST_FAILED failures=1 queued=1` ⇒ 行留在队列，没假装写成功）。
+  **2026-10-18 晚已收口**（`tools/verify_usage_landing.py`，隔离实例连跑四轮）：`usage_records`
+  0→4 行，`rates.basis` `none→single→active_span`，`entry_type=mod`，`duration_ms`
+  9399/6865/6758/136416，载体日志四次 `USAGE_POSTED posts=1 rows=1 drops=0`。
+  ⚠ 同一批数据暴露出口径性质：载体量的是 `model_request_start`→`end` 的**墙钟**，含排队与等待，
+  所以一次被拖长的调用会把整个窗口的 tok/s 一起压低（那 136 秒的一轮把服务给的 tok/s 打到 2.1）。
+  服务的 tok/s 是**窗口均值**，不是峰值速度；读数条自己的自采样不受这个影响。
   载体改动**要宿主重启**才装载；服务侧新路由要**重启服务**才有（实测旧进程回
   `{"ok":false,"error":"not found"}`）。结清方式：`open-panel.ps1 -Restart`（**别给它套管道**，
   见 `docs/DESIGN.md` §9 那条运维事实）→ 跑两轮对话 → `entry.py --status` 看 `mod.rows > 0` →
