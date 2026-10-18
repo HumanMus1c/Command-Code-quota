@@ -35,7 +35,7 @@
 | 数据桥 | `window.electronAPI`：`accountOverview(options)` / `sessionStats(sessionId)` / `sessionContextBreakdown(sessionId)` / `getAppState()`，通道名 `account-overview`/`session-stats`/`session-context-breakdown` | `out/preload/index.js`、`out/main/index.js` \[静态\]，方法均可调用 \[实测\] |
 | **接口信封** | 每次调用返回的是信封而不是裸对象：`accountOverview → {success, overview}`、`getAppState → {success, state}`、`sessionStats → {success, stats}`、失败为 `{success:false, error:string}`。**不剥壳就恒得 undefined** | 真机回读 \[实测\]；工具现在是 `tools/probe_host_bridge.py`（原先是 `entry.py --probe`，随端口腿撤除搬进工装，需要你自己带端口起宿主） |
 | `overview` 字段 | `user{id,name,email,userName,org?}` · `identity{kind,name,login,image}` · `credits{monthlyCredits,purchasedCredits,freeCredits,belowThreshold,creditThreshold,availableCredits?}` · `subscription{planId,status,currentPeriodStart,currentPeriodEnd}` · `usage{totalCount,completedCount,failedCount,totalTokens,totalTokensIn,totalTokensOut,totalCredits,totalCost,averageCost,successRate,models[]}` · `windowLimits{limited,exceeded,fiveHour{used,cap,exceeded,resetAt:number(ms)},weekly{同}}` | \[实测\] |
-| `stats` 字段 | `sessionStats(threadId) → {branches:number, messages:number, contextUsage{current,limit}, tokens{input,output,cacheRead,cacheWrite}}` ⇒ **没有任何时长或时间戳字段**，命中率可由 `cacheRead/(input+cacheRead)` 算，tok/s 与 cr/h **不能由单次宿主调用得出**；速率只能自采样差分。**2026-10-18 实测已证**：本线程 `tokens.output` 会随生成而动（无服务时读数条自采样出了数），但**账期**聚合 `usage.totalTokensOut` 从不动（D-12）；动归动的量级很小，故自采样窗口不足 100 token 不发布 | \[实测\] |
+| `stats` 字段 | `sessionStats(threadId) → {branches:number, messages:number, contextUsage{current,limit}, tokens{input,output,cacheRead,cacheWrite}}` ⇒ **没有任何时长或时间戳字段**，命中率可由 `cacheRead/(input+cacheRead)` 算，tok/s 与 cr/h **不能由单次宿主调用得出**；速率只能自采样差分。**2026-10-18 实测已证**：本线程 `tokens.output` 会随生成而动（无服务时读数条自采样出了数），但**账期**聚合 `usage.totalTokensOut` 从不动（D-12）；动归动的量级很小，故自采样窗口不足 100 token 不发布。⚠ **`tokens` 是 per-session Map（`out/main/index.js:12372`，按 sessionId 键控）且只覆盖本进程看见的调用**：点进一个转录侧 1326 次调用的老对话，它回 `tokens{input:0,...}` 而 `messages:261`（宿主那段"重开时按转录回填"`:13926` 包在空 `catch` 里，实测没填）⇒ **不能拿它当"这一场花了多少"**，见 D-13 | \[实测\] |
 | `sessionContextBreakdown` | 对当前活动线程返回 `{success:false, error:string}` ⇒ 不可依赖 | \[实测，仅此一线程\] |
 | CDP 握手 | Chromium 150 拒绝**带 Origin** 的 WebSocket 升级（403，并提示加 `--remote-allow-origins`）。正确解法是**不发 Origin**（`websocket-client` 的 `suppress_origin=True`），加那个开关等于把端口让给本机任意网页进程 | \[实测\] |
 | 界面锚点 | **真机普查（只读求值，未注入）**：`.cc-composer`=1、`.cc-composer-surface`=1、`.cc-composer-toolbar`=1、`textarea[rows="1"]`=1、`[contenteditable="true"]`=0 ⇒ 锚点存在且唯一。优先级仍按 `.cc-composer-surface` > `.cc-composer` > `.cc-composer-toolbar` > `textarea`；路径上无 `data-testid` | 真机 \[实测\] |
@@ -227,9 +227,16 @@
   **处置**：胶囊加一条可信度守卫（`total === 0 && messages > 0` ⇒ 破折号），夹具 `t-d` 钉住，
   三个变异各只打红一条（删守卫 / 空对话也判假零 / 不看 messages 有无内容）。
   **同一进程内**产生的数字仍与转录侧逐位相等（三次实测 23862=23862、23859=23859、23838=23838，
-  胶囊都在下一个轮询周期从破折号追上 `23.9K`）⇒ "本场对话在本次进程里花了多少"是真数；
-  **"这一整场对话历史上花了多少"必须换源**（转录侧 `conversation_usage` 已有权威值），
-  那要给载体加一条腿：重启宿主 + 重启服务 + 升版本，属待用户拍板项，不是本轮既成事实。
+  胶囊都在下一个轮询周期从破折号追上 `23.9K`）⇒ "本场对话在本次进程里花了多少"是真数。
+  **2026-10-18 晚补上第二条腿（用户选定方案 B）**：`/api/payload` 多一个 `conversations` 映射
+  （`{会话 id: {tokens, requests}}`，只放数值，`CONVERSATION_PUSH_LIMIT=200`，实测本机 62 场时载荷
+  从 1.1 KB 涨到 5.6 KB——它每 tick 被序列化进一次 `executeJavaScript`，所以限长是按字节定的，
+  不是按"能显示多少"定的）。取值规则是**两源取大**：宿主计数器新鲜但只覆盖本进程，转录表覆盖全部历史
+  但落后一次扫描；两者是同一个池的两种记法、都不会往回走，所以取大 = 取新，取不到才是破折号（D-2）。
+  真机验收（`--no-send --no-hand-push`，只让载体自己推）：点进那场 642,332,836 token 的老对话，
+  胶囊 `None → 642.33M`，而同一时刻宿主计数器仍是 `0`。
+  ⚠ **`state.pushed.conversations` 只在推送里存在**：页面发不出请求（CSP `connect-src 'self'`），
+  所以这条腿的失败模式是"后端没跑 ⇒ 退回宿主计数器 ⇒ 老对话回到破折号"，不是报错。
 - **D-8 诊断自述按账号隔离且不猜测**：`probe.json` 一类自述写入
   `%LOCALAPPDATA%\CommandCodeQuota\<accountHash>\`，哈希 = `sha256(userId)` 前 12 位。哈希隔离
   **不等于匿名化**（同哈希可跨文件关联，不许在 README 里写成隐私声明）；确认不了当前账号时**不猜、不写、
@@ -980,6 +987,38 @@
   拿这颗胶囊跟面板 `conversation_usage` 那行的 `tokens_in+tokens_out` 比（转录侧是权威）。
   差出一个量级就撤胶囊，不许改个标签继续挂着。
   ⇒ **下一格已经把它证否了，见下面那条**。这条留在这里是为了记下"当时立过的判据"，不是待办。
+
+**方案 B：转录侧每对话总量推进读数条（2026-10-18 第五格，用户拍板"推荐 做B"）**
+- **要解决的**：上一格否证之后，`本对话` 在"点进老对话"这条路径上只剩破折号——诚实，但用户最初那句
+  诉求（"点进任意对话也要有数"）没满足。转录侧本来就有权威值（`conversation_usage`），缺的只是把它
+  送进板面：页面发不出请求（CSP），所以只能**推**。
+- **落点（三处，都不碰载体）**：`server.py` 加 `conversation_digest()`（只出 `{tokens, requests}`
+  数值、按 session id 键控、`CONVERSATION_PUSH_LIMIT=200`）并在 `build_payload()` 里挂上；
+  `widget.js` 加 `conversationRow()`（严格按自己那条 id 查）与"两源取大"；`check_widget.py`
+  加第 22 条真浏览器断言。**没改 `mod/index.ts`** ⇒ 不需要重启宿主装载新代码；服务必须重启（新字段）。
+- **为什么是"取大"而不是"以转录为准"**：两个源量同一个池、都单调不减；宿主侧新鲜（当轮就算进）、
+  转录侧完整但落后一次扫描。取大 = 取新，且不会造数。同进程内三次实测两边逐位相等，正是这条规则的
+  安全边界证明。
+- **真机验收（关键的一条，因为它抓到了两个假象）**：`--no-send --no-hand-push` 起隔离实例，
+  先点 `New thread`（不然没有 composer ⇒ 板子根本不挂载，"读不到胶囊"会被误当成产品缺陷），
+  点进转录侧 642,332,836 token 那场 ⇒ 胶囊 `None → 642.33M`，而同一时刻宿主计数器仍是 `0`。
+  ⚠ **第一轮验收是 FAIL，原因不在代码**：读到的 `chips` 里没有 `session`——把用户 profile 的
+  `command-code-quota-layout-v2` 从 LevelDB 里捞出来一看，`hidden: [avg, requests, ctx, session]`。
+  **那颗胶囊被用户自己隐藏了**，任何"屏上没数"的判定都必须先看这块板子的已存布局；工此之后工装在读取前
+  走 widget 自己的 `__ccqLayout("add", …)` 把它放回来并**如实报 `wasHidden`**（只改临时副本的 localStorage，
+  不动用户那份选择）。
+- **载荷体积的实测**：62 场会话时 `/api/payload` 从 1084 B 涨到 5603 B（每场约 73 B），每 2.5 秒
+  序列化进一次 `executeJavaScript` ⇒ 限长按字节定，不按"能显示多少"定。
+- **PII 边界**：这条腿上多出来的是**会话 UUID 与数值**。它不落盘、不进 mod.log（载体只记
+  `payload=<字节数>`）、不进 `__ccqProbe()`（那里 `pushed` 是布尔）、不进 `fingerprint()`；
+  D-13 早就为"按对话隔离保存"改判过存 id，这里同一口径。
+- **验证**：夹具 **136 条全绿**（新增 5 条：转录总量上屏 / 别场的数绝不借用 / 表新鲜度落后时取计数器 /
+  计数器前进后反超 / 无表时退回计数器），真浏览器 **22/22**（新增 keyed 上屏那条），Python **236 OK**
+  （`conversation_digest` 两条 + 两处 payload 键集合同步）。变异四条各只打红该红的：忽略表、
+  两源相加、取小而非取大、整段去掉按 id 查（最后一条才真的让"借用别场数据"变红——**只改一半的
+  变异等于没变异**，我这次先踩了一次"看起来红不了"的假通过）。
+- **生效**：服务已重启（新字段）；读数条**新建会话或 `Ctrl+R`**（`VERSION` 仍 20，`payload_matches_source=true`）。
+  用户当前这块板子把 `本对话`（连同 `上下文`/`请求数`/`均价`）隐藏着 ⇒ 要点 ⚙ → 添加 才看得到。
 
 **两格真机收口：M-4 落了库，"本对话"的前提被否证（2026-10-18 第四格）**
 - **工装**：`tools/verify_usage_landing.py`。它复用 `tools/isolate_host_freeze.py` 的启动配方

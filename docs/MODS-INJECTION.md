@@ -309,6 +309,11 @@
 - **服务侧新增 `GET /api/payload`**（`server.py`）：直接返回 `inject.build_payload(service)`。
   载体 mod 轮询它而不是 `/api/live` ⇒ **widget 载荷形状只有一个作者**，
   不会像手抄版本常量那样在两处漂移。
+  **2026-10-18 载荷多一个 `conversations` 映射**（`{会话 id: {tokens, requests}}`，只放数值，
+  限最近 `CONVERSATION_PUSH_LIMIT=200` 场，实测本机 62 场时 1084 B → 5603 B）：
+  宿主的 `sessionStats.tokens` 只覆盖本进程看见的调用（点开老对话会回 0），而转录侧重算的总量才是
+  整场对话的账，页面又发不出请求（宿主 CSP `connect-src 'self'`）⇒ 只能由这条腿推进去。
+  仍然只有一个作者：加字段改 `build_payload()`，载体一行不用动（它推的是整份 JSON）。
 - **mod 侧两条腿**（`mod/index.ts`）：leader 独占，`pickWindow()` 只认 `type==="window"` 且未销毁的窗口；
   注入 `payload.js`（自守卫，重复注入即空转）；`did-finish-load` 后把 `mounted` 置假 ⇒ 下个 tick 重注入
   （监听器按 webContents 用 `WeakSet` 去重，宿主内 `Ctrl+R` 后看板自己回来）；
