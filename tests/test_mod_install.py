@@ -289,8 +289,14 @@ class PayloadContractTests(unittest.TestCase):
         self.assertEqual(payload["mode"], "demo")
         self.assertEqual(
             set(payload),
-            {"version", "mode", "server_time", "host", "rates", "projections", "monthly", "fresh"},
+            {
+                "version", "mode", "server_time", "host", "rates", "projections", "monthly",
+                "fresh", "conversations",
+            },
         )
+        # A payload the readout can only paint wholesale is a payload whose every field is
+        # re-checked on every push. The transcript totals travel as a map of numbers.
+        self.assertIsInstance(payload["conversations"], dict)
 
 
 if __name__ == "__main__":

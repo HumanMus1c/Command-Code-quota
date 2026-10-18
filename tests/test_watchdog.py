@@ -414,7 +414,10 @@ class ServiceIdentityTests(unittest.TestCase):
         self.assertEqual(payload["version"], self.service.widget_version)
         self.assertEqual(
             set(payload),
-            {"version", "mode", "server_time", "host", "rates", "projections", "monthly", "fresh"},
+            {
+                "version", "mode", "server_time", "host", "rates", "projections", "monthly",
+                "fresh", "conversations",
+            },
         )
 
     def test_drift_is_reported_against_the_source_on_disk(self) -> None:

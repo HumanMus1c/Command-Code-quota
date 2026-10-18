@@ -221,6 +221,15 @@ LOCAL_USAGE_ID = re.compile(r"^[A-Za-z0-9_:.#-]{1,80}$")
 
 # 转录扫描的节流：稳态只有一次 stat() 每对话，但也没必要每 5 秒都做
 CONVERSATION_SCAN_SECONDS = 45
+# The readout has to be told, not ask: the host's page CSP pins `connect-src 'self'`, so the
+# per-conversation totals ride the payload the carrier already polls. The bound is on bytes
+# serialised into a host-side `executeJavaScript` on every push, not on what can be displayed.
+CONVERSATION_PUSH_LIMIT = 200
+# The readout gets the per-conversation totals inside every push, so the count is a bound on
+# bytes serialised into a host-side `executeJavaScript`, not on what the panel can show (that
+# route caps separately at 200). 200 covers every conversation this machine has transcripts for;
+# past it the chip falls back to the host counter and then to a dash - never to a wrong number.
+CONVERSATION_PUSH_LIMIT = 200
 
 # 跌幅超过窗口上限的这个比例才算重置; 更小的回落是上游四舍五入抖动,
 # 若也当成重置, 燃烧率会毫无必要地退化成未知
@@ -1253,6 +1262,29 @@ class QuotaService:
             self._conversations_last = result
         return result
 
+    def conversation_digest(self, limit: int = CONVERSATION_PUSH_LIMIT) -> dict[str, dict[str, int]]:
+        """Per-conversation totals for the readout, keyed by conversation id - values only.
+
+        The board cannot ask for this: the host's page CSP pins `connect-src 'self'`, so the
+        only route from this database to the readout is the payload the carrier already pushes.
+        The transcripts know what a conversation cost even when the running host process never
+        watched it, which is exactly the case `sessionStats` cannot answer (D-13).
+
+        Bounded on purpose: this map is serialised into a `__ccqUpdate(...)` call on the host's
+        main thread on every push, so only the most recent `limit` conversations travel, and
+        nothing but numbers does - no titles, paths or message content.
+        """
+        digest: dict[str, dict[str, int]] = {}
+        for row in self.store.conversation_usage_list(limit=limit):
+            session_id = str(row.get("session_id") or "")
+            if not session_id:
+                continue
+            digest[session_id] = {
+                "tokens": int(row.get("tokens_in") or 0) + int(row.get("tokens_out") or 0),
+                "requests": int(row.get("requests") or 0),
+            }
+        return digest
+
     def conversations(
         self,
         *,
@@ -1380,6 +1412,10 @@ def build_payload(service: QuotaService) -> dict[str, Any]:
         "rates": live.get("rates") or {},
         "projections": live.get("projections") or {},
         "monthly": live.get("monthly") or {},
+        # Values keyed by conversation id: the readout's own route to "what did this
+        # conversation cost" when the host's counters are empty because the calls happened
+        # before this process saw them (D-13).
+        "conversations": service.conversation_digest(),
         "fresh": {
             "state": fresh.get("state"),
             "age_ms": fresh.get("age_ms"),

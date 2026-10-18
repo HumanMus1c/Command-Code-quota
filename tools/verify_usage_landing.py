@@ -86,6 +86,11 @@ PAGE_JS = r"""
   const root = host && host.shadowRoot;
   const cell = root && root.querySelector("[data-metric=session] em");
   out.chip = cell ? cell.textContent : null;
+  // Which chips the board actually holds, and what the layout says - because "the session
+  // chip is missing" has at least three causes (never mounted, hidden by a saved layout,
+  // or a render that threw halfway and left the previous paint on screen).
+  out.chips = root ? [...root.querySelectorAll(".chip")].map((c) => c.getAttribute("data-metric")) : null;
+  out.layout = window.__ccqProbe ? window.__ccqProbe().metrics : null;
   out.probe = window.__ccqProbe ? window.__ccqProbe().session : "no-probe";
   return JSON.stringify(out);
 })()
@@ -131,6 +136,23 @@ OPEN_BY_ID_JS = r"""
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   return JSON.stringify({ clicked: false, reason: "row never painted", indexed });
+})()
+"""
+
+# A saved layout can hide a metric; that is the user's choice, not a broken chip. Bring it back
+# through the widget's own edit API so a missing chip is never read as a missing feature.
+SHOW_SESSION_JS = r"""
+(() => {
+  const probe = window.__ccqProbe ? window.__ccqProbe().metrics : null;
+  if (!probe) {
+    return JSON.stringify({ wasHidden: null, reason: "no board in this document" });
+  }
+  const wasHidden = probe.hidden.indexOf("session") >= 0;
+  if (wasHidden) {
+    window.__ccqLayout("add", "session");
+  }
+  const after = window.__ccqLayout();
+  return JSON.stringify({ wasHidden, hidden: after.hidden, tail: after.order.slice(-3) });
 })()
 """
 
@@ -228,6 +250,9 @@ def main() -> int:
                         help="also click into an existing conversation and compare its totals")
     parser.add_argument("--send", action=argparse.BooleanOptionalAction, default=True,
                         help="send a turn (needs the model); --no-send only reads an existing chat")
+    parser.add_argument("--hand-push", action=argparse.BooleanOptionalAction, default=True,
+                        help="push the service payload into the page directly; --no-hand-push "
+                             "leaves delivery to the carrier's own tick, which is what the user has")
     parser.add_argument("--boot", type=float, default=90.0)
     parser.add_argument("--ready", type=float, default=75.0)
     parser.add_argument("--keep", action="store_true",
@@ -430,9 +455,33 @@ def main() -> int:
             switched = page_state()
             if switched.get("thread") == session_id[:8]:
                 break
+        # The board obeys the user's saved layout, and a metric can be in `hidden`. Reading a
+        # chip that this layout hides would look like "the feature does not work", so put it
+        # back through the widget's own edit API first and say whether we had to.
+        try:
+            shown = json.loads(str(evaluate(SHOW_SESSION_JS).get("result", {}).get("value", "{}")))
+        except (InjectError, TypeError, ValueError) as exc:
+            shown = {"wasHidden": None, "error": str(exc)}
+        print(f"layout: {json.dumps(shown)[:200]}")
         again = switched.get("stats") or {}
         counters = again.get("tokens") or {}
         total = int(counters.get("input") or 0) + int(counters.get("output") or 0)
+        # The carrier pushes on its own tick, but it pushes into whichever window it picks, and a
+        # second instance opens several. So the payload the service is serving right now is
+        # handed to this page directly - the same bytes, the same `__ccqUpdate` contract, the
+        # same version gate - and the reply is printed, because `{ok:false,reason:"version"}`
+        # would otherwise look like "the board shows nothing".
+        try:
+            if not args.hand_push:
+                print("hand push disabled: only the carrier's own tick may deliver the table")
+            else:
+                payload = api("/api/payload", timeout=15.0)
+                handed = evaluate(f"JSON.stringify(window.__ccqUpdate({json.dumps(payload)}) || null)")
+                print(f"pushed by hand: keys={sorted(payload)} in_map="
+                      f"{session_id in (payload.get('conversations') or {})} "
+                      f"reply={str((handed or {}).get('result', {}).get('value'))[:80]}")
+        except (InjectError, OSError, urllib.error.URLError, ValueError, TypeError) as exc:
+            print(f"hand push failed: {exc}")
         seen = [switched.get("chip")]
         deadline_at = time.time() + args.settle
         while time.time() < deadline_at:
@@ -442,22 +491,29 @@ def main() -> int:
                 seen.append(value)
                 if value not in (None, "", "0", "—"):
                     break
-        ok = bool(expected) and total == expected and bool(seen) and seen[-1] == compact(expected)
-        print(f"resumed[{session_id[:8]}]: thread={switched.get('thread')} chip={seen} host={total} "
-              f"transcript={expected} requests={row.get('requests')} error={switched.get('error')} "
-              f"stats={json.dumps(again)[:180]}")
+        # The product promise is what shows on the board, not what the host counters say: a
+        # resumed conversation is exactly the case where the counters are empty and the
+        # transcript table has to answer instead.
+        ok = bool(expected) and bool(seen) and seen[-1] == compact(expected)
+        print(f"resumed[{session_id[:8]}]: thread={switched.get('thread')} chip={seen} "
+              f"host_counters={total} transcript={expected} requests={row.get('requests')} "
+              f"error={switched.get('error')} chips={json.dumps(switched.get('chips'))[:220]} "
+              f"layout={json.dumps(switched.get('layout'))[:200]}")
         return {"ok": ok, "total": total, "expected": expected, "seen": seen}
 
     outcome = 1
     try:
         evaluate("1")
         after = before
+        # The thread is created even when no turn is sent: that click is what makes the host
+        # build a session, and the session is what loads the mod. Without it the board never
+        # mounts and "the readout shows nothing" would be measured as if it were the product.
+        clicked, state = find_label(evaluate, NEW_CHAT_PATTERN, args.ready, click=True)
+        if not clicked:
+            print(f"NO NEW-CHAT CONTROL after {args.ready:.0f}s; labels: {state.get('labels')}")
+            return 3
+        print(f"clicked {clicked!r}; page: {json.dumps(page_state())[:240]}")
         if args.send:
-            clicked, state = find_label(evaluate, NEW_CHAT_PATTERN, args.ready, click=True)
-            if not clicked:
-                print(f"NO NEW-CHAT CONTROL after {args.ready:.0f}s; labels: {state.get('labels')}")
-                return 3
-            print(f"clicked {clicked!r}; before sending: {json.dumps(page_state())[:260]}")
             time.sleep(2.0)
             print(f"send -> {send(args.prompt)}")
 
@@ -478,7 +534,7 @@ def main() -> int:
         print(f"after : {json.dumps(after)}")
 
         page = page_state()
-        print(f"page  : {json.dumps(page)[:420]}")
+        print(f"page  : {json.dumps(page)[:760]}")
 
         checks: list = []
         if args.send:
@@ -516,7 +572,7 @@ def main() -> int:
                 result = reopen(target_row)
                 if result.get("reason"):
                     print(f"reopen blocked: {result['reason']}")
-                checks.append(("a reopened conversation replays its own transcript total",
+                checks.append(("a reopened conversation shows its transcript total on the board",
                                bool(result.get("ok"))))
 
         if modlog.exists():

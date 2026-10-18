@@ -256,6 +256,35 @@ class ConversationServiceTestCase(unittest.TestCase):
         self.assertEqual(self.service.conversations(range_key="bogus")["range"], "bogus")
         self.assertIn("d-x-demo", self.service.conversations()["projects"])
 
+    def test_the_digest_answers_for_a_conversation_this_process_never_watched(self) -> None:
+        # Measured on the real host: a conversation opened in a new process answers
+        # `sessionStats.tokens = 0` while its transcript holds 1326 priced calls. The readout
+        # cannot ask (page CSP), so these totals ride the payload, keyed by the very id the
+        # board reads out of `getAppState()`.
+        self.service.scan_conversations(force=True)
+        digest = self.service.conversation_digest()
+        self.assertEqual(list(digest), ["s1"])
+        self.assertEqual(digest["s1"], {"tokens": 4400, "requests": 2})
+
+    def test_the_digest_carries_numbers_only_and_stays_inside_its_bound(self) -> None:
+        for index in range(6):
+            (self.project / f"p{index}.jsonl").write_text(
+                usage(f"2026-10-18T02:0{index}:00Z", model="m/x", out=10 + index, inp=100) + "\n",
+                encoding="utf-8",
+            )
+        self.service.scan_conversations(force=True)
+        digest = self.service.conversation_digest(limit=3)
+        # The bound is real: this map is serialised into a host-side script call on every push.
+        self.assertEqual(len(digest), 3, "only the newest conversations travel")
+        for row in digest.values():
+            self.assertEqual(set(row), {"tokens", "requests"})
+        self.assertEqual(max(row["tokens"] for row in digest.values()), 115)
+        # A model name, a project slug or any message text here would be host data leaving the
+        # database and entering a page this plugin does not own (spec D-5).
+        blob = json.dumps(digest)
+        self.assertNotIn("m/x", blob)
+        self.assertNotIn("d-x-demo", blob)
+
 
 class ConversationRouteTestCase(unittest.TestCase):
     """One HTTP round trip, because the panel and the service are separate processes."""

@@ -1281,6 +1281,47 @@ const METRICS = 12;
   check("session: a zero beside a non-empty transcript is a dash, not a fake total",
     sessText() && sessText().value === "—", JSON.stringify(sessText()));
 
+  // ---- the transcript table inside the push is what answers that case ----
+  // The page cannot fetch (the host's CSP pins `connect-src 'self'`), so the service puts the
+  // per-conversation totals in the payload it already pushes, keyed by thread id.
+  const pushTable = (table) => sessRun.win.window.__ccqUpdate({
+    version: VERSION,
+    server_time: Date.now(),
+    monthly: { cap: 20, remaining: 7.2, reset_at: Date.now() + 18 * 86400e3 },
+    rates: {}, projections: {},
+    conversations: table,
+  });
+  await pushTable({ "t-d": { tokens: 642332836, requests: 1326 } });
+  await tick();
+  check("session: the resumed conversation reads the transcript total",
+    sessText() && sessText().value === "642.33M", JSON.stringify(sess()));
+
+  // Keyed lookup, not "some number arrived": a table that only knows other conversations must
+  // never fill this one.
+  await pushTable({ "t-other": { tokens: 999999999, requests: 500 } });
+  await tick();
+  check("session: another conversation's total is never borrowed",
+    sessText() && sessText().value === "—", JSON.stringify(sess()));
+
+  // Both sources count the same pool and neither count goes down, so the larger is the fresher.
+  await pushTable({ "t-d": { tokens: 642332836, requests: 1326 } });
+  await tick();
+  sessThread = "t-a";
+  await sessPoll();
+  await sessPoll();
+  await pushTable({ "t-a": { tokens: 900000, requests: 3 } });
+  await tick();
+  check("session: the table wins while the host counter is behind it",
+    sessText() && sessText().value === "900.0K", JSON.stringify(sess()));
+  await pushTable({ "t-a": { tokens: 1200, requests: 1 } });
+  await tick();
+  check("session: the live counter wins once it passes a stale table",
+    sessText() && sessText().value === "4.6K", JSON.stringify(sess()));
+  await pushTable({});
+  await tick();
+  check("session: with no table at all the reading is still the counters' own",
+    sessText() && sessText().value === "4.6K", JSON.stringify(sess()));
+
   sessBroken = true;
   await sessPoll();
   check("session: a sessionStats that stops answering goes to a dash, not a stale total",

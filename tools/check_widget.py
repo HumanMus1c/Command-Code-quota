@@ -367,6 +367,25 @@ PUSH_RATE = """((on) => JSON.stringify(window.__ccqUpdate({
   projections: on ? {five_hour: {burn_per_hour: 2.5, verdict: "after_reset"}} : {},
 })))(%s)"""
 
+# The readout cannot fetch (the host's CSP pins `connect-src 'self'`), so the transcript-side
+# totals have to ride the push. This proves the whole route in a real browser: the lookup is
+# keyed by this page's own thread id, the value on screen is the pushed one, and a neighbour's
+# number sitting in the same map is never borrowed.
+PUSH_SESSION = """(() => {
+  window.__ccqUpdate({
+    version: window.__ccqWidgetVersion,
+    server_time: Date.now(),
+    rates: {}, projections: {},
+    conversations: {
+      'fixture-thread': {tokens: 1234567890, requests: 12},
+      'another-chat': {tokens: 999999999999, requests: 9},
+    },
+  });
+  const cell = document.getElementById('command-code-quota-widget').shadowRoot
+    .querySelector('[data-metric=session] em');
+  return JSON.stringify({value: cell ? cell.textContent : null});
+})()"""
+
 GEOMETRY = """
 (() => {
   const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
@@ -918,6 +937,15 @@ def main() -> int:
             not stale,
             f"stale={json.dumps(stale, ensure_ascii=False)} last="
             + json.dumps(settled[-1], ensure_ascii=False),
+        ))
+
+        # Last, because it writes a value into the board that the ghost windows above must
+        # not see: a real change measured as ghosting would send the next reader chasing it.
+        session = json.loads(harness.evaluate(PUSH_SESSION) or "{}")
+        results.append((
+            "session: the pushed transcript total reaches the chip, keyed by this thread",
+            session.get("value") == "1.23B",
+            json.dumps(session),
         ))
 
     finally:

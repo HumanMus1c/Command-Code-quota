@@ -777,6 +777,17 @@
     };
   }
 
+  function conversationRow(pushed, threadId) {
+    // The service pushes the transcript-side totals keyed by conversation id, because the page
+    // cannot ask (its CSP pins `connect-src 'self'`). Only this board's own id is ever looked
+    // up, so no other conversation's number can land on it.
+    const table = (pushed && pushed.conversations) || {};
+    if (!threadId || !Object.prototype.hasOwnProperty.call(table, threadId)) {
+      return null;
+    }
+    return table[threadId] || {};
+  }
+
   function metricHtml(id, host, pushed, L) {
     const rates = pushed.rates || {};
     const burn = (pushed.projections || {}).five_hour || {};
@@ -825,23 +836,27 @@
           chrome("ctx") + "</span>";
       }
       case "session": {
-        // What this conversation has sent and received, as the host counts it. Both counters
-        // must be present: a total built from one of them is a different number wearing this
-        // label (D-2).
+        // This conversation's own spend, from whichever of two sources knows more. The host's
+        // per-thread counters are live but cover only what this process watched - measured on
+        // 2026-10-18, opening a conversation whose transcript holds 1326 priced calls made
+        // `sessionStats` answer `tokens: {input: 0, output: 0}` with `messages: 261` and a real
+        // context window, because its replay-on-resume (`out/main/index.js:13926`) sits in an
+        // empty catch. The service recomputes every conversation from the transcripts and
+        // pushes those totals keyed by the same thread id, which covers history but is only as
+        // fresh as its last scan. The two are the same pool summed two ways and neither count
+        // decreases, so the larger of the two is the fresher, and preferring it invents nothing.
         const tokens = (state.stats && state.stats.tokens) || {};
-        const total = number(tokens.input) + number(tokens.output);
+        const watched = number(tokens.input) + number(tokens.output);
+        const recorded = number((conversationRow(pushed, state.threadId) || {}).tokens);
+        const total = isFinite(watched) && isFinite(recorded) ? Math.max(watched, recorded)
+          : isFinite(recorded) ? recorded : watched;
         if (!isFinite(total) || total < 0) {
           return "";
         }
-        // Measured on the real host (2026-10-18, isolated instance): clicking into a
-        // conversation whose transcript holds 1326 priced calls - 642,332,836 tokens - made
-        // `sessionStats` answer `tokens: {input: 0, output: 0}` while the same reply said
-        // `messages: 261`. Those counters only cover what this process watched, and the host's
-        // replay-on-resume path (`out/main/index.js:13926`) is wrapped in an empty catch, so an
-        // unseeded one is indistinguishable from a spent-nothing one from here. A zero beside a
-        // non-empty transcript is absence dressed as a reading, so it stays a dash.
+        // A zero the transcript cannot vouch for, in a conversation that clearly has messages
+        // in it, is an unseeded counter - not a chat that spent nothing (D-2).
         const messages = number(state.stats && state.stats.messages);
-        if (total === 0 && isFinite(messages) && messages > 0) {
+        if (total === 0 && !isFinite(recorded) && isFinite(messages) && messages > 0) {
           return "";
         }
         return chip("session", L.session, compact(total));
@@ -1109,6 +1124,10 @@
       rates: rates(),
       projections: projections(),
       monthly: (state.pushed && state.pushed.monthly) || {},
+      // The transcript-side totals for the conversations on this machine, keyed by thread id.
+      // Passed through untouched: it is the only source that knows what a conversation cost
+      // before this host process started watching it.
+      conversations: (state.pushed && state.pushed.conversations) || {},
     };
     const L = locale();
     const parts = [];
