@@ -825,14 +825,26 @@
           chrome("ctx") + "</span>";
       }
       case "session": {
-        // What this one conversation has sent and received. Same `sessionStats` reply
-        // as `ctx`, same in+out pool as the panel's per-conversation rows; `tokens`
-        // beside it sums the whole billing period, so the two never agree and are not
-        // meant to. Both counters must be present: a total from one of them would be
-        // a different number wearing this label (D-2).
+        // What this conversation has sent and received, as the host counts it. Both counters
+        // must be present: a total built from one of them is a different number wearing this
+        // label (D-2).
         const tokens = (state.stats && state.stats.tokens) || {};
         const total = number(tokens.input) + number(tokens.output);
-        return isFinite(total) && total >= 0 ? chip("session", L.session, compact(total)) : "";
+        if (!isFinite(total) || total < 0) {
+          return "";
+        }
+        // Measured on the real host (2026-10-18, isolated instance): clicking into a
+        // conversation whose transcript holds 1326 priced calls - 642,332,836 tokens - made
+        // `sessionStats` answer `tokens: {input: 0, output: 0}` while the same reply said
+        // `messages: 261`. Those counters only cover what this process watched, and the host's
+        // replay-on-resume path (`out/main/index.js:13926`) is wrapped in an empty catch, so an
+        // unseeded one is indistinguishable from a spent-nothing one from here. A zero beside a
+        // non-empty transcript is absence dressed as a reading, so it stays a dash.
+        const messages = number(state.stats && state.stats.messages);
+        if (total === 0 && isFinite(messages) && messages > 0) {
+          return "";
+        }
+        return chip("session", L.session, compact(total));
       }
       case "burn":
         // The host and the service both report credits per hour; the board reads

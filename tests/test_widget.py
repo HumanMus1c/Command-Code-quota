@@ -1205,8 +1205,17 @@ const METRICS = 12;
   // conversation - `state.stats` is dropped when the thread changes, so a leftover here
   // would print the previous chat's total under this chat's label.
   const sessWorld = composerDoc("zh-Hans");
-  const SESS = { "t-a": { input: 1200, output: 3400 }, "t-b": { input: 0, output: 0 },
-                "t-c": { input: undefined, output: 700 } };
+  const SESS = {
+    // A conversation mid-flight: the host has counted both directions.
+    "t-a": { input: 1200, output: 3400, messages: 8 },
+    // Nothing in this chat yet, so a zero is a reading rather than a gap.
+    "t-b": { input: 0, output: 0, messages: 0 },
+    // The host stopped reporting one direction: the total is unknown, not smaller.
+    "t-c": { input: undefined, output: 700, messages: 4 },
+    // Measured on the real host (2026-10-18): a conversation with 261 messages and 1326
+    // logged calls came back as tokens 0 - the process counters were never seeded.
+    "t-d": { input: 0, output: 0, messages: 261 },
+  };
   let sessThread = "t-a";
   let sessBroken = false;
   const sessRun = run({
@@ -1217,7 +1226,7 @@ const METRICS = 12;
       sessionStats: async () => (sessBroken ? { success: false, error: "no such session" } : {
         success: true,
         stats: {
-          branches: 1, messages: 1, contextUsage: { current: 10, limit: 100 },
+          branches: 1, messages: SESS[sessThread].messages, contextUsage: { current: 10, limit: 100 },
           tokens: { input: SESS[sessThread].input, output: SESS[sessThread].output,
                     cacheRead: 5, cacheWrite: 6 },
         },
@@ -1251,7 +1260,7 @@ const METRICS = 12;
   sessThread = "t-b";
   await sessPoll();
   await sessPoll();
-  check("session: a fresh conversation reads its own zero, not the last one's total",
+  check("session: a conversation with nothing in it reads a real zero, not the last one's total",
     sessText() && sessText().value === "0", JSON.stringify(sessText()));
 
   // A host that stops reporting one of the two counters is the reason this sums
@@ -1261,6 +1270,15 @@ const METRICS = 12;
   await sessPoll();
   await sessPoll();
   check("session: one missing counter is a dash, not a total padded with a zero",
+    sessText() && sessText().value === "—", JSON.stringify(sessText()));
+
+  // The measured reopen: 261 messages, 1326 logged calls on disk, and a host that answers
+  // zero because its counters only cover what this process watched. That zero is a gap, so
+  // the board says so instead of printing `0` where the panel prints 642M.
+  sessThread = "t-d";
+  await sessPoll();
+  await sessPoll();
+  check("session: a zero beside a non-empty transcript is a dash, not a fake total",
     sessText() && sessText().value === "—", JSON.stringify(sessText()));
 
   sessBroken = true;
