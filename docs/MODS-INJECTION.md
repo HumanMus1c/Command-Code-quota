@@ -299,6 +299,9 @@
   上面那句"实测仍为 none"到当天为止仍成立，因为**新载体要宿主重启才装载**，尚未做那一格真机验证。
   缓存命中率**不在** M-4 的收益里：`hit_rate_pct` 取自 `usage_buckets`，而桶只有浏览器 Cookie 那条
   图表同步会写；本地记录若也去写桶，会与上游同 `(model, time_bucket)` 主键互相覆盖 ⇒ 故意不做。
+  **同日补记**：不做的仍是"写桶"。读数条的这颗胶囊不再等桶——桶为空时服务改从
+  `conversation_usage` 重算 `cache_read / (input + cache_read)`（本机实测 49.2%），今日无记录退到
+  近 7 天，来源与窗口由 `rates.cache_basis` / `cache_window` 说清并写进悬停提示。
 - `mod/index.ts` 的 `dirOfHere()` 已随真机加载验证可用（`payload=78791B` 读到了），
   但**多窗口宿主**（若将来存在）与 `cwd` 为安装目录时的路径解析仍未单独覆盖。
 

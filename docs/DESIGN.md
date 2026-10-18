@@ -192,6 +192,10 @@
   服务给得出 `rates.tokens_per_sec` 时仍然优先用服务的（它持有每请求真实流式时长）。
   被撤下的是 `requests_per_min`（次/分）胶囊口径，板面不再显示请求吞吐。
   ⇒ 这条判据的新表述：**速率类读数必须点名它差分了哪个计数器**，并说明该计数器是否真会动。
+  **2026-10-19 推广一格**：换了来源或换了窗口的读数，也要把来源与窗口一起说 —— 命中率从"计费桶"
+  换成"转录重算"、窗口从"今日"退到"近 7 天"时，数字的式子没变但含义变了；
+  `rates.cache_basis` / `rates.cache_window` 随数字一起走，板面用四个固定字符串把它写进悬停提示
+  （载荷自己的字符串绝不进标记，D-3）。
 - **D-13 每对话指标只从宿主转录重算，且只存数值**：
   源是 `~/.commandcode/projects/<slug>/<sessionId>.jsonl`（宿主自己的 append-only 树），每条
   assistant 记录带 `{timestamp, model, usage{inputTokens,outputTokens,cacheReadTokens,
@@ -889,8 +893,11 @@
   而不是提前写成结论。若实测确认无 `costUsd`，下面第②条就从"条件性代价"升级为"确定代价"。
   结清动作：重启宿主 → 跑两轮对话 → `python entry.py --status` 看 `mod.rows > 0` →
   `curl http://127.0.0.1:18927/api/live` 看 `rates.basis` 是否离开 `none`。
-- **故意没做的两件事**：① **缓存命中率不在收益里**——`hit_rate_pct` 取自 `usage_buckets`，
+- **故意没做的两件事**：① **缓存命中率不在 M-4 的收益里**——`hit_rate_pct` 取自 `usage_buckets`，
   本地记录若也写桶会与上游同 `(model, time_bucket)` 主键互撞，上游才是权威；
+  **但"桶为空 ⇒ 这颗永远没数"这件事已在 2026-10-18 单独修掉**：桶为空时改从 `conversation_usage`
+  重算同一个式子（`cache_read / (input + cache_read)`），今日无记录退到近 7 天，来源与窗口写进
+  悬停提示。桶表本身仍只由上游写——**换的是读数条的取数路径，不是写入方**；
   ② **成本列为 0 时不改聚合口径**——宿主不报 `costUsd` 时本地行的 `cost_total` 为 0，
   会把仪表盘的"均价"摊薄；改 `usage_totals` 的除法会同时改掉上游语义，留给实测后再判。
   **② 的前提当天就被真机证实**（见下一条：`USAGE_SHAPE` 里根本没有 `costUsd` 键）⇒ 它是确定代价，不是条件性代价。
@@ -1051,6 +1058,33 @@
 - **生效**：本轮**没改载体**（`mod/index.ts` 一行未动）⇒ 不需要重启宿主；后端已重启（新端点），
   读数条的按会话分桶要**新建会话或 `Ctrl+R`**（`payload_matches_source=true`，`VERSION` 未升）。
 
+
+**"Rate / Burn / Cache 还是空的"：三个不同的真因，只有一个是缺陷（2026-10-19 第一格）**
+- 用户截图：`5h 0.00/3 43m | Week 0.00/6 5d23h | Month 5.75/10 21d19h | Rate — | Burn 0.000 c/m | Cache — | Tok 506.61M | Cost $5.75`。
+  逐条先量再判，三条的"空"不是同一件事：
+  - **Rate**：`/api/live` 的 `rates.window_ms = 1800000`（30 分钟），而库里最新一行是 4.1 小时前
+    （`age_min 246.4`）⇒ `requests=0`、`basis=none` ⇒ 破折号。**设计如此**（活窗口，用户 2026-10-18 明确选的）。
+    外加一层巧合：本机刚过当地零点（`usage_range_ms("today")` = 10-19 00:00），`range=today` 的记录数从 4 掉到 0。
+  - **Burn**：`burn_per_hour=0.0`、`burn_span_ms≈20 min`、5h 窗口只花了 `0.000654` credits ⇒ `0.000 c/m`。
+    **算了的**，只是三位小数把一个 3.4e-5 摊成 0.000。`verdict:"idle"` 在载荷里，板面没显示。
+  - **Cache**：`usage_buckets` 有 0 个桶（`credential_mode:"api_key"`、`browser_session_active:false`），
+    而 `hit_rate_pct` 只从桶来 ⇒ **结构性缺席**。这条是真缺陷：转录里每条记录都带 `cacheReadTokens`，
+    数据在盘上，只是没人算。
+- **改法**：桶为空时从 `conversation_usage` 重算 `cache_read / (tokens_in + cache_read)`——与读数条
+  自己算单场命中率（`cacheHit`）同一个式子，也与桶表 `cache_read / tokens_in`（其 `tokens_in` 是整个 prompt）
+  同一个口径；**先今日，今日无记录退到近 7 天**（刚过零点时"今日"必然为空，天天上午都缺一颗胶囊不是测量）。
+  窗口与来源随数字一起走：`rates.cache_basis` / `rates.cache_window`，板面把它们写进**悬停提示**
+  （四个固定字符串的映射表，载荷自己的字符串绝不进标记 ⇒ D-3）。
+- **本机实测**：`in=3,101,842,81  cache_read=300,452,146`（7 天窗）⇒ `hit_rate_pct=49.2`、
+  `cache_basis="transcripts"`、`cache_window="7d"`；全历史是 49.38%，两窗只差 0.2 个百分点。
+- **验证**：夹具 **139 条**（新增 3 条：重算来源+窗口上屏 / 桶是桶不是重算 / 未命名来源退回本对话且无注入文本）、
+  Python **238 项 OK**（新增 2 条服务侧优先级用例 + 1 条"两者皆空仍是 None"）、真浏览器 **22/22**。
+  变异：把 note 钉死成桶 ⇒ 2 红；把载荷字符串直接当 title ⇒ 3 红（含 D-3 那条）。
+  ⚠ 第三条变异"干脆不给提示"写成了语法错（0 条通过），**它不构成证据**，需要时重写。
+- **故意没做的**：不在胶囊面上显示"来源"（宽度是稀缺资源，且提示已足够自证）；不把 Burn 在 idle 时改画
+  破折号（`0.000` 是实测值，不是缺席；要区分的是"没花"与"没算"，前者该显示 0）。
+- **生效**：服务已重启（PID 31420）⇒ **Cache 下一次轮询就有数**，不必重载页面；提示语要新建会话或 `Ctrl+R`
+  （`payload_matches_source=true`，`VERSION` 仍 20）。Rate 仍需要一次 30 分钟内的真实调用。
 
 ## 10. 安装与卸载的边界
 
