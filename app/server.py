@@ -219,6 +219,9 @@ LOCAL_USAGE_CLOCK_SLACK_MS = 60_000
 LOCAL_USAGE_MAX_AGE_MS = 6 * 3_600_000
 LOCAL_USAGE_ID = re.compile(r"^[A-Za-z0-9_:.#-]{1,80}$")
 
+# 转录扫描的节流：稳态只有一次 stat() 每对话，但也没必要每 5 秒都做
+CONVERSATION_SCAN_SECONDS = 45
+
 # 跌幅超过窗口上限的这个比例才算重置; 更小的回落是上游四舍五入抖动,
 # 若也当成重置, 燃烧率会毫无必要地退化成未知
 RESET_DROP_RATIO = 0.2
@@ -500,6 +503,8 @@ class QuotaService:
         self._usage_synced_at = 0
         self._usage_synced_count = 0
         self._usage_error: str | None = None
+        self._conversations_at = 0.0
+        self._conversations_last: dict[str, Any] = {}
         self._relogin_requested_at = 0.0
         # Read from the widget source once, at startup. The board drops any payload
         # whose version is not its own, so a service left running across a version bump
@@ -1221,6 +1226,62 @@ class QuotaService:
                 interval = int(self.store.get_settings()["refresh_seconds"])
                 self._next_refresh_at = _now_ms() + interval * 1000
 
+    def scan_conversations(self, *, force: bool = False) -> dict[str, Any]:
+        """Fold the host's transcripts into per-conversation totals.
+
+        Independent of credentials on purpose: the transcripts are on this disk whether or
+        not the billing API is reachable, and "what did that past conversation cost" must
+        not depend on a session that expired. The scan re-reads only files whose size or
+        mtime moved, so the steady-state cost is one stat() per conversation.
+        """
+        from . import transcripts
+
+        now = time.time()
+        with self._lock:
+            recent = now - self._conversations_at < CONVERSATION_SCAN_SECONDS
+        if recent and not force:
+            # `deferred`, not `skipped`: the scan result already reports how many files it
+            # skipped because they had not changed, and reusing that word for "we did not
+            # even look" makes the two indistinguishable to the panel.
+            return {**self._conversations_last, "deferred": True}
+        try:
+            result = transcripts.scan(self.store, force=force)
+        except Exception as exc:  # noqa: BLE001 - a broken transcript must not take the loop with it
+            result = {"ok": False, "error": str(exc)[:200], "changed": 0}
+        with self._lock:
+            self._conversations_at = now
+            self._conversations_last = result
+        return result
+
+    def conversations(
+        self,
+        *,
+        range_key: str = "all",
+        project: str = "",
+        limit: int = 60,
+    ) -> dict[str, Any]:
+        """The per-conversation table for the panel, with the totals it was built from."""
+        since = None if range_key == "all" else self.store.usage_range_ms(range_key)
+        rows = self.store.conversation_usage_list(
+            limit=limit, since_ms=since, project=project or None
+        )
+        with self._lock:
+            last = dict(self._conversations_last)
+        return {
+            "ok": True,
+            "conversations": rows,
+            "projects": self.store.conversation_projects(),
+            "totals": self.store.conversation_usage_bounds(),
+            "range": range_key,
+            "scan": last,
+        }
+
+    def _scan_conversations_safely(self) -> None:
+        try:
+            self.scan_conversations()
+        except Exception:  # noqa: BLE001 - diagnostics only; the scan reports its own errors
+            pass
+
     def ensure_fresh(self) -> None:
         if not self.configured():
             return
@@ -1248,9 +1309,14 @@ class QuotaService:
             return
 
         def loop() -> None:
+            # The transcripts sit on this disk whether or not a credential works, so the
+            # per-conversation scan runs outside ensure_fresh()'s configured() gate. It
+            # throttles itself; a tick that is not due returns immediately.
+            self._scan_conversations_safely()
             if self.configured():
                 self._refresh_safely()
             while not self._stop_event.wait(5.0):
+                self._scan_conversations_safely()
                 self.ensure_fresh()
 
         self._background_thread = threading.Thread(
@@ -1523,6 +1589,25 @@ class QuotaHandler(BaseHTTPRequestHandler):
             # reason in the JSON is something it can log instead of an exception to retry.
             result = self.service.record_local_usage(_read_body(self))
             _json_response(self, result)
+            return
+
+        if path == "/api/conversations" and method == "GET":
+            range_key = (query.get("range") or ["all"])[0]
+            project = (query.get("project") or [""])[0]
+            try:
+                limit = max(1, min(200, int((query.get("limit") or ["60"])[0])))
+            except ValueError:
+                limit = 60
+            _json_response(
+                self,
+                self.service.conversations(range_key=range_key, project=project, limit=limit),
+            )
+            return
+
+        if path == "/api/conversations/scan" and method == "POST":
+            # The panel's "重新计算": the scan is incremental, so forcing it after the user
+            # just finished a conversation costs the bytes of that one transcript.
+            _json_response(self, self.service.scan_conversations(force=True))
             return
 
         if path == "/api/refresh" and method == "POST":

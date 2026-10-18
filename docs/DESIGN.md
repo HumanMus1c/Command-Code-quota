@@ -192,6 +192,24 @@
   服务给得出 `rates.tokens_per_sec` 时仍然优先用服务的（它持有每请求真实流式时长）。
   被撤下的是 `requests_per_min`（次/分）胶囊口径，板面不再显示请求吞吐。
   ⇒ 这条判据的新表述：**速率类读数必须点名它差分了哪个计数器**，并说明该计数器是否真会动。
+- **D-13 每对话指标只从宿主转录重算，且只存数值**：
+  源是 `~/.commandcode/projects/<slug>/<sessionId>.jsonl`（宿主自己的 append-only 树），每条
+  assistant 记录带 `{timestamp, model, usage{inputTokens,outputTokens,cacheReadTokens,
+  cacheWriteTokens,costUsd}}`——这是本机**唯一**能回答"过去那个对话用了多少"的源：计费接口要
+  浏览器会话，载体只看得见正在发生的调用。
+  落在**独立表** `conversation_usage`（主键 = 文件名 = 宿主 `appState.threads[].id`，实测 58/66
+  直接对得上），**不写进 `usage_records`**：那张表已有两个写入方（上游同步、载体实时行），
+  第三个写入方用不同 id 描述同一次调用会把请求数与速率**翻倍**。
+  幂等靠"整份文件重算后整体替换"（不是累加），`transcript_scan` 记 size+mtime ⇒ 稳态一次 `stat()`。
+  **永不自动清空**：`prune()` 只删快照，`test_a_conversation_survives_prune` 钉住这条，
+  防止以后有人把新表顺手纳入保留期。
+  ⚠ **对 D-5 的有意改判**（用户要求"按对话隔离保存"⇒ 必须有主键）：会话 UUID、模型名、
+  **项目目录 slug** 与各项计数现在会写进本地 `quota.db`。边界仍然成立：不读消息内容、
+  不存绝对 `cwd`（只存 slug）、库文件在 `.gitignore` 里。
+  耗时口径：`busy_ms` 是相邻两条记录时间戳之差，**含工具执行时间**（实测 p50 20.6 s、p90 124.7 s）
+  ⇒ 它是下界，面板上叫"耗时"不叫"速度"，且**永不参与** `tokens_per_sec`。
+  读数条侧同一口径：`sessionStats` 差分序列按 threadId 分桶（`THREAD_BUCKETS=12`，LRU），
+  切走不清、切回续用；新会话没有自己的样本就显示破折号，**绝不借用上一个会话的速率**。
 - **D-8 诊断自述按账号隔离且不猜测**：`probe.json` 一类自述写入
   `%LOCALAPPDATA%\CommandCodeQuota\<accountHash>\`，哈希 = `sha256(userId)` 前 12 位。哈希隔离
   **不等于匿名化**（同哈希可跨文件关联，不许在 README 里写成隐私声明）；确认不了当前账号时**不猜、不写、
@@ -884,6 +902,38 @@
   `monthly.cap=10.0`，因为 `_load_initial_credential()` 已从盘上播种快照）。
   ⚠ **但我这次踩了脚本自己注释里写过的坑**：把它的输出套进 `| tail` ⇒ `Start-Process` 起的后端
   继承管道写端句柄 ⇒ 命令永不返回（脚本 158-160 行明写"不要套管道"）。以后跑它一律不带管道。
+
+**按对话的指标：从宿主转录重算，且不再自动清空（2026-10-18 第二格）**
+- **要什么**：用户提了三件事——指标别再自动清空、每个对话单独计算并隔离保存、过往对话若能重算就算出来。
+  第三条的可行性先证再写：转录里每条 assistant 记录确实带 `usage`（含 `costUsd`）与 `timestamp`，
+  本机 116 份文件、18171 条记录、**8792 条带用量**、7 个模型、全量扫 **1.0 秒**、总成本 $49.53。
+- **落点（用户选定）**：独立聚合表 `conversation_usage`，**不动 `usage_records`**。
+  理由写进 D-13：那张表已有两个写入方，第三个用不同 id 描述同一次调用会把速率翻倍。
+  主键取文件名，实测与宿主 `appState.threads[].id` 交集 58/66 ⇒ 读数条将来要按对话取数有现成 join。
+- **历史速率不能算**：转录里唯一的时间是"记录写完的时刻"，父条目→本条目的间隔 p50 就有 20.6 s
+  （含工具执行），照它算出的"tok/s"中位数 12 是**下界**。⇒ 存成 `busy_ms`、面板列名叫"耗时"、
+  永不进 `tokens_per_sec` 的分母。
+- **读数条那侧的"不再清空"**：`sessionStats` 差分序列改成按 threadId 分桶（12 条 LRU）。
+  切走不清、切回续用；但新会话没有自己的样本时仍是破折号——**不许借用上一个会话的速率**，
+  这条不变量比"不清空"更优先，两者不冲突（各自留各自的桶）。
+  `sessionStats` 停答只清**当前会话**的桶（昨天那条一致性判据按桶成立）。
+- **面板**：新表放在 `#dashboard` **外面**——那块整体在未连接时是 `hidden`，而"没登录也能算历史"
+  正是这张表最值钱的时候；`loadConversations()` 因此刻意不过 `configured` 门。
+- **验证**：Python **234 项 OK**（新增 `tests/test_conversations.py` 15 项 + 面板契约 3 项）；
+  读数条夹具 **122 条全绿**，打在改动前的 widget.js 上恰好 1 条红（`returning to a conversation
+  restores its own pace`）⇒ "不再自动清空"确实是被断言的，不是被希望的。
+  端到端在真机跑过：重启后端 → `POST /api/conversations/scan` → `GET /api/conversations`
+  回 58 个对话 / 8792 次请求 / $49.53；`range=today` 收敛到 1 个；强制重扫 1.07 s、
+  未变更时 10 ms。
+- **测试自己踩出来的两条**（都写成了断言）：
+  ① 服务级测试**没锁转录根目录就会去扫开发者自己的 `~/.commandcode/projects`**——
+  第一版就是这样"绿"的（断言 2 次请求，实得 8792）。⇒ 每个会触发扫描的用例都显式钉
+  `COMMANDCODE_QUOTA_TRANSCRIPTS`，并断言 `result["root"]` 就是夹具目录。
+  ② 节流标记起初叫 `skipped`，与扫描器自己的"跳过多少文件"**撞名** ⇒ 改名 `deferred`。
+- **未验证的一格（诚实标注）**：面板新表的**实际渲染**没有自动化覆盖（本项目对面板只有静态契约测试：
+  id 存在性、端点存在性、不被 `#dashboard` 遮住）。布局与列宽要看一眼实机。
+- **生效**：本轮**没改载体**（`mod/index.ts` 一行未动）⇒ 不需要重启宿主；后端已重启（新端点），
+  读数条的按会话分桶要**新建会话或 `Ctrl+R`**（`payload_matches_source=true`，`VERSION` 未升）。
 
 
 ## 10. 安装与卸载的边界

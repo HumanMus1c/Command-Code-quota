@@ -1102,6 +1102,26 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
   check("sample: switching thread starts a fresh counter series", !isFinite(rateValue()),
     String(rateValue()));
 
+  // Coming back must not restart the measurement from nothing - the reading used to be
+  // wiped on every switch, which is what "指标数据不再自动清空" is about.
+  rateThread = "t-rate";
+  bump(2500); await poll();
+  bump(2500); await poll();
+  check("sample: returning to a conversation restores its own pace",
+    Math.abs(rateValue() - 480) <= 6, `${rateValue()} tok/s`);
+
+  // ... and the memory is bounded: enough other conversations evict the oldest one.
+  for (let index = 0; index < 12; index += 1) {
+    rateThread = `t-fill-${index}`;
+    bump(2500); await poll();
+    bump(2500); await poll();
+  }
+  rateThread = "t-rate";
+  bump(2500); await poll();
+  bump(2500); await poll();
+  check("sample: kept series are bounded to the most recent conversations",
+    !isFinite(rateValue()), `${rateValue()} tok/s`);
+
   // A trickle is not a speed. Measured on the real board with the backend down: the counter
   // crept a few dozen tokens across a long window and the chip published "0.3 tok/s".
   const trickleWorld = composerDoc("zh-Hans");

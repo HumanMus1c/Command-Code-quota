@@ -216,6 +216,40 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_bucket_ms
                     ON usage_buckets(bucket_ms DESC);
+                /* Per-conversation totals, recomputed from the host's own transcripts.
+                   Its own table on purpose: usage_records already has two writers (the
+                   billing API and the carrier's live per-request rows), and a third one
+                   describing the same calls under a different id would double-count the
+                   rate. Nothing here is ever deleted by prune() - a conversation's
+                   numbers outlive the board that showed them. */
+                CREATE TABLE IF NOT EXISTS conversation_usage (
+                    session_id TEXT PRIMARY KEY,
+                    project_slug TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL DEFAULT '',
+                    models INTEGER NOT NULL DEFAULT 0,
+                    requests INTEGER NOT NULL DEFAULT 0,
+                    tokens_in INTEGER NOT NULL DEFAULT 0,
+                    tokens_out INTEGER NOT NULL DEFAULT 0,
+                    cache_read INTEGER NOT NULL DEFAULT 0,
+                    cache_write INTEGER NOT NULL DEFAULT 0,
+                    cost_usd REAL NOT NULL DEFAULT 0,
+                    first_ms INTEGER NOT NULL DEFAULT 0,
+                    last_ms INTEGER NOT NULL DEFAULT 0,
+                    busy_ms INTEGER NOT NULL DEFAULT 0,
+                    transcript_bytes INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_conversation_last
+                    ON conversation_usage(last_ms DESC);
+                /* Which transcripts were already folded in, so a rescan costs one stat()
+                   per conversation instead of one re-read of every megabyte. */
+                CREATE TABLE IF NOT EXISTS transcript_scan (
+                    path TEXT PRIMARY KEY,
+                    size INTEGER NOT NULL,
+                    mtime_ms INTEGER NOT NULL,
+                    session_id TEXT NOT NULL DEFAULT '',
+                    scanned_at INTEGER NOT NULL
+                );
                 """
             )
             for key, value in DEFAULT_SETTINGS.items():
@@ -763,6 +797,152 @@ class Store:
             "cache_savings": float(row["cache_savings"] or 0.0),
             "average_cost": (cost_total / requests) if requests else 0.0,
         }
+
+    # ------------------------------------------------------------------
+    # 按对话的用量（由转录重算）
+    # ------------------------------------------------------------------
+
+    def upsert_conversation_usage(self, row: dict[str, Any]) -> None:
+        """One conversation's totals, replaced wholesale from its own transcript.
+
+        The aggregate is recomputed rather than accumulated, so a rescan of a file that
+        shrank or was rewritten cannot leave stale tokens behind.
+        """
+        session_id = str(row.get("session_id") or "").strip()
+        if not session_id:
+            return
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO conversation_usage (
+                    session_id, project_slug, model, models, requests,
+                    tokens_in, tokens_out, cache_read, cache_write, cost_usd,
+                    first_ms, last_ms, busy_ms, transcript_bytes, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(session_id) DO UPDATE SET
+                    project_slug = excluded.project_slug,
+                    model = excluded.model,
+                    models = excluded.models,
+                    requests = excluded.requests,
+                    tokens_in = excluded.tokens_in,
+                    tokens_out = excluded.tokens_out,
+                    cache_read = excluded.cache_read,
+                    cache_write = excluded.cache_write,
+                    cost_usd = excluded.cost_usd,
+                    first_ms = excluded.first_ms,
+                    last_ms = excluded.last_ms,
+                    busy_ms = excluded.busy_ms,
+                    transcript_bytes = excluded.transcript_bytes,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    session_id,
+                    str(row.get("project_slug") or "")[:120],
+                    str(row.get("model") or "")[:120],
+                    int(row.get("models") or 0),
+                    int(row.get("requests") or 0),
+                    int(row.get("tokens_in") or 0),
+                    int(row.get("tokens_out") or 0),
+                    int(row.get("cache_read") or 0),
+                    int(row.get("cache_write") or 0),
+                    float(row.get("cost_usd") or 0.0),
+                    int(row.get("first_ms") or 0),
+                    int(row.get("last_ms") or 0),
+                    int(row.get("busy_ms") or 0),
+                    int(row.get("transcript_bytes") or 0),
+                    now_ms,
+                ),
+            )
+            self._conn.commit()
+
+    def conversation_usage_list(
+        self,
+        *,
+        limit: int = 100,
+        since_ms: int | None = None,
+        project: str | None = None,
+    ) -> list[dict[str, Any]]:
+        where = []
+        params: list[Any] = []
+        if since_ms:
+            where.append("last_ms >= ?")
+            params.append(int(since_ms))
+        if project:
+            where.append("project_slug = ?")
+            params.append(str(project))
+        clause = f"WHERE {' AND '.join(where)}" if where else ""
+        params.append(max(1, min(500, int(limit))))
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT session_id, project_slug, model, models, requests, tokens_in, tokens_out,
+                       cache_read, cache_write, cost_usd, first_ms, last_ms, busy_ms,
+                       transcript_bytes, updated_at
+                FROM conversation_usage {clause}
+                ORDER BY last_ms DESC
+                LIMIT ?
+                """,
+                tuple(params),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def conversation_usage_bounds(self) -> dict[str, Any]:
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS conversations,
+                       COALESCE(SUM(requests), 0) AS requests,
+                       COALESCE(SUM(tokens_in), 0) AS tokens_in,
+                       COALESCE(SUM(tokens_out), 0) AS tokens_out,
+                       COALESCE(SUM(cost_usd), 0) AS cost_usd,
+                       MAX(last_ms) AS newest_ms,
+                       MAX(updated_at) AS scanned_at
+                FROM conversation_usage
+                """
+            ).fetchone()
+        return {
+            "conversations": int(row["conversations"] or 0),
+            "requests": int(row["requests"] or 0),
+            "tokens_in": int(row["tokens_in"] or 0),
+            "tokens_out": int(row["tokens_out"] or 0),
+            "cost_usd": float(row["cost_usd"] or 0.0),
+            "newest_ms": int(row["newest_ms"] or 0),
+            "scanned_at": int(row["scanned_at"] or 0),
+        }
+
+    def conversation_projects(self) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT project_slug FROM conversation_usage WHERE project_slug <> '' ORDER BY project_slug"
+            ).fetchall()
+        return [str(row["project_slug"]) for row in rows]
+
+    def transcript_state(self, path: str) -> tuple[int, int] | None:
+        """(size, mtime_ms) of the last scan of this transcript, or None."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT size, mtime_ms FROM transcript_scan WHERE path = ?", (path,)
+            ).fetchone()
+        if not row:
+            return None
+        return int(row["size"]), int(row["mtime_ms"])
+
+    def transcript_mark(self, path: str, *, size: int, mtime_ms: int, session_id: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO transcript_scan (path, size, mtime_ms, session_id, scanned_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(path) DO UPDATE SET
+                    size = excluded.size,
+                    mtime_ms = excluded.mtime_ms,
+                    session_id = excluded.session_id,
+                    scanned_at = excluded.scanned_at
+                """,
+                (path, int(size), int(mtime_ms), str(session_id or ""), int(time.time() * 1000)),
+            )
+            self._conn.commit()
 
     def close(self) -> None:
         with self._lock:

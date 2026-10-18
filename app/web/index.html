@@ -377,6 +377,44 @@
     </section>
   </main>
 
+  <main class="dashboard conversations-shell" id="conversations-shell">
+    <section class="panel conversations-panel">
+      <header class="panel-heading">
+        <div>
+          <span class="section-kicker">按对话</span>
+          <h2>对话用量</h2>
+        </div>
+        <div class="records-tools">
+          <select id="conversation-project-filter" class="select"></select>
+          <button class="button secondary" id="conversations-rescan" type="button">重新计算</button>
+          <span class="table-note" id="conversations-count">--</span>
+        </div>
+      </header>
+      <p class="records-note">
+        数字由本机重算宿主自己的会话转录得到，覆盖历史对话，且不需要登录态；对话一旦算出就不会被自动清理。
+        「耗时」取相邻两条记录之间的间隔，含工具执行时间，因此是下界，不作为生成速度使用。
+      </p>
+      <div class="table-wrap">
+        <table class="records-table">
+          <thead>
+            <tr>
+              <th>项目</th>
+              <th>主要模型</th>
+              <th class="num">请求</th>
+              <th class="num">输入</th>
+              <th class="num">输出</th>
+              <th class="num">费用</th>
+              <th class="num">耗时</th>
+              <th>最近活动</th>
+            </tr>
+          </thead>
+          <tbody id="conversations-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
   <aside class="drawer-backdrop" id="drawer-backdrop" hidden></aside>
   <aside class="settings-drawer" id="settings-drawer" aria-hidden="true">
     <header class="drawer-head">

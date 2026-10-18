@@ -204,9 +204,11 @@
     statsAt: 0,
     inFlight: false,
     samples: [],
-    // Per-thread output-token samples: the only token series that moves, since the
-    // account-level counters are cached aggregates (D-12).
-    outSamples: [],
+    // Per-thread output-token series: the only token source that moves, since the
+    // account-level counters are cached aggregates (D-12). Keyed by thread id and kept
+    // when the user switches away, so coming back does not restart the measurement -
+    // but a thread never borrows another thread's pace.
+    outSamplesByThread: {},
   };
 
   const layout = {
@@ -658,6 +660,9 @@
    * figure (M-4) is the one that can be trusted. */
   const MIN_RATE_TOKENS = 100;
   const SAMPLE_RING = 60;
+  // Conversations whose pace series is kept. Each is at most 60 samples, so the ceiling
+  // costs a few tens of kilobytes and bounds what a long session can accumulate.
+  const THREAD_BUCKETS = 12;
 
   function derivedRates() {
     const span = state.samples;
@@ -678,9 +683,34 @@
    * not from `usage.totalTokensOut`: the account-level token counters are cached
    * period aggregates and never move, so a difference over them is never a rate (D-12).
    * Polls are only taken while the board is visible - a 15s background poll would bill
-   * idle time to the denominator and report a fraction of the real speed. */
+   * idle time to the denominator and report a fraction of the real speed.
+   *
+   * One series per thread id, kept after switching away: the reading used to be wiped on
+   * every switch, so returning to a conversation restarted it from nothing. Reading it
+   * back is still only ever for the thread on screen. */
+  function outSamplesFor(threadId) {
+    const buckets = state.outSamplesByThread;
+    if (!threadId) {
+      return null;
+    }
+    const existing = buckets[threadId];
+    if (existing) {
+      // Re-insert so the cap drops the least recently written conversation, not whichever
+      // id happens to sort first.
+      delete buckets[threadId];
+      buckets[threadId] = existing;
+      return existing;
+    }
+    buckets[threadId] = [];
+    const keys = Object.keys(buckets);
+    for (let index = 0; index < keys.length - THREAD_BUCKETS; index += 1) {
+      delete buckets[keys[index]];
+    }
+    return buckets[threadId];
+  }
+
   function derivedThroughput() {
-    const span = state.outSamples;
+    const span = outSamplesFor(state.threadId) || [];
     if (span.length < 2) {
       return NaN;
     }
@@ -715,18 +745,22 @@
     if (document.hidden) {
       return;
     }
+    const span = outSamplesFor(state.threadId);
+    if (!span) {
+      return;
+    }
     const out = Number(stats && stats.tokens && stats.tokens.output);
     if (!isFinite(out)) {
       return;
     }
-    const last = state.outSamples[state.outSamples.length - 1];
+    const last = span[span.length - 1];
     if (last && out < last.out) {
       // A regenerated answer or a compaction: what came before is not this thread's pace.
-      state.outSamples = [];
+      span.length = 0;
     }
-    state.outSamples.push({ at: now(), out });
-    if (state.outSamples.length > SAMPLE_RING) {
-      state.outSamples.shift();
+    span.push({ at: now(), out });
+    if (span.length > SAMPLE_RING) {
+      span.shift();
     }
   }
 
@@ -1898,9 +1932,10 @@
         state.stats = null;
         state.statsAt = 0;
         state.samples = state.samples.slice(-1);
-        // The token series belongs to the thread that produced it, unlike the
-        // account-wide credit window.
-        state.outSamples = [];
+        // The token series is per conversation and stays where it is: switching away and
+        // back used to restart the reading from nothing. The new thread has no series of
+        // its own yet, so the chip shows a dash until it does - never the other
+        // conversation's pace.
         state.generation = generation + 1;
         // Quota already arrived in this pass; without this the board would sit on
         // "waiting" for another whole poll cycle after every thread switch.
@@ -1920,8 +1955,12 @@
         } else {
           state.stats = null;
           // No stats, no pace: the cache and context chips go to a dash on this same
-          // reply, and a rate left over from the last good answer would disagree.
-          state.outSamples = [];
+          // reply, and a rate left over from the last good answer would disagree. Only
+          // this conversation's series - the outage is per thread, not global.
+          const span = outSamplesFor(state.threadId);
+          if (span) {
+            span.length = 0;
+          }
         }
       }
     } catch (error) {

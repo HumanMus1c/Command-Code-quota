@@ -275,6 +275,13 @@ html[data-theme="light"] .theme-sun { display: block; }
   padding: 88px clamp(16px, 4vw, 48px) 48px;
 }
 
+/* The conversation table lives outside the credential-gated #dashboard, so it is often
+   the only thing on screen; it must not inherit the 88px clearance the dashboard reserves
+   for its page heading. */
+.conversations-shell {
+  padding-top: 24px;
+}
+
 .onboarding {
   display: grid;
   min-height: 100vh;

@@ -38,6 +38,7 @@ const app = {
   modelDim: "tokens",
   trendMetric: "cost",
   records: { page: 1, page_size: 20, total: 0, model: "", rows: [] },
+  conversations: { rows: [], projects: [], totals: {}, project: "" },
   pollHandle: null,
   countdownTimer: null,
   liveStarted: false,
@@ -100,6 +101,7 @@ function bindEvents() {
       app.records.page = 1;
       loadDashboard();
       loadRecords();
+      loadConversations();
     });
   });
 
@@ -146,6 +148,13 @@ function bindEvents() {
     app.records.model = $("record-model-filter").value;
     app.records.page = 1;
     loadRecords();
+  });
+  $("conversation-project-filter").addEventListener("change", () => {
+    app.conversations.project = $("conversation-project-filter").value || "";
+    loadConversations();
+  });
+  $("conversations-rescan").addEventListener("click", () => {
+    rescanConversations($("conversations-rescan"));
   });
 
   document.querySelectorAll("#refresh-segment button").forEach((button) => {
@@ -214,6 +223,10 @@ async function init() {
     showToast(error.message, "error");
     setLiveState("offline", "服务无响应");
   }
+  // Outside handleState() on purpose: the per-conversation table is computed from the
+  // transcripts on this disk, so it has an answer even when no account is connected -
+  // and #dashboard is hidden in exactly that case.
+  loadConversations();
   app.countdownTimer = window.setInterval(tickClock, 1000);
   tickClock();
 }
@@ -413,8 +426,108 @@ async function loadRecords() {
   }
 }
 
-async function connectFromOnboarding() {
-  const key = $("api-key").value.trim();
+// 按对话的用量由本机重算宿主的会话转录得到，与登录态无关，所以这里刻意不加
+// `app.state.configured` 门：没连上账户时，这张表恰恰是唯一还能给出答案的地方。
+async function loadConversations() {
+  const params = new URLSearchParams({ range: app.range, limit: "60" });
+  if (app.conversations.project) {
+    params.set("project", app.conversations.project);
+  }
+  try {
+    const payload = await api(`/api/conversations?${params.toString()}`);
+    app.conversations.rows = payload.conversations || [];
+    app.conversations.projects = payload.projects || [];
+    app.conversations.totals = payload.totals || {};
+    renderConversationFilter(app.conversations.projects);
+    renderConversations();
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+async function rescanConversations(button) {
+  button.disabled = true;
+  try {
+    const result = await api("/api/conversations/scan", { method: "POST", body: "{}" });
+    await loadConversations();
+    if (result.ok) {
+      showToast(`已重算 ${formatInteger(result.sessions || 0)} 个对话`, "success");
+    } else {
+      showToast(result.error || "转录不可读", "error");
+    }
+  } catch (error) {
+    showToast(error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function renderConversationFilter(projects) {
+  const select = $("conversation-project-filter");
+  const current = app.conversations.project;
+  select.replaceChildren();
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = "全部项目";
+  select.append(all);
+  projects.forEach((slug) => {
+    const option = document.createElement("option");
+    option.value = slug;
+    option.textContent = slug;
+    select.append(option);
+  });
+  select.value = projects.includes(current) ? current : "";
+  app.conversations.project = select.value;
+}
+
+function renderConversations() {
+  const rows = app.conversations.rows || [];
+  const totals = app.conversations.totals || {};
+  if (!contentChanged("conversations", [app.range, app.conversations.project, rows, totals])) {
+    return;
+  }
+  $("conversations-count").textContent =
+    `${formatInteger(totals.conversations || 0)} 个对话 · ` +
+    `${formatCompact(totals.requests || 0)} 次请求 · ` +
+    `${formatMoney(totals.cost_usd || 0)}`;
+  const body = $("conversations-body");
+  body.replaceChildren();
+  if (!rows.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 8;
+    cell.className = "empty-cell";
+    cell.textContent = "当前范围内没有可重算的对话转录";
+    row.append(cell);
+    body.append(row);
+    return;
+  }
+  rows.forEach((item) => {
+    const row = document.createElement("tr");
+    const cells = [
+      { text: item.project_slug || "--", className: "model-cell" },
+      { text: item.model || "--", className: "model-cell" },
+      { text: formatInteger(item.requests || 0), className: "num" },
+      { text: formatCompact(item.tokens_in || 0), className: "num" },
+      { text: formatCompact(item.tokens_out || 0), className: "num" },
+      { text: formatMoney(item.cost_usd || 0), className: "num strong" },
+      { text: formatDuration(item.busy_ms || 0), className: "num muted" },
+      { text: formatDateTime(item.last_ms || 0), className: "" },
+    ];
+    cells.forEach((entry) => {
+      const cell = document.createElement("td");
+      cell.className = entry.className;
+      cell.textContent = entry.text;
+      if (entry.className.includes("model-cell")) {
+        cell.title = entry.text;
+      }
+      row.append(cell);
+    });
+    body.append(row);
+  });
+}
+
+async function connectFromOnboarding() {  const key = $("api-key").value.trim();
   const remember = $("remember-key").checked;
   const button = $("connect-button");
   if (!key) {

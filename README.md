@@ -334,6 +334,23 @@ python entry.py --serve --port 18927 --demo
 预览页里的读数来自模拟的宿主接口与真实计算出的 `/api/live` 派生指标；它只用于看效果，
 不是挂载通道。
 
+### 按对话的用量（本机重算，含历史对话）
+
+面板底部有一张「对话用量」表：每个对话一行，列出项目、主要模型、请求数、输入/输出 token、
+费用、耗时与最近活动时间。它不来自计费接口，也不依赖读数条——服务直接重算宿主自己写的会话
+转录 `~/.commandcode/projects/<项目>/<会话ID>.jsonl`（每条 assistant 记录带
+`{timestamp, model, usage{inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd}}`）。
+
+- **不需要登录态**：转录就在本机磁盘上。这张表也因此放在 `#dashboard` 之外——那块整体在
+  未连接账户时是隐藏的，而"没登录也算得出历史"正是它的用处。
+- **不会自动清空**：结果存在独立的 `conversation_usage` 表里，`prune()` 只清理额快照，
+  有测试钉住这一点。重算是幂等的（整份文件重算后整体替换），所以反复扫描不会翻倍。
+- **耗时是下界**：转录里只有"记录写完的时刻"，相邻两条之间的间隔包含工具执行时间
+  （实测中位数 20.6 秒），所以这一列叫「耗时」，不参与 `tok/s` 的计算。
+- **增量**：只有大小或修改时间变过的文件会被重读；116 个对话全量重扫约 1 秒，稳态约 10 毫秒。
+- 想指向别处的转录：环境变量 `COMMANDCODE_QUOTA_TRANSCRIPTS`（测试与排查用）。
+- 面板上的「重新计算」按钮走 `POST /api/conversations/scan`；服务自己每 45 秒增量扫一次。
+
 ### 日常一键（推荐）
 
 **双击 `panel-window.cmd`**（或 `powershell -File .\open-panel.ps1`）。它做两件事：先确保

@@ -95,6 +95,31 @@ class PanelWindowTests(unittest.TestCase):
     def setUp(self) -> None:
         self.panel = (REPO / "open-panel.ps1").read_text(encoding="utf-8-sig")
 
+    def test_every_id_the_panel_touches_exists_in_the_markup(self) -> None:
+        # The panel has no browser test of its own, and a mistyped id is a boot-time
+        # TypeError that leaves the page half-rendered. Comparing the two files catches it.
+        script = (REPO / "app" / "web" / "app.js").read_text(encoding="utf-8")
+        html = (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8")
+        referenced = set(re.findall(r'\$\("([A-Za-z0-9_-]+)"\)', script))
+        self.assertGreater(len(referenced), 50, "no ids found - did the $() helper get renamed?")
+        missing = sorted(name for name in referenced if f'id="{name}"' not in html)
+        self.assertEqual(missing, [])
+
+    def test_the_conversation_table_is_not_behind_the_credential_gate(self) -> None:
+        # #dashboard is hidden while no account is connected, and recomputing past
+        # conversations is exactly the thing that works without one.
+        html = (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8")
+        gate = html.index('<main class="dashboard" id="dashboard"')
+        self.assertNotIn("conversations-panel", html[gate:html.index("</main>", gate)])
+        self.assertIn('<main class="dashboard conversations-shell"', html)
+
+    def test_the_panel_asks_the_conversation_endpoints_that_exist(self) -> None:
+        script = (REPO / "app" / "web" / "app.js").read_text(encoding="utf-8")
+        server = (REPO / "app" / "server.py").read_text(encoding="utf-8")
+        self.assertIn("/api/conversations", script)
+        self.assertIn('path == "/api/conversations" and method == "GET"', server)
+        self.assertIn('path == "/api/conversations/scan" and method == "POST"', server)
+
     def test_the_panel_window_is_not_debuggable(self) -> None:
         # --remote-allow-origins=* hands the window to any local page; the panel
         # only reads data. Judge the code, not the help block that explains why the
