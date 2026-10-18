@@ -66,6 +66,10 @@
       session: "本对话",
       consumption: "消耗",
       cacheHit: "命中",
+      cacheFromBuckets: "来源：计费桶（今日）",
+      cacheFromTranscriptsToday: "来源：转录重算（今日）",
+      cacheFromTranscripts7d: "来源：转录重算（近 7 天）",
+      cacheFromThread: "来源：本对话计数器",
       throughput: "吞吐",
       remaining: "cr 剩余",
       pendingReset: "待重置",
@@ -96,6 +100,10 @@
       session: "Chat",
       consumption: "Burn",
       cacheHit: "Cache",
+      cacheFromBuckets: "source: billing buckets (today)",
+      cacheFromTranscriptsToday: "source: recomputed from transcripts (today)",
+      cacheFromTranscripts7d: "source: recomputed from transcripts (last 7 days)",
+      cacheFromThread: "source: this conversation's counters",
       throughput: "Rate",
       remaining: "cr left",
       pendingReset: "reset pending",
@@ -435,8 +443,9 @@
     return layout.editing ? ` title="${locale().dragHint}"` : "";
   }
 
-  const chip = (id, label, value, extraClass) =>
-    `<span class="chip${extraClass ? " " + extraClass : ""}" data-metric="${id}"${grab()}>` +
+  const chip = (id, label, value, extraClass, title) =>
+    `<span class="chip${extraClass ? " " + extraClass : ""}"${title ? ` title="${title}"` : ""} ` +
+    `data-metric="${id}"${grab()}>` +
     `<b>${label}</b><em>${value}</em>${chrome(id)}</span>`;
 
   function meterChip(id, label, used, cap, resetAt, extraClass) {
@@ -868,8 +877,24 @@
           ? chip("burn", L.consumption, `${(Number(burn.burn_per_hour) / 60).toFixed(3)} c/m`,
               burn.verdict === "before_reset" ? "bad" : "")
           : "";
-      case "cache":
-        return isFinite(rates.hit_rate_pct) ? chip("cache", L.cacheHit, `${rates.hit_rate_pct.toFixed(1)}%`) : "";
+      case "cache": {
+        if (!isFinite(rates.hit_rate_pct)) {
+          return "";
+        }
+        // The share is the same pool whichever table it came from, but the window is not: the
+        // billing buckets need a browser session this machine does not have, so the number is
+        // usually recomputed from the transcripts, and just after midnight "today" holds no
+        // calls at all, so that fallback widens to a week. Named from four fixed strings - the
+        // payload's own values never reach the markup (D-3).
+        const notes = {
+          buckets: L.cacheFromBuckets,
+          "transcripts-today": L.cacheFromTranscriptsToday,
+          "transcripts-7d": L.cacheFromTranscripts7d,
+          thread: L.cacheFromThread,
+        };
+        return chip("cache", L.cacheHit, `${rates.hit_rate_pct.toFixed(1)}%`, "",
+          notes[rates.cache_note] || "");
+      }
       case "rate":
         return isFinite(rates.tokens_per_sec)
           ? chip("rate", L.throughput, `${rates.tokens_per_sec.toFixed(1)} tok/s`)
@@ -1914,11 +1939,20 @@
     const pushed = (state.pushed && state.pushed.rates) || {};
     const pushedRate = number(pushed.tokens_per_sec);
     const hit = number(pushed.hit_rate_pct);
+    const own = cacheHit(state.stats);
     return {
       // The service knows each request's streaming duration, so its tok/s wins;
       // the readout's own sampling is what keeps the chip alive with no service.
       tokens_per_sec: isFinite(pushedRate) ? pushedRate : derivedThroughput(),
-      hit_rate_pct: isFinite(hit) ? hit : cacheHit(state.stats),
+      hit_rate_pct: isFinite(hit) ? hit : own,
+      // Which table the share came from, resolved to one of four fixed names. Anything the
+      // service has not named gets no tooltip at all - claiming a source the number did not
+      // use is worse than saying nothing, and the payload's strings never reach the markup.
+      cache_note: !isFinite(hit) && !isFinite(own) ? null
+        : !isFinite(hit) ? "thread"
+          : pushed.cache_basis === "transcripts"
+            ? (pushed.cache_window === "7d" ? "transcripts-7d" : "transcripts-today")
+            : pushed.cache_basis === "buckets" ? "buckets" : null,
     };
   }
 

@@ -1043,6 +1043,62 @@ const METRICS = 12;
       "avg,cost,session,tokens,requests,rate,cache,burn,ctx,month,week,five",
     commitRun.win.window.__ccqLayout().order.join(","));
 
+  // ---- the cache chip names the table its share came from ----
+  // The billing buckets only fill from the browser-session leg, so on an api-key machine
+  // the number is recomputed from the transcripts, and just after midnight that fallback
+  // widens to a week. Same label, three different windows - so the window has to be said.
+  const cacheWorld = composerDoc("zh-Hans");
+  const cacheRun = run({
+    doc: cacheWorld.doc,
+    electronAPI: {
+      accountOverview: async () => ({ success: true, overview: OVERVIEW }),
+      getAppState: async () => ({ success: true, state: { activeThreadId: "t-cache" } }),
+      sessionStats: async () => ({
+        success: true,
+        stats: {
+          branches: 1, messages: 3, contextUsage: { current: 10, limit: 100 },
+          tokens: { input: 200, output: 10, cacheRead: 800, cacheWrite: 0 },
+        },
+      }),
+    },
+  });
+  const cacheChip = () => {
+    const html = findById(cacheWorld.doc.documentElement, "command-code-quota-widget")
+      .shadow.getElementById("row").innerHTML;
+    const seg = /<span class="chip[^"]*"(?: title="([^"]*)")? data-metric="cache">[\s\S]*?<em>([^<]*)<\/em>/
+      .exec(html);
+    return seg ? { title: seg[1] || "", value: seg[2], html } : null;
+  };
+  const pushCache = (rates) => cacheRun.win.window.__ccqUpdate({
+    version: VERSION, server_time: Date.now(), rates, projections: {},
+  });
+  await cacheRun.fire("timeout");   // the first cycle only adopts the thread id
+  await tick();
+  await cacheRun.fire("timeout");
+  await tick();
+  pushCache({ hit_rate_pct: 49.2, cache_basis: "transcripts", cache_window: "7d" });
+  await tick();
+  check("cache: a recomputed share says so, and says which window it covers",
+    cacheChip() && cacheChip().value === "49.2%" && /转录重算/.test(cacheChip().title)
+      && /7 天/.test(cacheChip().title), JSON.stringify(cacheChip() && cacheChip().title));
+  pushCache({ hit_rate_pct: 61.0, cache_basis: "buckets", cache_window: "today" });
+  await tick();
+  check("cache: the billing buckets are named as the buckets, not as a recomputation",
+    cacheChip() && /计费桶/.test(cacheChip().title) && !/转录/.test(cacheChip().title),
+    JSON.stringify(cacheChip() && cacheChip().title));
+
+  // An unlabelled source must produce no tooltip rather than a guessed one, and the
+  // payload's own strings must never become markup (D-3).
+  pushCache({
+    hit_rate_pct: "<img src=x onerror=alert(1)>",
+    cache_basis: "<script>x</script>", cache_window: "<b>",
+  });
+  await tick();
+  check("cache: an unnamed source falls back to this thread's own counters, with no injected text",
+    cacheChip() && cacheChip().value === "80.0%" && /本对话/.test(cacheChip().title)
+      && !/onerror|<script>/.test(cacheChip().html),
+    JSON.stringify(cacheChip() && { v: cacheChip().value, t: cacheChip().title }));
+
   // ---- the output pace is sampled from this thread's moving counter ----
   // `usage.totalTokensOut` is a cached period aggregate and never moves (D-12), so
   // tok/s has to come from this thread's sessionStats counter, divided only by the

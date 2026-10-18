@@ -184,7 +184,43 @@ class ActivityRateTestCase(LiveTestCaseBase):
 
     def test_no_cache_buckets_report_no_hit_rate(self) -> None:
         # Absence is not a measured 0.0%: the readout must drop the chip.
-        self.assertIsNone(self.service.live()["rates"]["hit_rate_pct"])
+        rates = self.service.live()["rates"]
+        self.assertIsNone(rates["hit_rate_pct"])
+        self.assertIsNone(rates["cache_basis"])
+
+    def test_no_buckets_recompute_the_hit_rate_from_the_transcripts(self) -> None:
+        # An api-key credential never fills the bucket table, so this chip was a permanent dash
+        # while every transcript entry recorded `cacheReadTokens`. Same share, same natural day.
+        self.service.store.upsert_conversation_usage({
+            "session_id": "s-cache", "project_slug": "d-x", "model": "m/x", "models": 1,
+            "requests": 3, "tokens_in": 600, "tokens_out": 50,
+            "cache_read": 1400, "cache_write": 0, "cost_usd": 0.0,
+            "first_ms": _now_ms(), "last_ms": _now_ms(), "busy_ms": 1000, "transcript_bytes": 100,
+        })
+        rates = self.service.live()["rates"]
+        self.assertAlmostEqual(rates["hit_rate_pct"], 70.0, places=2)
+        self.assertEqual(rates["cache_basis"], "transcripts")
+
+    def test_the_upstream_buckets_outrank_the_transcript_fallback(self) -> None:
+        # Two sources, one precedence, and the payload names which one is on screen - otherwise
+        # a billing number and a locally recomputed one are indistinguishable (D-11/D-12).
+        self.service.store.upsert_conversation_usage({
+            "session_id": "s-cache", "project_slug": "d-x", "model": "m/x", "models": 1,
+            "requests": 3, "tokens_in": 600, "tokens_out": 50,
+            "cache_read": 1400, "cache_write": 0, "cost_usd": 0.0,
+            "first_ms": _now_ms(), "last_ms": _now_ms(), "busy_ms": 1000, "transcript_bytes": 100,
+        })
+        self.service.store.insert_usage_buckets([
+            {
+                "model": "m/x",
+                "time_bucket": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
+                "requests": 5, "tokens_in": 1000, "tokens_out": 10, "tokens_total": 1010,
+                "cache_read_tokens": 900, "cache_write_tokens": 0,
+            }
+        ])
+        rates = self.service.live()["rates"]
+        self.assertAlmostEqual(rates["hit_rate_pct"], 90.0, places=2)
+        self.assertEqual(rates["cache_basis"], "buckets")
 
     def test_no_records_has_no_basis(self) -> None:
         rates = self.service.live()["rates"]

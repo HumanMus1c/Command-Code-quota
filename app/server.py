@@ -999,6 +999,28 @@ class QuotaService:
         rates["hit_rate_pct"] = (
             round(float(cache.get("hit_rate") or 0.0), 2) if cache.get("tokens_in") else None
         )
+        rates["cache_basis"] = "buckets" if cache.get("tokens_in") else None
+        rates["cache_window"] = "today" if cache.get("tokens_in") else None
+        if rates["hit_rate_pct"] is None:
+            # The buckets only fill from the browser-session leg, so an api-key credential left
+            # this chip a permanent dash while every transcript entry recorded
+            # `cacheReadTokens`. Same share, same pool - `cache_read / (input + cache_read)` is
+            # how the widget already reads one thread's cache, and the bucket table's
+            # `cache_read / tokens_in` where its `tokens_in` is the whole prompt.
+            #
+            # Today first, then a week: at 00:30 the day holds no calls yet, and a chip that
+            # dashes for the first half of every day is not measuring anything either. The
+            # window travels with the number and the readout puts it in the tooltip, so the
+            # wider slice is stated rather than smuggled in (D-11/D-12).
+            for window_key in ("today", "7d"):
+                since = self.store.usage_range_ms(window_key)
+                totals = self.store.conversation_cache_totals(since)
+                prompt = totals["tokens_in"] + totals["cache_read"]
+                if prompt > 0:
+                    rates["hit_rate_pct"] = round(totals["cache_read"] / prompt * 100.0, 2)
+                    rates["cache_basis"] = "transcripts"
+                    rates["cache_window"] = window_key
+                    break
 
         records, new_count = self.store.usage_records_newer_than(
             max(0, int(since_ms)),

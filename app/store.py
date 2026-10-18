@@ -887,6 +887,29 @@ class Store:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def conversation_cache_totals(self, since_ms: int | None = None) -> dict[str, int]:
+        """Prompt-side cache totals over the transcripts, for one natural day or all of them.
+
+        `tokens_in` here is the host's `inputTokens`, which **excludes** cached reads, so the
+        hit rate is `cache_read / (tokens_in + cache_read)`. That is the same share the bucket
+        table reports as `cache_read / tokens_in`, because its `tokens_in` is the whole prompt:
+        one口径, two sources, so the chip never changes meaning when it falls back.
+        """
+        clause, params = ("WHERE last_ms >= ?", (int(since_ms),)) if since_ms else ("", ())
+        with self._lock:
+            row = self._conn.execute(
+                f"""
+                SELECT COALESCE(SUM(cache_read), 0) AS cache_read,
+                       COALESCE(SUM(tokens_in), 0) AS tokens_in
+                FROM conversation_usage {clause}
+                """,
+                params,
+            ).fetchone()
+        return {
+            "cache_read": int(row["cache_read"] or 0),
+            "tokens_in": int(row["tokens_in"] or 0),
+        }
+
     def conversation_usage_bounds(self) -> dict[str, Any]:
         with self._lock:
             row = self._conn.execute(
