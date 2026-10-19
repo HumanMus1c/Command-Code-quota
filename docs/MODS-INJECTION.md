@@ -164,7 +164,17 @@
   ⚠ 同一批数据暴露出口径性质：载体量的是 `model_request_start`→`end` 的**墙钟**，含排队与等待，
   所以一次被拖长的调用会把整个窗口的 tok/s 一起压低（那 136 秒的一轮把服务给的 tok/s 打到 2.1）。
   服务的 tok/s 是**窗口均值**，不是峰值速度；读数条自己的自采样不受这个影响。
-  载体改动**要宿主重启**才装载；服务侧新路由要**重启服务**才有（实测旧进程回
+- **2026-10-19 A：每行知道自己属于哪场对话**。载体多订阅一个官方事件
+  `cmd.on("run_start", {sessionId})` 绑定本场（一个 mod host == 一场对话），
+  `POST /api/usage/local` 的每行因此多一个 `session` 字段 => `usage_records.session_id`
+  （新库建表即有；旧库 `ALTER TABLE ADD COLUMN` 迁移，**不重建表** - 那等于删掉这个功能唯一
+  要积累的实测历史）。绑定成功时写一行 `USAGE_BOUND inst=... session=set`（每进程一次，
+  多次 run_start 不重复）。真机读回：
+  `{"id":"43216#2-1","session_id":"abddc0d4-2cfd-...","tokens_out":45,"duration_ms":8316}`。
+  打标之前的行 `session_id=''` => 聚合侧按"归属未知"跳过，**不当成 0**。
+  载体夹具由 59 条增至 **63 条**（绑定上屏 / 重复绑定只记一次 / 未绑定时 session 为空 /
+  坏标签丢标签不丢行）。
+  载体改动**新建会话即装载**（harness 对每个 mod 文件 `createJiti({moduleCache:false})`，每场会话重读+重转译，实测 1.1-2.1 ms）=> 不必重启宿主，但**已开着的那场不会换代码**；服务侧新路由要**重启服务**才有（实测旧进程回
   `{"ok":false,"error":"not found"}`）。结清方式：`open-panel.ps1 -Restart`（**别给它套管道**，
   见 `docs/DESIGN.md` §9 那条运维事实）→ 跑两轮对话 → `entry.py --status` 看 `mod.rows > 0` →
   `curl 127.0.0.1:18927/api/live` 看 `rates.basis` 是否离开 `none`。
