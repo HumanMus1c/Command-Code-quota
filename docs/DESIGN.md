@@ -6,7 +6,9 @@
 `sw.js`、`app/chrome_mode.py`）判为废弃。**2026-10-16 改判并落地**：独立面板窗口是本项目**唯一的手动
 入口**（`panel-window.cmd` → `open-panel.ps1`），读数条由宿主自己加载的 mod 挂载；Chrome 凭据模式
 （`app/chrome_mode.py`，9333）作为**浏览器会话捕获**保留，不再是日常入口。同一天拆掉了宿主的
-`--remote-debugging-port` 那条腿（本文 §5 与 `docs/MODS-INJECTION.md` §14）。
+`--remote-debugging-port` 那条腿（本文 §5 与 `docs/MODS-INJECTION.md` §14）。**2026-10-19 起**这个入口
+开窗不再借浏览器：pywebview 承载系统 WebView2 运行库（本文 §13），上面提到的
+`manifest.webmanifest` 与 `sw.js` 已随 PWA 那条腿一起删除。
 
 格式约定：每条结论后标注 **\[实测\]**（本机命令/文件读取直接得出）、**\[静态\]**（读宿主构建产物推断）、
 **\[未验证\]**（尚无真机证据，禁止据此报告"跑通"）。
@@ -634,6 +636,7 @@
   `GOATGaugeWatchdog`（卸载锚）、`GOATGAUGE_*` 兼容读、扫旧的旧前缀。
 - **新增入口**：`open-panel.ps1` + `panel-window.cmd`（双击）。它调用 `start-readout.ps1` 确保后端，
   再用 `--app=` / PWA `--app-id` 开独立窗口，**不带调试端口、不带 `--remote-allow-origins`**。
+  （2026-10-19：`--app=` 与 PWA 这两条开窗分支已由 §13 拆除，"不带调试端口"这条约束原样保留。）
   `launch.ps1` 保持原职（Chrome 凭据模式的窗口是 Cookie Watcher 的读取源），没有改造成面板入口——
   读完整份才发现这层依赖，改造会静默断掉凭据路径。
 - **这一轮我自己制造又修掉的两个问题（都写进代码注释与测试）**：
@@ -1580,5 +1583,5 @@
 
 - `46f4c2c` `[feat] Host the panel window on the system WebView2 runtime instead of a browser`
 - `8565d86` `[fix] Show the panel window instead of loading it hidden`
-- 本节与 README 两处改写：`945f0f9`（回滚点仍是 `7151fef`，那一行由下一个提交回填）
+- 本节与 README 两处改写：`945f0f9`，回填这行 hash 的补正提交是 `dd98941`
 - 回滚点 `7151fef`（本轮改动前的干净树）。
