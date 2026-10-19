@@ -10,7 +10,7 @@
 (() => {
   "use strict";
 
-  const VERSION = "21";
+  const VERSION = "22";
   const ID = "command-code-quota-widget";
   const POLL_VISIBLE_MS = 2500;
   const POLL_HIDDEN_MS = 15000;
@@ -257,7 +257,13 @@
     { id: "cost", label: () => locale().cost },
     { id: "avg", label: () => locale().average },
   ];
-  const DEFAULT_ORDER = METRICS.map((metric) => metric.id);
+  /* The status dot is a member of the board but not a metric: it takes part in the
+   * order (so it can be dragged and can serve as another chip's drop target) and it
+   * never offers a hide control, so `hidden` and the picker stay metric-only.
+   * Sitting last in the default order is where it was drawn before it was movable,
+   * which is also where a layout saved by an older build adopts it (P-6). */
+  const STATUS_ID = "status";
+  const DEFAULT_ORDER = METRICS.map((metric) => metric.id).concat(STATUS_ID);
 
   function placeholderHtml(id) {
     const metric = METRICS.filter((item) => item.id === id)[0];
@@ -342,7 +348,7 @@
   }
 
   function hideMetric(id) {
-    if (layout.hidden.indexOf(id) === -1 && DEFAULT_ORDER.indexOf(id) >= 0) {
+    if (id !== STATUS_ID && layout.hidden.indexOf(id) === -1 && DEFAULT_ORDER.indexOf(id) >= 0) {
       layout.hidden.push(id);
       render();
     }
@@ -442,7 +448,9 @@
   }
 
   function chrome(id) {
-    if (!layout.editing) {
+    if (!layout.editing || id === STATUS_ID) {
+      // The dot is not a metric: no hide control, so it can never reach `hidden`
+      // and never appears in the picker.
       return "";
     }
     const L = locale();
@@ -965,13 +973,22 @@
     }
   }
 
+  /* The dot is a board member now, so it is painted from the order loop, not from
+   * the tools. Its `title` carries the data age, and in the editor the drag hint has
+   * to ride inside that same attribute: a second `title` on one element is dropped by
+   * the HTML parser, so the chip would keep the age and lose the affordance. */
+  function dotHtml(fresh) {
+    const L = locale();
+    const title = layout.editing ? `${fresh.text} · ${L.dragHint}` : fresh.text;
+    return `<span class="chip dot" data-metric="${STATUS_ID}" data-state="${fresh.state}"` +
+      ` title="${title}" aria-label="${fresh.text}"><i aria-hidden="true"></i></span>`;
+  }
+
   function toolsHtml(fresh) {
     const L = locale();
     const busy = fresh.state === "empty" || fresh.state === "error" ? "true" : "false";
     if (!layout.editing) {
       return [
-        `<span class="chip dot" data-state="${fresh.state}" title="${fresh.text}"` +
-        ` aria-label="${fresh.text}"><i aria-hidden="true"></i></span>`,
         `<button class="tool" type="button" data-act="edit" title="${L.edit}"` +
         ` aria-label="${L.edit}" aria-busy="${busy}">⚙</button>`,
       ];
@@ -990,8 +1007,6 @@
         }</span>`
       : "";
     return [
-      `<span class="chip dot" data-state="${fresh.state}" title="${fresh.text}"` +
-      ` aria-label="${fresh.text}"><i></i></span>`,
       `<span class="tools"><span class="picker-wrap">${picker}` +
       `<button class="tool" type="button" data-act="add" title="${L.add}" aria-label="${L.add}"` +
       ` aria-haspopup="true" aria-expanded="${layout.picker ? "true" : "false"}">${L.add} ▾</button></span>` +
@@ -1215,6 +1230,10 @@
       // Before the first answer there is nothing to show but the waiting state -
       // the full board arrives with initialization, not as a wall of dashes.
       parts.push(`<span class="chip muted" data-metric="waiting"><em>${L.waiting}</em></span>`);
+      // The loop below is skipped entirely here, and the dot is in it now, so the
+      // status has to be painted by hand: a board that cannot say it is disconnected
+      // is worse than one that says it with dashes.
+      parts.push(dotHtml(fresh));
     } else {
       for (const id of layout.order) {
         if (layout.hidden.indexOf(id) >= 0) {
@@ -1225,7 +1244,9 @@
         // arriving or leaving is 60-90px of re-flow, which is what made the readout
         // jump between 28px and 49px while the user was typing, and in the editor it
         // pushed 取消 / 保存 / 添加 out of view. An em dash is not a zero (D-2).
-        parts.push(metricHtml(id, host, pushed, L) || placeholderHtml(id));
+        parts.push(id === STATUS_ID
+          ? dotHtml(fresh)
+          : metricHtml(id, host, pushed, L) || placeholderHtml(id));
       }
     }
 
@@ -1597,6 +1618,11 @@
   border-color:color-mix(in srgb,currentColor 34%,transparent)}
 .tool.primary{border-color:var(--ccq-accent,#7c5cf6);color:var(--ccq-accent,#7c5cf6)}
 .tools{display:inline-flex;align-items:center;gap:5px}
+/* The action group owns the row's spare width: the gear in reading mode and
+ * 添加/取消/保存 in the editor sit flush against the right edge of the line they are
+ * on. Auto margins only absorb *positive* free space, so a single line that already
+ * overflows keeps its old flow and the shed ladder (P-2/P-9) measures the same thing. */
+#row>.tool[data-act="edit"],#row>.tools{margin-left:auto}
 .picker-wrap{position:relative;display:inline-flex}
 .picker{position:absolute;right:0;bottom:calc(100% + 6px);z-index:30;display:flex;
   flex-direction:column;gap:2px;min-width:104px;padding:5px;border-radius:9px;

@@ -381,6 +381,13 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
 // number instead of each carrying its own literal that rots silently.
 const METRICS = 13;
 
+// The status dot carries a data-metric now so it can be dragged (widget.js STATUS_ID),
+// but it is not a metric. Every "does the whole metric set render" assertion below has
+// to count the table's ids, not every chip that happens to have one.
+const METRIC_IDS = new Set(["five", "week", "month", "ctx", "session", "chatcost", "burn",
+  "cache", "rate", "requests", "tokens", "cost", "avg"]);
+const onlyMetrics = (ids) => ids.filter((id) => METRIC_IDS.has(id));
+
 (async () => {
   // ---- 1. mounts directly above the composer, inside its flex column ----
   const world = composerDoc();
@@ -502,7 +509,7 @@ const METRICS = 13;
   await tick();
   const midWidget = findById(midWorld.doc.documentElement, "command-code-quota-widget");
   const midRow = midWidget.shadow.getElementById("row");
-  const metricCount = () => midRow.children.filter((c) => c.attrs["data-metric"]).length;
+  const metricCount = () => midRow.children.filter((c) => METRIC_IDS.has(c.attrs["data-metric"])).length;
   const decorations = () => [...midRow.querySelectorAll('.cd, .bar')].filter((el) => !el.classList.contains('shed')).length;
 
   // Width must never change which metrics are on the board.
@@ -575,22 +582,23 @@ const METRICS = 13;
   agreeRow.clientWidth = 180;
   AGREE();
   await tick();
-  const boardMetrics = agreeRow.children.map((c) => c.attrs["data-metric"]).filter(Boolean).join(",");
+  const boardIds = agreeRow.children.map((c) => c.attrs["data-metric"]).filter(Boolean);
   agree.win.window.__ccqLayout("edit");
   await tick();
-  const editorMetrics = agreeRow.children.map((c) => c.attrs["data-metric"]).filter(Boolean).join(",");
+  const editorIds = agreeRow.children.map((c) => c.attrs["data-metric"]).filter(Boolean);
   agree.win.window.__ccqLayout("cancel");
   await tick();
   check("consistency: editor shows exactly what the board shows at 180px",
-    boardMetrics === editorMetrics && boardMetrics.split(",").length === METRICS,
-    `board=${boardMetrics} editor=${editorMetrics}`);
+    boardIds.join(",") === editorIds.join(",")
+      && onlyMetrics(boardIds).length === METRICS,
+    `board=${boardIds.join(",")} editor=${editorIds.join(",")}`);
   // Exiting the editor used to leave data-layout="editing" behind, which matches no
   // tier rule: the row fell back to nowrap + overflow hidden and clipped the tail.
   check("exit editor: the tier attribute comes back, not left as editing",
     ["full", "wrapped", "tall"].indexOf(agreeWidget.dataset.layout) >= 0,
     agreeWidget.dataset.layout);
   check("exit editor: the narrow board still shows every metric",
-    agreeRow.children.map((c) => c.attrs["data-metric"]).filter(Boolean).length === METRICS,
+    onlyMetrics(agreeRow.children.map((c) => c.attrs["data-metric"]).filter(Boolean)).length === METRICS,
     String(agreeRow.children.length));
 
   // ---- 9. dispose leaves nothing behind ----
@@ -731,11 +739,42 @@ const METRICS = 13;
   await tick();
   check("add: metric comes back from the picker", labels().includes("命中"), labels());
 
+  // Adopting the dot into the order must not move it: it sits at the tail, exactly
+  // where the tools used to paint it, so an existing board looks the same on upgrade.
+  const chips0 = edW.shadow.getElementById("row").children.map((c) => c.attrs["data-metric"]);
+  check("status: adopted at the tail, where it was drawn before it was movable",
+    chips0[chips0.length - 1] === "status" && chips0.filter((id) => id === "status").length === 1,
+    chips0.join(","));
+
   ed.win.window.__ccqLayout("move", { from: "ctx", to: "five", before: true });
   await tick();
   const moved = ed.win.window.__ccqLayout().order;
   check("move: drag reorder changes the sequence",
     moved.indexOf("ctx") < moved.indexOf("week"), moved.join(","));
+
+  // The status dot is a board member now (STATUS_ID): it has to drag like a chip and
+  // serve as a drop target, but it is not a metric - so no hide control, and it must
+  // never land in `hidden`, where the picker would offer a non-metric for adding back.
+  const dotChip = () => edW.shadow.getElementById("row").children
+    .filter((c) => c.attrs["data-metric"] === "status")[0];
+  ed.win.window.__ccqLayout("move", { from: "status", to: "five", before: true });
+  await tick();
+  const dotOrder = ed.win.window.__ccqLayout().order;
+  const chipsNow = edW.shadow.getElementById("row").children.map((c) => c.attrs["data-metric"]);
+  check("move: the status dot drags like a chip and the row follows the order",
+    dotOrder.indexOf("status") < dotOrder.indexOf("five")
+      && chipsNow.join(",") === dotOrder.filter((id) => chipsNow.indexOf(id) >= 0).join(","),
+    `${dotOrder.join(",")} | row=${chipsNow.join(",")}`);
+  check("status: the editor keeps the data age and adds the drag hint",
+    /拖动/.test((dotChip() || {}).attrs.title || "")
+      && /同步/.test((dotChip() || {}).attrs.title || ""),
+    (dotChip() || {}).attrs.title);
+  ed.win.window.__ccqLayout("hide", "status");
+  await tick();
+  check("status: not a metric, so it cannot be hidden and offers no ×",
+    ed.win.window.__ccqLayout().hidden.indexOf("status") === -1
+      && !/data-hide="status"/.test(edRow()) && Boolean(dotChip()),
+    JSON.stringify(ed.win.window.__ccqLayout().hidden));
 
   ed.win.window.__ccqLayout("hide", "tokens");
   ed.win.window.__ccqLayout("cancel");
@@ -820,7 +859,7 @@ const METRICS = 13;
   const gapWidget = findById(gapWorld.doc.documentElement, "command-code-quota-widget");
   // The stub only understands simple selectors, so filter in JS.
   const rendered = [...gapWidget.shadowRoot.getElementById("row").querySelectorAll(".chip")]
-    .map((c) => c.attrs["data-metric"]).filter((id) => id && id !== "waiting");
+    .map((c) => c.attrs["data-metric"]).filter((id) => METRIC_IDS.has(id));
   check("board: every kept metric is present, dash or not",
     rendered.length === METRICS && rendered.includes("ctx") && rendered.includes("rate"),
     rendered.join(","));
@@ -828,15 +867,21 @@ const METRICS = 13;
   gap.win.window.__ccqLayout("hide", "avg");
   gap.win.window.__ccqLayout("edit");
   await tick();
+  // The row is read exactly as a drag release reads it: every chip with an id, the
+  // status dot included, in the order the DOM holds them.
   const onBoard = [...gapWidget.shadowRoot.getElementById("row").querySelectorAll(".chip")]
     .map((c) => c.attrs["data-metric"]).filter((id) => id && id !== "avg");
   gap.win.window.__ccqLayout("commit", onBoard);
   await tick();
   const afterCommit = gap.win.window.__ccqLayout().order;
   check("commit: a hidden metric keeps the slot it had",
-    afterCommit.indexOf("avg") === METRICS - 1 && afterCommit.length === METRICS, afterCommit.join(","));
+    afterCommit.indexOf("avg") === METRICS - 1
+      && afterCommit.length === METRICS + 1
+      && afterCommit[METRICS] === "status",
+    afterCommit.join(","));
   check("commit: the metrics on screen took the committed order",
-    afterCommit.slice(0, METRICS - 1).join(",") === onBoard.join(","), afterCommit.join(","));
+    afterCommit.slice(0, METRICS - 1).join(",") === onlyMetrics(onBoard).join(","),
+    afterCommit.join(","));
 
   // ---- host contract: the bridge answers an envelope, and only a visible,
   // unambiguous composer is an anchor (both were proven against the live host) ----
@@ -987,7 +1032,10 @@ const METRICS = 13;
   await tick();
   const healed = heal.win.window.__ccqLayout();
   check("storage: a duplicated order entry is read once",
-    healed.order.length === METRICS && new Set(healed.order).size === METRICS, healed.order.join(","));
+    onlyMetrics(healed.order).length === METRICS
+      && new Set(onlyMetrics(healed.order)).size === METRICS
+      && healed.order.filter((id) => id === "status").length === 1,
+    healed.order.join(","));
   check("storage: a duplicated hidden entry is read once",
     healed.hidden.join(",") === "cache", healed.hidden.join(","));
 
@@ -1014,8 +1062,8 @@ const METRICS = 13;
     agedLayout.order.slice(0, AGED_ORDER.length).join(",") === AGED_ORDER.join(","),
     agedLayout.order.join(","));
   check("metrics added after that save join at the tail, in table order",
-    agedLayout.order.length === METRICS
-      && agedLayout.order.slice(AGED_ORDER.length).join(",") === "session,chatcost",
+    agedLayout.order.length === METRICS + 1
+      && agedLayout.order.slice(AGED_ORDER.length).join(",") === "session,chatcost,status",
     agedLayout.order.join(","));
   check("merge: the hide choice from the saved layout survives the merge",
     agedLayout.hidden.join(",") === "cache", agedLayout.hidden.join(","));
@@ -1032,17 +1080,17 @@ const METRICS = 13;
   // Every other metric is present, so the duplicate is the only thing that can
   // make this refusal happen - a shorter row would pass for the wrong reason.
   commitRun.win.window.__ccqLayout("commit",
-    ["five", "week", "week", "ctx", "session", "chatcost", "burn", "cache", "rate", "requests", "tokens", "cost", "avg"]);
+    ["five", "week", "week", "ctx", "session", "chatcost", "burn", "cache", "rate", "requests", "tokens", "cost", "avg", "status"]);
   await tick();
   check("commit: a duplicated or missing metric in the row is never baked in",
     commitRun.win.window.__ccqLayout().order.join(",") === beforeCommit,
     commitRun.win.window.__ccqLayout().order.join(","));
   commitRun.win.window.__ccqLayout("commit",
-    ["avg", "cost", "chatcost", "session", "tokens", "requests", "rate", "cache", "burn", "ctx", "month", "week", "five"]);
+    ["avg", "cost", "chatcost", "session", "tokens", "requests", "rate", "cache", "burn", "ctx", "month", "week", "five", "status"]);
   await tick();
   check("commit: a genuine full reorder is still accepted",
     commitRun.win.window.__ccqLayout().order.join(",") ===
-      "avg,cost,chatcost,session,tokens,requests,rate,cache,burn,ctx,month,week,five",
+      "avg,cost,chatcost,session,tokens,requests,rate,cache,burn,ctx,month,week,five,status",
     commitRun.win.window.__ccqLayout().order.join(","));
 
   // ---- the cache chip names the table its share came from ----

@@ -16,6 +16,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import re
 import shutil
 import socketserver
 import subprocess
@@ -354,6 +355,44 @@ CLIP = """
     rowRight: Math.round(box.right),
     lastRight: Math.round(tail.right),
     outside: Math.round(Math.max(tail.right - box.right, tail.bottom - box.bottom)),
+  });
+})()
+"""
+
+DOT_TITLE = """
+(() => {
+  const dot = document.getElementById('command-code-quota-widget')
+    .shadowRoot.querySelector('.chip.dot');
+  return dot ? dot.title : '';
+})()
+"""
+
+# The action group (the gear, and 添加/取消/保存 in the editor) has to own the row's
+# spare width. `gap` is the distance from its right edge to the row's content edge and
+# `free` is what the auto margin ate on that same line - without the second number the
+# assertion could only ever catch a row that was already full.
+ALIGN_READ = """
+(() => {
+  const node = document.getElementById('command-code-quota-widget');
+  const row = node.shadowRoot.getElementById('row');
+  const style = getComputedStyle(row);
+  const box = row.getBoundingClientRect();
+  const tools = row.querySelector('[data-act="edit"]') || row.querySelector('.tools');
+  if (!tools) return JSON.stringify({ error: 'no-action-group' });
+  const mine = tools.getBoundingClientRect();
+  const kids = [...row.children];
+  let prevRight = box.left + (parseFloat(style.paddingLeft) || 0);
+  for (const kid of kids.slice(0, kids.indexOf(tools))) {
+    const b = kid.getBoundingClientRect();
+    if (b.top < mine.bottom - 1 && b.bottom > mine.top + 1) {
+      prevRight = Math.max(prevRight, b.right);
+    }
+  }
+  return JSON.stringify({
+    tier: node.dataset.layout,
+    edit: node.dataset.edit,
+    gap: Math.round((box.right - (parseFloat(style.paddingRight) || 0)) - mine.right),
+    free: Math.round(mine.left - prevRight),
   });
 })()
 """
@@ -823,6 +862,44 @@ def main() -> int:
             json.dumps(after_edit),
         ))
 
+        # ---- the action group is flush right ----
+        # `free` is the spare width on the action group's own line, so the assertion
+        # cannot pass by finding a row that was already full: the build without the
+        # rule measured gap=97 (gear) and gap=574 (editor) here, i.e. floating in the
+        # middle of the row. The headless viewport stays ~760px - `Emulation.
+        # setDeviceMetricsOverride` does not widen it under --headless=new - so this
+        # proves the wrapped tier; the single-line tier is the same rule one line up.
+        aligned = json.loads(harness.evaluate(ALIGN_READ) or "{}")
+        results.append((
+            "align: the gear sits flush on its line's right edge, with free space eaten",
+            abs(aligned.get("gap", 99)) <= 2 and aligned.get("free", 0) >= 12,
+            json.dumps(aligned),
+        ))
+        title_read = str(harness.evaluate(DOT_TITLE))
+        harness.evaluate("window.__ccqLayout('edit')")
+        time.sleep(0.6)
+        aligned_edit = json.loads(harness.evaluate(ALIGN_READ) or "{}")
+        results.append((
+            "align: 添加/取消/保存 stay flush right in the editor too",
+            aligned_edit.get("gap", 99) <= 2 and aligned_edit.get("free", 0) >= 12,
+            json.dumps(aligned_edit),
+        ))
+        # The dot's own tooltip is the only place its age is written down (P-5), and it
+        # is also where a first-time user has to find out it can be dragged. The age
+        # counts seconds and moves between the two reads, so both sides drop their
+        # digits before the comparison - the words are what has to survive.
+        title_edit = str(harness.evaluate(DOT_TITLE))
+        stem = re.sub(r"\d+", "", title_read)
+        edit_stem = re.sub(r"\d+", "", title_edit)
+        results.append((
+            "status: the editor adds the drag hint without dropping the data age",
+            bool(stem) and stem in edit_stem
+            and ("拖动" in edit_stem or "Drag" in edit_stem),
+            f"{title_read!r} -> {title_edit!r}",
+        ))
+        harness.evaluate("window.__ccqLayout('cancel')")
+        time.sleep(1.0)
+
         # ---- the drag, driven with real pointer events ----
         harness.evaluate("window.__ccqLayout('edit')")
         time.sleep(0.5)
@@ -857,6 +934,46 @@ def main() -> int:
             and held.get("animates", 0) > 0,
             json.dumps({k: held.get(k) for k in ("held", "cursor", "lifted", "animates")}),
         ))
+        # The status dot used to be painted by the tools with no data-metric at all, so
+        # the row's pointerdown returned before beginDrag and pressing it did nothing.
+        # A build where it is not a board member has no centre to press: that absence is
+        # the finding, not a rig error, so it is reported as a failed assertion.
+        try:
+            harness.evaluate("window.__drag.tag('status')")
+            dotFrom = point(harness.evaluate("window.__drag.center('status')"))
+            dotTo = point(harness.evaluate("window.__drag.left('five')"))
+            dx, dy = dotFrom
+            harness.evaluate(f"window.__drag.fire('pointerdown', {dx}, {dy}, 1)")
+            dotOrder0 = str(json.loads(harness.evaluate("window.__drag.snap()")).get("order", "")).split("+")
+            for step in range(1, 9):
+                x = round(dx + (dotTo[0] - dx) * step / 8)
+                harness.evaluate(f"window.__drag.fire('pointermove', {x}, {dy}, 1)")
+                time.sleep(0.1)
+            dotHeld = json.loads(harness.evaluate("window.__drag.snap()"))
+            dotOrder1 = str(dotHeld.get("order", "")).split("+")
+            dotPassed = (
+                dotHeld.get("held") == "status"
+                and dotHeld.get("same") is True
+                and dotHeld.get("cursor") == "grabbing"
+                and dotHeld.get("lifted") is True
+                and len(dotOrder1) == len(dotOrder0)
+                and dotOrder1.index("status") <= dotOrder0.index("status") - 2
+            )
+            dotDetail = (
+                json.dumps({k: dotHeld.get(k) for k in ("held", "same", "cursor", "lifted")})
+                + " " + "+".join(dotOrder1)
+            )
+            harness.evaluate(f"window.__drag.fire('pointerup', {dotTo[0]}, {dy}, 0)")
+            time.sleep(0.3)
+        except (TypeError, ValueError, IndexError, RuntimeError) as exc:
+            dotPassed = False
+            dotDetail = f"the dot is not on the board to press: {type(exc).__name__}: {exc}"
+        results.append((
+            "drag: the status dot is held, lifted, and crosses the board like a chip",
+            dotPassed,
+            dotDetail,
+        ))
+
         # Real input this time: the complaint was the board painting itself purple
         # mid-drag, and only the browser's own selection machinery can produce it.
         press = point(harness.evaluate("window.__drag.center('tokens')"))
