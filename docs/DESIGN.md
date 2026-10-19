@@ -318,6 +318,13 @@
   默认跟随宿主。宿主切 `data-theme` 由心跳感知并就地重绘，不需要重新注入。
 - **P-4 文案跟随宿主 `<html lang>`**：`zh-*` 中文，其余任意语言（含 `en`、`fr`）回落英文；语言切换心跳重绘。
 - **P-5 状态只以颜色点表达**，数据年龄经 `title` 悬停呈现——文本增减会推动布局。
+  这颗点是**板面成员**（`data-metric="status"`，`STATUS_ID`）：它进 `layout.order`，所以编辑态能拖、
+  也能当别的胶囊的落点；但它**不是指标**——不渲染 `×`、不进 `hidden`、不进"添加"下拉，
+  于是 P-6 的"可见集合校验"不会被一个非指标 id 污染。它排在 `DEFAULT_ORDER` 末尾 = 它以前被
+  画在的位置，旧存档缺这个 id 时按 P-6 的"缺的排末尾"规则接回来，升级后位置不动。
+  编辑态的拖动提示写在**同一个** `title` 里（`同步 3s · 拖动可调整顺序`）：一个元素上的第二个
+  `title` 属性会被 HTML 解析器直接丢弃，指标胶囊那种 `title=…` + `grab()` 的写法对**带来源说明**
+  的胶囊本来就只剩来源说明（已知小缺口，未在本轮改）。
 - **P-6 布局编辑**存 `localStorage` 的 `command-code-quota-layout-v2`；提交时只重写**当前真的在板上**的那些槽位，
   被用户**隐藏**的指标保持原位（成员恒定后，"暂时没数据"不再是离开板面的理由，见 D-2 补充），
   否则一次偶发空窗会永久打乱用户布局。所有事件在 Shadow DOM 内委托并
@@ -328,6 +335,8 @@
   `week` 画了两遍并挤掉 `cache`，不去重的提交会把这份脏 DOM 固化成用户的布局，指标就**永久**少一个。
   回归用例：`storage: a duplicated order entry is read once`、
   `commit: a duplicated or missing metric in the row is never baked in`。
+  `keeps` 里除了指标还包含 P-5 的 `status`：状态点没画出来 ⇒ 行的 id 集合与 layout 的可见集合不等 ⇒
+  整笔提交作废（宁可不改，也不把"少了一颗"固化成用户布局）。
 - **P-7 呈现状态必须可量化自证**（当前代码**尚未**满足：`__ccqProbe()` 现只回读
   `mounted / version / host / hostError / pushed / layout / editing / metrics`，见 `widget.js:1004-1012`）。
   把它扩成一段**布局指纹**，至少含：`dataset.state`、`dataset.layout`、`dataset.edit`、当前语言标签、主题签名、
@@ -397,6 +406,21 @@
   必须走 CDP `Input.dispatchMouseEvent`（浏览器自己的命中测试与选择机制）。夹具两条：
   `drag: a real press-drag never selects the board's text in the editor`（v18 上实测选中文本 ⇒ 红）、
   `reading: outside the editor the numbers stay selectable, with an arrow caret`（v18 `caret:auto` ⇒ 红）。
+
+- **P-13 动作组贴本行最右**：阅读态的齿轮 `⚙` 与编辑态的 `添加/取消/保存`（`.tools`）必须始终顶在
+  **它所在那一行**的右内边缘，落点是 `#row>.tool[data-act="edit"],#row>.tools{margin-left:auto}`
+  （`widget.js` 的 STYLE）。为什么是 auto margin 而不是 `justify-content:space-between` 或绝对定位：
+  - `#row` 是被父级撑满的一整条横栏，剩余空间在行尾，`margin-left:auto` 把它整块吃掉，
+    而 `space-between` 会把空隙摊到**每两颗胶囊之间**，等于毁掉"紧凑读数条"（P-1）。
+  - auto margin **只吃正的剩余空间**：单行档一旦溢出，剩余空间为 0，排布退回原样，
+    所以 P-2/P-9 的 `scrollWidth − clientWidth` 判据与降级层级量到的还是同一个东西。
+  - 编辑态与 `wrapped/tall` 档都是 `flex-wrap:wrap`，auto margin 按**行**结算 ⇒ 动作组换到第二行时
+    仍然贴那一行的最右，不会漂在中间。
+  验收口径：`check_widget.py` 的 `align:` 两条同时读 `gap`（动作组右缘到行内容右缘）与 `free`
+  （动作组左缘到**同一行**前一个元素右缘，即被 auto margin 吃掉的剩余宽度）。只读 `gap` 是空断言——
+  夹具在 ~760px 无头视口下本来就是满行，`free` 才证明"这里确实有空位而它顶到了右边"。
+  旧构建实测 `gap=97`（阅读态）/`gap=574`（编辑态）⇒ 变红；新构建 `gap=1`、`free=103/574` ⇒ 变绿。
+  （`--headless=new` 下 `Emulation.setDeviceMetricsOverride` 撑不开视口，这条只在换行档取证。）
 
 ## 7. 故障 × 防护 × 验证
 
@@ -1374,3 +1398,65 @@
   `9785c60`（把 M-2 验收步骤里已不存在的脚本名换成现入口，并给冻结工装写明"端口要你自己带"）、
   `535d5c9`（再补三个漏记的 hash）。
 - 回滚点 `2a97ea1`（改名前的 master）。
+
+## 12. 布局微调：动作组贴右 + 状态点可重排（2026-10-19，用户两条反馈）
+
+### 12.1 根因分析
+
+- **按钮没贴右不是"被挤掉"**：`#row` 由 `.cc-composer` 的父级撑满成一整条横栏（夹具里容器右缘 740px），
+  齿轮与编辑态的 `.tools` 只是书写顺序上的末尾元素，**行尾那段剩余宽度没人认领** ⇒ 看起来悬在中间。
+  与 P-6 里"空窗把三个按钮推出视野"是两件事，那件的修法（成员恒定）没有动分配规则。
+- **状态点拖不动是门槛，不是样式**：`.chip.dot` 由 `toolsHtml()` 画，**从来没有** `data-metric`；
+  `bindEvents()` 里 pointerdown 的第一条判断就是
+  `if (!chipNode.getAttribute("data-metric")) return;` ⇒ 起手直接被拒；`stepDrag()` 的候选集合
+  同样按 `data-metric` 过滤 ⇒ 它连"别人的落点"也当不了。所以现象是"按下去毫无反应"，
+  与 `cursor:grab`、编辑态虚线框、遮罩都无关（那些本来就命中 `.chip`）。
+
+### 12.2 修复计划（用户拍板方案 A，逐条点名做了什么）
+
+- **做了**：`#row>.tool[data-act="edit"],#row>.tools{margin-left:auto}` —— 阅读态齿轮与编辑态
+  添加/取消/保存都顶到**所在那一行**的右内边缘；条款见 §6 的 P-13。
+- **做了**：`STATUS_ID = "status"` 进 `DEFAULT_ORDER` 末尾，于是进 `layout.order`、进
+  `localStorage`；状态点改由顺序循环里的 `dotHtml()` 画，`toolsHtml()` 不再画它；`waiting`
+  分支（还没拿到任何数据）手动补一颗，断连态照样有状态点。
+- **做了**：编辑态把"拖动可调整顺序"并进**同一个** `title`（`同步 3s · 拖动可调整顺序`），
+  因为一个元素上的第二个 `title` 属性会被 HTML 解析器丢掉。
+- **没做**（方案 A 明确不含）：状态点的 `×`、"添加"下拉里的状态点、`hidden` 里的状态点——
+  它参与排序但不是指标。
+- **没做**（记为已知缺口，未顺手改）：`chip()` 在有来源说明时产出 `title=来源…` + `grab()` 的
+  `title=拖动…` 两个属性，浏览器只留第一个 ⇒ **带来源 tooltip 的指标胶囊**在编辑态拿不到拖动提示。
+  本轮只把用户实际踩到的状态点那条路修直。
+
+### 12.3 效果验证
+
+- 节点夹具 `tests/test_widget.py`：`Ran 3 tests ... OK`。9 条断言因"板上多了 `status` 成员"改写**计数口径**
+  （新增 `METRIC_IDS`/`onlyMetrics()`），强度没降：`tier:`/`consistency:`/`board:` 仍要求 13 颗指标全在；
+  `commit:` 三条改为把 DOM 真读到的 id 序列（含 `status`）喂给 `commitDomOrder`，并加判"隐藏指标
+  保槽位、状态点落最后一格"。新加 4 条：默认排末尾且只出现一次、编辑态可拖且行随顺序走、
+  不可隐藏且没有 `×`、tooltip 同时含年龄与提示。
+- 真浏览器工装 `tools/check_widget.py`：**红绿对照做过**。把 `git show HEAD:app/web/widget.js` 的副本
+  摆成一份独立 web 根，同一份工装跑基线 ⇒ `25/29`，四条新断言**全红**（`gap=97` 阅读态、`gap=574` 编辑态、
+  tooltip 里没有提示、状态点按不住报 `the dot is not on the board to press`）；跑新构建 ⇒ `29/29`。
+  其余 25 条两边都绿 ⇒ 无回归。夹具里 `align:` 必须同时读 `gap` 与 `free`：无头视口只有 ~760px，
+  只读 `gap` 会退化成空断言（`Emulation.setDeviceMetricsOverride` 在 `--headless=new` 下撑不开视口，
+  试过并已拆掉这段脚手架）。
+- 全量 `python -m unittest discover -s tests` ⇒ `Ran 244 tests ... OK`。
+- 工装回收核对：跑完后按 `Win32_Process.CommandLine` 分类，`msedge.exe` 21 个**全是用户自己的窗口**，
+  headless / harness profile 实例 0 个；临时 web 根用完即删。
+- **待做**：实机验收由用户截图（mod 载荷改动要**新建会话**才加载新 payload）。
+
+### 12.4 本轮总结
+
+- 一条 CSS 规则解决"贴右"，没有动 `partKey`/`paint` 的构件身份，也没有动宽度阶梯：auto margin 只吃
+  正剩余空间，溢出场景的排布与降级判据逐字不变。
+- 状态点从"工具的附属画出来"变成"板面成员"，代价是 `layout.order` 里第一次出现一个非指标 id。三处
+  因此必须点名：`chrome()` 不给它 `×`、`hideMetric()` 拒绝它、`commitDomOrder()` 的可见集合校验把它算进去
+  （状态点没画出来 ⇒ 整笔提交作废，宁可不改也不把"少了一颗"固化成用户布局）。
+- 迁移是**位置不变**的：它排在默认顺序末尾 = 它以前被画的地方，老存档缺这个 id 时按 P-6 排到末尾接回来。
+
+### 12.5 commit
+
+- `bdb0264` `[fix] Pin the row's actions right, and let the status dot move`（`app/web/widget.js` +
+  两套工装）
+- 本轮文档（§6 的 P-5/P-6/P-13 与本节）：`<回填>`
+- 回滚点 `e5e549c`（本轮改动前的干净树）。
