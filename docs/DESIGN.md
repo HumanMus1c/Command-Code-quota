@@ -1458,5 +1458,5 @@
 
 - `bdb0264` `[fix] Pin the row's actions right, and let the status dot move`（`app/web/widget.js` +
   两套工装）
-- 本轮文档（§6 的 P-5/P-6/P-13 与本节）：`<回填>`
+- 本轮文档（§6 的 P-5/P-6/P-13 与本节）：`8d1d77e`，本行的 hash 由下一小节补正提交回填
 - 回滚点 `e5e549c`（本轮改动前的干净树）。
