@@ -205,7 +205,6 @@ def _demo_snapshot() -> dict[str, Any]:
 # 实时层: 一次轮询算出曲线、速率与耗尽预测
 # ----------------------------------------------------------------------
 
-LIVE_RATE_WINDOW_MINUTES = 30
 LIVE_BURN_SPAN_MS = 20 * 60_000
 LIVE_BURN_LOOKBACK_MS = 2 * 3_600_000
 
@@ -412,7 +411,13 @@ def _local_usage_row(raw: Any, *, mode: str, now_ms: int) -> dict[str, Any] | No
 
 
 def _activity_rates(activity: dict[str, Any]) -> dict[str, Any]:
-    """Throughput over the busiest recent stretch, not a window mean."""
+    """Throughput over the time requests actually spent streaming.
+
+    The span-based figures (`requests_per_min` and its siblings) difference the
+    first-to-last span of whatever sample was handed in; the readout's `tok/s`
+    uses the streaming total instead, and `window_ms` says whether the sample was
+    bounded (0 = the whole retained ledger).
+    """
     requests = int(activity.get("requests") or 0)
     tokens = int(activity.get("tokens_total") or 0)
     tokens_out = int(activity.get("tokens_out") or 0)
@@ -1000,9 +1005,12 @@ class QuotaService:
             burn = _burn_sample(burn_points, used_key, cap_key, span_ms=LIVE_BURN_SPAN_MS)
             projections[kind] = _projection(windows.get(kind) or {}, burn, now)
 
-        rates = _activity_rates(
-            self.store.usage_activity(window_ms=LIVE_RATE_WINDOW_MINUTES * 60_000)
-        )
+        # The fallback throughput reads the whole retained ledger, not a trailing
+        # half hour: a chip that goes blank because the account sat idle for forty
+        # minutes reads as a broken meter, and the number it last showed was real.
+        # Per-conversation pace still comes from `conversation_digest()` and outranks
+        # this - `rates.window_ms = 0` is how the payload says "unbounded".
+        rates = _activity_rates(self.store.usage_activity())
         # Cache hit rate comes from the aggregate buckets rather than the record
         # sample, and both the HTTP endpoint and the injected readout read it
         # from here so they cannot drift apart. An empty sample answers None:

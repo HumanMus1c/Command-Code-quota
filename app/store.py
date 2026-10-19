@@ -540,15 +540,21 @@ class Store:
             "newest_ms": int(row["newest"] or 0),
         }
 
-    def usage_activity(self, *, window_ms: int) -> dict[str, Any]:
-        """Per-request throughput inside a trailing wall-clock window.
+    def usage_activity(self, *, window_ms: int | None = None) -> dict[str, Any]:
+        """Per-request throughput inside a trailing wall-clock window, or all of it.
 
         ``active_ms`` spans the first and last record rather than the whole
         window, so an idle tail does not dilute the rate; the caller keeps the
         window too and reports how much of it actually carried traffic.
+
+        ``window_ms=None`` reads the whole retained ledger: the readout's fallback
+        number has to survive an idle afternoon, and a trailing window that expires
+        looks exactly like a broken meter. `window_ms` then reports 0 - "no bound" -
+        so the payload itself says which of the two readings is on screen (D-12).
         """
         now_ms = int(time.time() * 1000)
-        since = now_ms - max(60_000, int(window_ms))
+        bounded = window_ms is not None
+        since = now_ms - max(60_000, int(window_ms)) if bounded else 0
         with self._lock:
             row = self._conn.execute(
                 """
@@ -570,7 +576,7 @@ class Store:
         tokens_in = int(row["tokens_in"] or 0)
         tokens_out = int(row["tokens_out"] or 0)
         return {
-            "window_ms": max(60_000, int(window_ms)),
+            "window_ms": max(60_000, int(window_ms)) if bounded else 0,
             "since_ms": since,
             "requests": requests,
             "tokens_in": tokens_in,

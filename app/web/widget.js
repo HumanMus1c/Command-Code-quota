@@ -10,7 +10,7 @@
 (() => {
   "use strict";
 
-  const VERSION = "20";
+  const VERSION = "21";
   const ID = "command-code-quota-widget";
   const POLL_VISIBLE_MS = 2500;
   const POLL_HIDDEN_MS = 15000;
@@ -66,7 +66,7 @@
       session: "本对话",
       chatCost: "对话费用",
       rateFromChat: "来源：本场对话实测（载体掐表）",
-      rateFromWindow: "来源：账户近 30 分钟窗口",
+      rateFromLedger: "来源：账户全部实测留存，本场对话未被掐表",
       consumption: "消耗",
       cacheHit: "命中",
       cacheFromBuckets: "来源：计费桶（今日）",
@@ -106,7 +106,7 @@
       session: "Chat",
       chatCost: "Chat $",
       rateFromChat: "source: this conversation, timed by the carrier",
-      rateFromWindow: "source: account window, last 30 minutes",
+      rateFromLedger: "source: account ledger, all timed calls - this chat was not measured",
       consumption: "Burn",
       cacheHit: "Cache",
       cacheFromBuckets: "source: billing buckets (today)",
@@ -926,11 +926,14 @@
         return isFinite(cost) && cost >= 0 ? chip("chatcost", L.chatCost, money(cost), "", L.poolChat) : "";
       }
       case "rate": {
-        // Per conversation when the carrier timed its calls, account window otherwise. Both
-        // sides of that are Σ output tokens / Σ measured span - the difference is which rows
-        // enter the sum, and the tooltip names it. Neither is ever derived from the gaps
-        // between transcript entries: measured against these same timings, those gaps came
-        // out 0.62x, 3.86x and 0.71x wrong, in both directions (D-12).
+        // Per conversation when the carrier timed its calls, the whole retained ledger
+        // otherwise. Both sides of that are Σ output tokens / Σ measured span - the
+        // difference is which rows enter the sum, and the tooltip names it. Neither is
+        // ever derived from the gaps between transcript entries: measured against these
+        // same timings, those gaps came out 0.62x, 3.86x and 0.71x wrong, in both
+        // directions (D-12). The ledger side has no trailing window, so an idle hour does
+        // not blank a reading that was measured - only a machine with no timed call in it
+        // at all answers nothing (D-2).
         const row = conversationRow(pushed, state.threadId);
         const out = number(row && row.out);
         const active = number(row && row.active_ms);
@@ -938,11 +941,19 @@
           return chip("rate", L.throughput, `${(out / (active / 1000)).toFixed(1)} tok/s`, "", L.rateFromChat);
         }
         return isFinite(rates.tokens_per_sec)
-          ? chip("rate", L.throughput, `${rates.tokens_per_sec.toFixed(1)} tok/s`, "", L.rateFromWindow)
+          ? chip("rate", L.throughput, `${rates.tokens_per_sec.toFixed(1)} tok/s`, "", L.rateFromLedger)
           : "";
       }
-      case "requests":
+      case "requests": {
+        // This conversation's own call count when the scan has read it, the account's
+        // running total otherwise - the tooltip is what tells the two apart, and they are
+        // never added together.
+        const own = number((conversationRow(pushed, state.threadId) || {}).requests);
+        if (isFinite(own) && own >= 0) {
+          return chip("requests", L.requests, compact(own), "", L.poolChat);
+        }
         return host && isFinite(host.requests) ? chip("requests", L.requests, compact(host.requests), "", L.poolAccount) : "";
+      }
       case "tokens":
         return host && isFinite(host.tokens) ? chip("tokens", L.tokens, compact(host.tokens), "", L.poolAccount) : "";
       case "cost":

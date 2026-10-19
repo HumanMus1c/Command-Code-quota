@@ -327,6 +327,9 @@
   宿主的 `sessionStats.tokens` 只覆盖本进程看见的调用（点开老对话会回 0），而转录侧重算的总量才是
   整场对话的账，页面又发不出请求（宿主 CSP `connect-src 'self'`）⇒ 只能由这条腿推进去。
   仍然只有一个作者：加字段改 `build_payload()`，载体一行不用动（它推的是整份 JSON）。
+  **2026-10-19 每行再补 `out` / `active_ms` / `cost`**（载体掐表的每请求时长与转录的每场费用）：
+  `吞吐` 与 `请求数` 与 `对话费用` 三颗胶囊因此读得到"这一场自己的数"，且这些行**无回看窗**，
+  服务重启、对话闲置多久都不掉；一场没被掐表时 `吞吐` 才退回整本留存（`rates.window_ms=0`）。
 - **mod 侧两条腿**（`mod/index.ts`）：leader 独占，`pickWindow()` 只认 `type==="window"` 且未销毁的窗口；
   注入 `payload.js`（自守卫，重复注入即空转）；`did-finish-load` 后把 `mounted` 置假 ⇒ 下个 tick 重注入
   （监听器按 webContents 用 `WeakSet` 去重，宿主内 `Ctrl+R` 后看板自己回来）；

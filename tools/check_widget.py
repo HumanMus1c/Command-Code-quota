@@ -408,7 +408,26 @@ PUSH_CHAT = """(() => {
     return cell ? { value: (cell.querySelector('em') || {}).textContent,
                     title: cell.getAttribute('title') || '' } : null;
   };
-  return JSON.stringify({ cost: read('chatcost'), rate: read('rate') });
+  return JSON.stringify({ cost: read('chatcost'), rate: read('rate'), requests: read('requests') });
+})()"""
+
+# The same route when this thread was never timed: the retained ledger fills the chip, and the
+# tooltip has to name that it is not this conversation's number. There is no trailing window
+# left to expire - a machine that was idle for an hour is not a machine that was never measured.
+PUSH_LEDGER = """(() => {
+  window.__ccqUpdate({
+    version: window.__ccqWidgetVersion,
+    server_time: Date.now(),
+    rates: { tokens_per_sec: 61 }, projections: {},
+    conversations: {},
+  });
+  const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
+  const read = (id) => {
+    const cell = row.querySelector(`[data-metric=${id}]`);
+    return cell ? { value: (cell.querySelector('em') || {}).textContent,
+                    title: cell.getAttribute('title') || '' } : null;
+  };
+  return JSON.stringify({ rate: read('rate'), requests: read('requests') });
 })()"""
 
 GEOMETRY = """
@@ -976,11 +995,28 @@ def main() -> int:
         chat = json.loads(harness.evaluate(PUSH_CHAT) or "{}")
         cost = chat.get("cost") or {}
         pace = chat.get("rate") or {}
+        calls = chat.get("requests") or {}
         results.append((
             "chatcost+rate: a timed row makes the cost and the pace this conversation's own",
             cost.get("value") == "$0.0731" and pace.get("value") == "5.4 tok/s"
             and "本场对话实测" in pace.get("title", "") and "当前这一个对话" in cost.get("title", ""),
             json.dumps(chat, ensure_ascii=False),
+        ))
+        results.append((
+            "requests: the pushed row's own call count is labelled as this conversation's",
+            calls.get("value") == "1" and "当前这一个对话" in calls.get("title", ""),
+            json.dumps(calls, ensure_ascii=False),
+        ))
+
+        ledger = json.loads(harness.evaluate(PUSH_LEDGER) or "{}")
+        lpace = ledger.get("rate") or {}
+        lcalls = ledger.get("requests") or {}
+        results.append((
+            "ledger: an untimed thread falls back to the retained ledger and says so",
+            lpace.get("value") == "61.0 tok/s" and "全部实测留存" in lpace.get("title", "")
+            and "当前这一个对话" not in lpace.get("title", "")
+            and "当前这一个对话" not in (lcalls or {}).get("title", ""),
+            json.dumps(ledger, ensure_ascii=False),
         ))
 
     finally:

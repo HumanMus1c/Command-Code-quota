@@ -234,6 +234,15 @@ class ActivityRateTestCase(LiveTestCaseBase):
         self.assertEqual(rates["basis"], "single")
         self.assertIsNone(rates["requests_per_min"])
 
+    def test_the_fallback_ledger_is_not_cut_off_by_a_trailing_window(self) -> None:
+        # Measured at 2026-10-19: one timed call 48 minutes old left the readout showing a
+        # dash under a 30-minute window, which looks exactly like a broken meter. Absence is
+        # for records that were never timed, not for an account that was merely idle (D-2).
+        self.service.store.insert_usage_records([self.record(300)])
+        rates = self.service.live()["rates"]
+        self.assertEqual(rates["window_ms"], 0)
+        self.assertEqual(rates["tokens_per_sec"], 100.0)
+
     def test_rate_is_weighted_by_the_active_span(self) -> None:
         # 11 records spread over 10 minutes -> ~1.1 requests/minute
         self.service.store.insert_usage_records(
@@ -271,11 +280,13 @@ class ActivityRateTestCase(LiveTestCaseBase):
         rates = self.service.live()["rates"]
         self.assertIsNone(rates["tokens_per_sec"])
 
-    def test_records_outside_the_window_are_ignored(self) -> None:
+    def test_old_records_still_count_because_the_ledger_is_unbounded(self) -> None:
+        # Retired on 2026-10-19: this asserted the opposite (a 30-minute cut-off), and that
+        # cut-off is what made the readout blank 18 minutes after a real measurement.
         self.service.store.insert_usage_records([self.record(200), self.record(240)])
         rates = self.service.live()["rates"]
-        self.assertEqual(rates["requests"], 0)
-        self.assertEqual(rates["basis"], "none")
+        self.assertEqual(rates["requests"], 2)
+        self.assertEqual(rates["basis"], "active_span")
 
 
 class FreshnessTestCase(LiveTestCaseBase):

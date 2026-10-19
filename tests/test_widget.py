@@ -1446,13 +1446,19 @@ const METRICS = 13;
   check("rate: timed calls make this conversation's own pace, labelled as measured",
     chipText("rate") === "20.0 tok/s" && /载体掐表/.test(chipTitle("rate")),
     `${chipText("rate")} | ${chipTitle("rate")}`);
+  check("requests: the row's own call count is shown as this conversation's",
+    chipText("requests") === "1.3K" && /只算当前这一个对话/.test(chipTitle("requests")),
+    `${chipText("requests")} | ${chipTitle("requests")}`);
 
-  // No measured row for this chat: the account window answers, and says which one it is.
+  // No measured row for this chat: the retained ledger answers, and says which one it is.
   pushBoth({ tokens_per_sec: 61 }, {});
   await tick();
-  check("rate: with no measured row the account window answers, and names itself",
-    chipText("rate") === "61.0 tok/s" && /账户近 30 分钟窗口/.test(chipTitle("rate")),
+  check("rate: with no measured row the ledger answers, and names itself",
+    chipText("rate") === "61.0 tok/s" && /账户全部实测留存/.test(chipTitle("rate")),
     `${chipText("rate")} | ${chipTitle("rate")}`);
+  check("requests: a conversation with no row never keeps the per-chat label",
+    chipText("requests") !== "1.3K" && !/只算当前这一个对话/.test(chipTitle("requests")),
+    `${chipText("requests")} | ${chipTitle("requests")}`);
 
   // And the cost of another conversation must never fill this one's chip.
   pushBoth({}, { "t-someone-else": { tokens: 10, requests: 1, cache_read: 0, input: 10,
