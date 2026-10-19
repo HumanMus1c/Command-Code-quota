@@ -53,8 +53,9 @@ Write-Host ''
 Write-Host '固定到任务栏: 右键该快捷方式 -> 固定到任务栏'
 Write-Host '(Windows 11 需先点"显示更多选项")'
 Write-Host ''
-Write-Host '提示: 如果想固定后带独立的应用图标与窗口归属, 走 PWA 安装:'
-Write-Host '  面板里打开"设置" -> "安装为桌面应用"'
+Write-Host '提示: 面板窗口自带应用身份（AppUserModelID = CommandCodeQuota.Panel）和自己的图标,'
+Write-Host '      运行中右键它的任务栏按钮 -> 固定, 钉出来的就是 Command Code Quota 本身。'
+Write-Host '      过去为绕开"钉出来是 Google Chrome"而做的 PWA 安装已随浏览器窗口一起删除。'
 
 # 这里不再有 -Startup：往「启动」文件夹或 HKCU Run 键注册登录自启，与"读数条只跟随
 # Command Code 启停"是两种设计。旧版本放下的条目由 uninstall.ps1 清除。

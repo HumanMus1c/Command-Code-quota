@@ -1460,3 +1460,125 @@
   两套工装）
 - 本轮文档（§6 的 P-5/P-6/P-13 与本节）：`8d1d77e`，本行的 hash 由下一小节补正提交回填
 - 回滚点 `e5e549c`（本轮改动前的干净树）。
+
+---
+
+## 13. 控制台独立面板改由 pywebview + 系统 WebView2 承载（2026-10-19）
+
+需求来自用户一句话：**把控制台窗口从 Chrome 实例换成 pywebview + 系统 WebView2**，并参考
+`D:\Documents\GitHub\Auto-claim\docs\gui-console*.md` 那份开发文档重做独立面板。四个决策点由
+`AskUserQuestion` 当场拍板：只换外壳继续加载本地服务、浏览器那条腿彻底移除、PWA 资产一并删除、
+重复双击走单实例聚焦。
+
+### 13.1 根因分析
+
+**旧形态真正的成本不是"看起来像浏览器"，而是它把面板的存在条件挂在别人身上。**
+
+- 窗口由 Chrome/Edge 的 `--app=`（或装过 PWA 后的 `chrome_proxy.exe --app-id=`）画出来 ⇒
+  面板需要机器上有可用浏览器，任务栏身份默认是浏览器的（"钉出来是 Google Chrome"），
+  为绕开这一点才带了 `manifest.webmanifest` + `sw.js` + 「安装为桌面应用」按钮这一整条腿。
+- 专用 `chrome-profile` 目录与 `_crx_<id>` 目录判据是这条腿的附属物：品牌改名时它已经
+  咬过一次（判据从图标名改成目录名，见 §11 与品牌改名记录）。
+
+**换过去的时候，四个坑是实测踩出来的，不是从文档抄的：**
+
+1. **自动探测后端在这台机器上是坏的**。`webview.guilib` 始终 `None`，`webview.start()`
+   既不建窗也不报错——表现为"双击没反应"。所以 `gui="edgechromium"` 必须显式传。
+   本项目 `.venv` 里装的是同一个 pywebview 6.2.1，探针回读 `guilib = None` 确认这条约束
+   对本仓库同样成立，不是那份文档的旧环境残留。
+2. **`-WindowStyle Hidden` 会把窗口做成"看不见但存在"**。这是本轮返工的一次真机红：
+   服务腿用的 `-WindowStyle Hidden` 被复制到面板腿，它随进程以
+   `STARTF_USESHOWWINDOW`/`SW_HIDE` 传下去，WinForms 表单于是以不可见态创建——
+   枚举到**两个**标题为 `Command Code Quota` 的窗口，`IsWindowVisible` 都是 `False`；
+   更糟的是聚焦逻辑要求"可见或最小化"，于是第二次启动认为"没有别的面板"，又叠了一个隐形窗口。
+   修法：面板腿 `-Style 'Normal'`（`pythonw` 本来就不带控制台），且 `focus_existing_window()`
+   对"存在但不可见"的窗口用 `SW_SHOW` 而不是 `SW_RESTORE`（后者对从未显示过的窗口是空操作）。
+3. **默认存储位置会把主题丢掉**。pywebview 非隐私会话的 WebView2 用户数据目录
+   （UserDataFolder，浏览器 profile）默认落在解释器旁的 `pywebview` 目录，隐私模式则落在
+   临时目录、进程退出即回收 ⇒ 操作员选的明暗态每次启动都回到默认值。修法：
+   `private_mode=False` + `storage_path=%LOCALAPPDATA%\CommandCodeQuota\webview-profile`，
+   并跨进程验证过一次（先写 `dark`，换一个新进程读回 `dark`，`data-theme=dark`）。
+4. **这个窗口截图是黑的**。WebView2 走 DirectComposition（直接合成）渲染，GDI 抓屏只会
+   拿到黑屏，"截图看一眼"在这里不是证据。验证一律改为主动向文档对象模型提问
+   （`evaluate_js`），并把这段做成 `COMMANDCODE_QUOTA_PANEL_DEBUG=1` 下的 `probe` 线程。
+
+另外两条是从那份文档继承的通用纪律，本轮同样落在实现里：**无控制台的图形进程必须自己把异常
+落盘**（`sys.excepthook` + `threading.excepthook` → `panel-crash.log`，且落盘目录要在进程退出
+后仍然存在），**`icon` 只能给 `webview.start()`**（`create_window()` 没有这个参数，缺文件时
+宁可少一个键也不能让图形引导阶段抛异常）。
+
+### 13.2 修复计划（逐条点名做了什么）
+
+- **做了** `app/panel.py`：面板外壳。加载 `http://127.0.0.1:18927/`，**不带 `js_api` 桥**
+  （页面能碰到的只有那个环回服务），`debug=False`（不开 DevTools），`text_select=True`。
+  单实例用命名互斥锁（Mutex），第二次启动枚举同名窗口 → 恢复/前置 → 退出码 0；
+  任务栏身份用 `SetCurrentProcessExplicitAppUserModelID("CommandCodeQuota.Panel")`，图标用
+  `assets/command-code-quota.ico`。
+- **做了** `entry.py --panel`：只开窗，**不启动也不停止服务**（关窗口不停后端这条语义不变）。
+- **做了** `open-panel.ps1`：删除浏览器发现段、`--app=` 与 PWA `_crx_` 两条分支；服务与面板
+  共用一份 `Start-WindowlessEntry`（venv 重定向壳那套绕法只留一处），面板腿 `-Style 'Normal'`；
+  用 `-PassThru` + `WaitForExit(8000)` 读面板进程的退出码并复述原因
+  （2=缺 pywebview、3=缺 WebView2 运行库、4=端口没人应答）。
+- **做了** 依赖：`requirements.txt` 加 `pywebview>=6.2,<7`，`install.ps1` 的依赖检查从
+  `import websocket` 扩到 `import websocket, webview`（半装的 venv 过去能通过检查，然后在双击时才坏）。
+- **做了** PWA 拆除：`manifest.webmanifest`、`sw.js` 两个文件删除；`app.js` 去掉
+  service worker 注册、`beforeinstallprompt`/`appinstalled` 监听、`installPrompt` 与
+  `installAsApp()`；`index.html` 去掉 `link rel=manifest`、`apple-touch-icon`、
+  `mobile-web-app-capable` 与安装按钮/说明段。守卫同步改：
+  `test_pwa_detection_does_not_depend_on_the_icon_name` 作废，换成
+  `test_the_window_is_ours_not_the_browser_s`（钉住"启动器里不许再出现 chrome.exe /
+  msedge.exe / `--app=` / `--app-id` / `_crx_`"）。
+- **没做**（明确不含）：`app/chrome_mode.py` 那条 **Chrome 9333 凭据捕获腿** 原样保留——它是
+  §11 里用户点名要留的，与面板窗口无关；`tools/host_cdp.py`、`tools/check_widget.py` 里
+  以 `--app=`/Edge 为手段的工装也不动（`tools/` 在"不许出现调试端口"守卫的排除名单里）。
+- **没做**：没有给启动器加"退回浏览器"的开关（用户选了彻底移除）。
+- **没做**：`icon-192.png` / `icon-512.png` / `icon-maskable-512.png` 与 `tools/make-icons.ps1`
+  保留。删掉 manifest 后这三个 PNG 已无引用方，属于可删的死重，但生成脚本与图标资产不在本轮
+  批准范围内，留作用户单独定夺。
+
+### 13.3 效果验证
+
+- **全量单元测试** `python -m unittest discover -s tests`：改前基线 `Ran 244 tests ... OK`，
+  改后 `Ran 269 tests ... OK`（新增 `tests/test_panel.py` 23 条 + 启动器/外壳守卫 2 条）。
+  中途唯一一次红是我自己写错的夹具（`ServiceProbeTests` 在服务器还活着时断言端口已关），
+  不是产品缺陷。
+- **读数条不受影响**：`tools/check_widget.py` ⇒ `29/29 passed`。
+- **真机指纹**（隔离演示服务 + `COMMANDCODE_QUOTA_DATA` 指向临时数据目录，不碰用户那份历史库）：
+  `panel.log` 里 `probe#1` 一次命中
+  `{"ready":"complete","title":"Command Code Quota","cards":6,"live":"实时更新","bodyLen":1397,"theme":"light"}`；
+  `AppUserModelID CommandCodeQuota.Panel -> 0x00000000`（S_OK）；
+  `webview2 runtime 155.0.4283.62`。
+- **单实例真的成立**：第二次启动记 `found panel windows: [(42864638, True, False)]` →
+  `已有面板窗口，聚焦后退出`，进程退出码 0；同屏只剩**一个**同名窗口，
+  `IsWindowVisible=True`，窗口类 `WindowsForms10.Window.8.app...`。
+- **真实双击链路**（`panel-window.cmd` → `open-panel.ps1`）：起的是
+  `"C:\Python\Python313\pythonw.exe" entry.py --serve` 与 `... entry.py --panel --port 18927`，
+  终端窗口 0 个；`-BackendOnly`/`-Restart` 语义未改。
+- **工装回收**：跑完按 `Win32_Process.CommandLine` 清扫，`python`/`pythonw` 回到基线 1
+  （那一个是本机 OfficeAce 自己的），18927/18929 端口无人监听，
+  引用探针 profile 的 `msedge.exe` 子进程 0 个。
+- **待做**：实机验收要用户眼睛——任务栏按钮的名称与紫色图标、明暗主题、
+  1280×860 起窗尺寸与最小尺寸、把窗口固定到任务栏后是否仍是 Command Code Quota 自己。
+  截图回传即可，不需要新代码。
+
+### 13.4 本轮总结
+
+- 面板与仪表盘的关系没有变：**渲染源只有一份**（`app/web`），外壳只负责"有一个不属于浏览器
+  的窗口"。所以这次换实现没有动一行业务渲染代码，`app.js` 的变化全是删 PWA 那条腿的附属物。
+- 换来的净收益是可数的：不再需要机器上有 Chrome/Edge 才能开面板；任务栏身份由进程自己声明
+  （`AppUserModelID`）而不是靠"装成 PWA"绕；`chrome-profile` 目录不再是面板的存在条件；
+  三种"双击没反应"各有名字（2/3/4）并落到 `panel.log`。
+- 接受的代价：多一条 Python 侧依赖（pywebview 及 pythonnet/clr_loader/bottle 等，本机 pip
+  缓存已能离线凑齐）；面板窗口的网页能力受 WebView2 而非用户所选浏览器影响，
+  但它本来就只需要环回服务那一页；PWA 那条"在浏览器里装成应用"的备用视图没有了——
+  直接在浏览器打开 `http://127.0.0.1:18927` 仍然可用，只是不再有安装入口。
+- 一条方法上的收获：`-WindowStyle Hidden` 这类"看着只是启动参数"的东西，对图形进程是
+  **窗口创建语义**。它把这一轮从"绿了"拽回"其实屏上什么都没有"，靠的正是
+  §9 那条老规矩——别信进程活着，要向屏幕（这里只能向文档对象模型）要指纹。
+
+### 13.5 commit
+
+- `46f4c2c` `[feat] Host the panel window on the system WebView2 runtime instead of a browser`
+- `8565d86` `[fix] Show the panel window instead of loading it hidden`
+- 本节与 README 两处改写：hash 由下一小节补正提交回填
+- 回滚点 `7151fef`（本轮改动前的干净树）。

@@ -34,9 +34,16 @@ rate, cache read/write volume, and per-model hit rate.
 ## Run
 
 Double-click **`panel-window.cmd`**. It is the only manual entry: it makes sure the
-local service is running, then opens the dashboard as its own application window —
-through the installed PWA when there is one (so the window keeps its own icon and
-taskbar identity), otherwise as a Chrome or Edge window without an address bar.
+local service is running, then opens the dashboard in its own window — a pywebview
+shell on the system **WebView2 runtime** that loads `http://127.0.0.1:18927/`. It is not
+a browser tab and no longer a Chrome/Edge `--app=` window: the shell carries its own
+taskbar identity and icon, and nothing about it requires a browser to be installed.
+
+The window is only a shell. It has no bridge into Python and no DevTools entry point,
+so the page can reach nothing beyond that loopback service. If it refuses to open, the
+reason is named rather than implied: exit code 2 = `pywebview` missing from `.venv`,
+3 = no WebView2 runtime on the machine, 4 = nothing serving the port — plus a dialog and
+a line in `%LOCALAPPDATA%\CommandCodeQuota\panel.log`.
 
 Nothing registers at login: the readout follows Command Code, so starting the service
 stays a deliberate action. After a reboot, that one double-click is the whole ritual.
@@ -101,19 +108,25 @@ script behind `panel-window.cmd`, so there is one start decision, not two.
 To pin it: right-click the desktop shortcut, then **Pin to taskbar**
 (on Windows 11 choose *Show more options* first).
 
-### Why the Chrome window pins as "Google Chrome"
+### The window's own taskbar identity
 
-Chrome's `--app=` windows inherit Chrome's own taskbar identity, so pinning a
-running window produces a **Google Chrome** entry. Command Code Quota therefore ships a
-web app manifest and service worker, which lets Chrome install it as a real
-standalone app with its own name and icon.
+A Chrome `--app=` window inherits Chrome's taskbar identity, so pinning one produced a
+**Google Chrome** entry. This project used to paper over that by shipping a web app
+manifest and a service worker, which let Chrome install the dashboard as a standalone
+app with its own name and icon.
 
-In the dashboard, open **设置 → 安装为桌面应用**. Once installed, Command Code Quota
-appears in the Start menu and can be pinned to the taskbar with the purple icon
-and its own window identity.
+Neither is left, because neither is needed. The panel is a window of its own process,
+and `SetCurrentProcessExplicitAppUserModelID` names that identity
+(`CommandCodeQuota.Panel`), so the taskbar button, a pinned entry and the title-bar icon
+(`assets/command-code-quota.ico`) are Command Code Quota's own. The manifest, the
+service worker and the 设置 → 安装为桌面应用 button were removed with the browser leg.
 
-Because the installed app talks to `http://127.0.0.1:18927`, it needs the local
-server running. Nothing starts that server at login on purpose: run
+What was kept is the operator's own state: the WebView2 profile sits at
+`%LOCALAPPDATA%\CommandCodeQuota\webview-profile`, so the chosen theme survives a restart
+rather than resetting on every launch.
+
+Because the panel reads from `http://127.0.0.1:18927`, it needs the local server
+running. Nothing starts that server at login on purpose: run
 `.\open-panel.ps1 -BackendOnly`, or `python entry.py --serve`, when you want the
 readout without opening the dashboard — it then follows Command Code for as long as
 that process lives.
@@ -402,16 +415,25 @@ python entry.py --serve --port 18927 --demo
 ### 日常一键（推荐）
 
 **双击 `panel-window.cmd`**（或 `powershell -File .\open-panel.ps1`）。它做两件事：先确保
-本地服务在跑（判据是"谁在服务这个端口"，服务会自己报 PID 与模式），再用应用窗口打开仪表盘——
-装过 PWA 就走 `--app-id`（独立图标与窗口归属），否则用 Chrome/Edge 的 `--app=` 开一个无地址栏
-窗口。**后端不占任何终端窗口**（`pythonw` 静默启动，stdout/stderr 落到数据目录的
+本地服务在跑（判据是"谁在服务这个端口"，服务会自己报 PID 与模式），再用自己的窗口打开仪表盘——
+**pywebview 承载系统 WebView2 运行库**，加载 `http://127.0.0.1:18927/`。它不再是 Chrome/Edge 的
+`--app=` 窗口，也不再需要装过 PWA 才能有自己的图标与任务栏归属：窗口属于面板进程自己，
+`SetCurrentProcessExplicitAppUserModelID` 给它 `CommandCodeQuota.Panel` 这个身份，图标用
+`assets/command-code-quota.ico`；原来为绕过"钉出来是 Google Chrome"而带的 manifest、service worker
+和「安装为桌面应用」按钮已随浏览器那条腿一起删除。第二次双击不会叠窗口——命名互斥锁（Mutex）那条路
+是"把已有窗口带到前台"。**后端不占任何终端窗口**（`pythonw` 静默启动，stdout/stderr 落到数据目录的
 `service.*.log`），它的"控制台"搬到了面板里：**设置 → 后端运行**，那里能看到 PID、模式、本地
 端口、载荷版本、宿主载体（mod）的 PID 与心跳年龄，以及 `watchdog.log` 的末尾若干行；停止用同一段
 里的"退出"按钮。登录自启已按"只跟随 Command Code 启停"撤除，所以**每次开机后点这一次**就是全部
 的仪式。`install.ps1` 走的是同一段判定（`open-panel.ps1 -BackendOnly`），不是第二份实现。
 
-这个窗口**不带** `--remote-debugging-port`，也**不带** `--remote-allow-origins`——面板只是看
-数据，不该给本机任何页面驱动它的入口。关掉面板窗口**不会**停后端（读数条还挂在 Command Code
+窗口起不来时原因是说出来的，不是靠猜：退出码 2 = `.venv` 里缺 pywebview（跑一次
+`pip install -r requirements.txt`），3 = 机器上没有 WebView2 运行库，4 = 端口上没人应答；
+同时弹窗一句，并把细节写进 `%LOCALAPPDATA%\CommandCodeQuota\panel.log`。操作员选的主题存在
+`%LOCALAPPDATA%\CommandCodeQuota\webview-profile`，重启后不会回到默认值。
+
+这个窗口**不带**调试端口参数，也**不带** `--remote-allow-origins`，页面上也**没有**任何
+Python 桥（`js_api`）——面板只是看数据，不该给本机任何页面驱动它的入口。关掉面板窗口**不会**停后端（读数条还挂在 Command Code
 上），要停后端用面板里的 设置 → 退出。
 
 读数条与面板都不再需要 Command Code 带调试端口启动。原来那几个用途已经被撤掉，不要再找它们：
