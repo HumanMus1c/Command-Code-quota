@@ -1,1 +1,2 @@
 websocket-client>=1.8
+pywebview>=6.2,<7

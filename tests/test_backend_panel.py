@@ -1,8 +1,8 @@
 """The panel replaced the terminal as the operator view (2026-10-14).
 
 Three things must hold together: /api/backend answers with what the drawer renders,
-every id the drawer touches exists in the markup, and the panel window really opens as
-an app window - not as a debuggable one.
+every id the drawer touches exists in the markup, and the panel window is our own
+WebView2 shell - not a debuggable one and not a borrowed browser window.
 """
 
 from __future__ import annotations
@@ -94,6 +94,7 @@ class PanelWindowTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.panel = (REPO / "open-panel.ps1").read_text(encoding="utf-8-sig")
+        self.shell = (REPO / "app" / "panel.py").read_text(encoding="utf-8-sig")
 
     def test_every_id_the_panel_touches_exists_in_the_markup(self) -> None:
         # The panel has no browser test of its own, and a mistyped id is a boot-time
@@ -121,19 +122,30 @@ class PanelWindowTests(unittest.TestCase):
         self.assertIn('path == "/api/conversations/scan" and method == "POST"', server)
 
     def test_the_panel_window_is_not_debuggable(self) -> None:
-        # --remote-allow-origins=* hands the window to any local page; the panel
-        # only reads data. Judge the code, not the help block that explains why the
-        # flags are gone.
+        # A debugging port or --remote-allow-origins hands the window to any local
+        # process; the panel only reads data. Judge the code, not the help block that
+        # explains why the flags are gone.
         code = self.panel.split("#>", 1)[1]
-        self.assertNotIn("--remote-allow-origins", code)
-        self.assertNotIn("--remote-debugging-port", code)
-        self.assertIn("--app=", code)
+        for source in (code, self.shell):
+            self.assertNotIn("--remote-allow-origins", source)
+            self.assertNotIn("--remote-debugging-port", source)
+        self.assertIn("'--panel'", code)
 
-    def test_pwa_detection_does_not_depend_on_the_icon_name(self) -> None:
-        # The icon file is named after the display name at install time, so a brand
-        # rename silently degrades the PWA branch unless the directory is the test.
-        self.assertIn("_crx_", self.panel)
-        self.assertNotIn(".ico", self.panel)
+    def test_the_window_is_ours_not_the_browser_s(self) -> None:
+        # The Chrome/Edge leg is gone: no borrowed taskbar identity, no app-id branch,
+        # and nothing that requires a browser binary to be installed.
+        code = self.panel.split("#>", 1)[1]
+        for retired in ("chrome.exe", "msedge.exe", "--app=", "--app-id", "_crx_", "chrome_proxy"):
+            self.assertNotIn(retired, code)
+        self.assertIn('gui="edgechromium"', self.shell)
+        self.assertIn("SetCurrentProcessExplicitAppUserModelID", self.shell)
+
+    def test_the_shell_loads_the_served_dashboard_and_keeps_no_bridge(self) -> None:
+        # It is a shell: the dashboard stays the only renderer. No js_api means the page
+        # can reach nothing beyond the loopback service it was loaded from.
+        self.assertIn("storage_path", self.shell)
+        self.assertIn('f"http://{host}:{port}/"', self.shell)
+        self.assertNotIn("js_api", self.shell)
 
 
 class LegacyDatabaseNameTests(unittest.TestCase):

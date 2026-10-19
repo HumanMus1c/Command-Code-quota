@@ -285,10 +285,20 @@ class PanelStarterTests(unittest.TestCase):
     def test_the_window_is_not_stolen_by_the_venv_redirector(self) -> None:
         # .venv\Scripts\pythonw.exe re-execs the console interpreter named in
         # pyvenv.cfg, which is what popped a terminal window despite -WindowStyle Hidden.
+        # Both detached processes (service and panel) go through one helper, so the
+        # workaround exists once.
         self.assertIn("pyvenv.cfg", self.starter)
         self.assertIn("pythonw.exe", self.starter)
-        self.assertIn("-FilePath $pythonw", self.starter)
+        self.assertIn("-FilePath (Get-WindowlessPython)", self.starter)
         self.assertNotIn("-FilePath $VenvPyw", self.starter)
+        self.assertEqual(self.starter.count("Start-Process -FilePath"), 1)
+
+    def test_the_starter_opens_the_panel_window_and_reads_its_exit(self) -> None:
+        # A panel process that exits at once never showed a window; the launcher has to
+        # say why instead of leaving the double-click silent.
+        self.assertIn("'--panel'", self.starter)
+        self.assertIn("WaitForExit", self.starter)
+        self.assertIn("panel.log", self.starter)
 
     def test_it_feeds_the_venv_packages_and_keeps_output_on_disk(self) -> None:
         self.assertIn("PYTHONPATH", self.starter)

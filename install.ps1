@@ -122,7 +122,7 @@ function Install-Dependencies {
             --index-url $source -r (Join-Path $Repo 'requirements.txt') 2>&1 |
             ForEach-Object { Write-Done "$_" }
         if ($LASTEXITCODE -eq 0) {
-            & $VenvPy -c 'import websocket' 2>$null | Out-Null
+            & $VenvPy -c 'import websocket, webview' 2>$null | Out-Null
             if ($LASTEXITCODE -eq 0) { return $true }
         }
         Write-Bad "该源安装失败，尝试下一个。"
@@ -132,7 +132,10 @@ function Install-Dependencies {
 
 function Test-Dependencies {
     $ErrorActionPreference = 'Continue'
-    & $VenvPy -c 'import websocket' 2>$null | Out-Null
+    # The panel window needs pywebview just as much as the carrier needs
+    # websocket-client: a half-installed venv used to pass this check and then fail at
+    # the double-click, which is the worse place to discover it.
+    & $VenvPy -c 'import websocket, webview' 2>$null | Out-Null
     return ($LASTEXITCODE -eq 0)
 }
 

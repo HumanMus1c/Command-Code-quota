@@ -3,12 +3,16 @@
 
 只做两件事：
   1. 确保后端在跑 —— 本文件里 Ensure-Backend 那一段是唯一实现。已经在跑就什么都不做。
-  2. 用应用窗口（不是浏览器标签页）打开仪表盘。装过 PWA 就走 app-id（独立图标与窗口归属），
-     否则用 Chrome/Edge 的 --app= 开一个无地址栏窗口。
+  2. 用我们自己的窗口打开仪表盘 —— pywebview 承载**系统 WebView2 运行库**，加载
+     http://127.0.0.1:18927/。Chrome/Edge 的 --app= 窗口与 PWA 的 --app-id 分支都已拆除：
+     面板只是一份读数的外壳，没有理由借浏览器的身份、图标和任务栏归属。
+
+窗口失败由面板进程自己说明（弹窗 + panel.log），本脚本按退出码复述：
+  2 = venv 里没有 pywebview，3 = 系统没有 WebView2 运行库，4 = 端口上没人应答。
 
 -readout 只在宿主自己加载的 mod 里挂载，不需要任何调试端口；本文件既不带
---remote-debugging-port，也不带 --remote-allow-origins —— 后者等于让本机任何页面
-都能驱动这个窗口。面板只是看数据。
+调试端口参数，也不带 --remote-allow-origins —— 后者等于让本机任何页面都能驱动这个窗口。
+面板只是看数据。
 
 关掉这个窗口不会停后端。要停后端用面板里的 设置 → 后端运行 → 退出。
 
@@ -30,16 +34,12 @@ param(
 
 $ErrorActionPreference = 'SilentlyContinue'
 
-Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
-
 $ProjectDir = $PSScriptRoot
 $Port       = 18927
 $Url        = "http://127.0.0.1:$Port/"
 $VenvPy     = Join-Path $ProjectDir '.venv\Scripts\python.exe'
 $VenvPyw    = Join-Path $ProjectDir '.venv\Scripts\pythonw.exe'
 $EntryPy    = Join-Path $ProjectDir 'entry.py'
-$ProfileDir = Join-Path (Join-Path $env:LOCALAPPDATA 'CommandCodeQuota') 'chrome-profile'
-$PwaAppId   = 'bbdcaiplkiaanemdcpjjbnndfalddhag'
 
 function Get-WindowlessPython {
     # .venv\Scripts\pythonw.exe 是 PEP 733 重定向壳：它按 pyvenv.cfg 里记录的 executable
@@ -126,6 +126,34 @@ function Get-InterpreterName([int]$PidToCheck) {
     return ''
 }
 
+function Start-WindowlessEntry {
+    # One copy of "start entry.py detached, windowless, with our logs on disk".
+    # The service and the panel window need the same three workarounds, and two copies of
+    # a subtle workaround is how the venv redirector came back to bite twice.
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Mode,
+        [Parameter(Mandatory = $true)][string]$Tag
+    )
+    $logDir = Get-ServiceLogDir
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    $sitePackages = Join-Path $ProjectDir '.venv\Lib\site-packages'
+    $previousPath = $env:PYTHONPATH
+    try {
+        if (Test-Path -LiteralPath $sitePackages) { $env:PYTHONPATH = $sitePackages }
+        # 没有控制台可写，所以 stdout/stderr 落盘；面板上的"后端运行"读的是 watchdog.log。
+        # 不要给这条调用套管道（`| Out-Null` 之类）：Start-Process 起的进程会继承写端句柄，
+        # 管道就永远等不到 EOF —— 这条链会表现为"双击了没反应"。调用方只做赋值。
+        # -PassThru 拿回进程对象，是为了看出窗的那一份是否立刻就退出了，不等它结束。
+        Start-Process -FilePath (Get-WindowlessPython) `
+            -ArgumentList ((@("`"$EntryPy`"")) + $Mode) `
+            -WorkingDirectory $ProjectDir -WindowStyle Hidden -PassThru `
+            -RedirectStandardOutput (Join-Path $logDir "$Tag.out.log") `
+            -RedirectStandardError (Join-Path $logDir "$Tag.err.log")
+    } finally {
+        $env:PYTHONPATH = $previousPath
+    }
+}
+
 function Ensure-Backend {
     # 返回 $true = 后端在跑（本来就在，或刚起来并被 --status 回读到）。
     if (-not (Test-Path -LiteralPath $VenvPy) -or -not (Test-Path -LiteralPath $EntryPy)) {
@@ -146,24 +174,11 @@ function Ensure-Backend {
         }
     }
 
-    $arguments = @("`"$EntryPy`"", '--serve')
-
     $pythonw = Get-WindowlessPython
-    $logDir = Get-ServiceLogDir
-    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-    $sitePackages = Join-Path $ProjectDir '.venv\Lib\site-packages'
-    $previousPath = $env:PYTHONPATH
-    try {
-        if (Test-Path -LiteralPath $sitePackages) { $env:PYTHONPATH = $sitePackages }
-        # 没有控制台可写，所以 stdout/stderr 落盘；面板上的"后端运行"读的是 watchdog.log。
-        # 不要给这条调用套管道（`| Out-Null` 之类）：Start-Process 起的后端会继承写端句柄，
-        # 管道就永远等不到 EOF —— 这条链会表现为"双击了没反应"。
-        Start-Process -FilePath $pythonw -ArgumentList $arguments `
-            -WorkingDirectory $ProjectDir -WindowStyle Hidden `
-            -RedirectStandardOutput (Join-Path $logDir 'service.out.log') `
-            -RedirectStandardError (Join-Path $logDir 'service.err.log')
-    } finally {
-        $env:PYTHONPATH = $previousPath
+    $started = Start-WindowlessEntry -Mode @('--serve') -Tag 'service'
+    if (-not $started) {
+        Write-Host "[×] 起进程失败（$pythonw $EntryPy --serve）。" -ForegroundColor Red
+        return $false
     }
 
     Start-Sleep -Milliseconds 1500
@@ -190,7 +205,7 @@ function Ensure-Backend {
         return $true
     }
 
-    Write-Host "[×] 启动后 $Port 上仍无人应答。看 $logDir\service.err.log 与 watchdog.log，并确认 .venv 依赖完整。" -ForegroundColor Yellow
+    Write-Host "[×] 启动后 $Port 上仍无人应答。看 $(Get-ServiceLogDir)\service.err.log 与 watchdog.log，并确认 .venv 依赖完整。" -ForegroundColor Yellow
     return $false
 }
 
@@ -201,39 +216,33 @@ if (-not (Ensure-Backend)) {
 }
 if ($BackendOnly) { exit 0 }
 
-$browsers = @(
-    (Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'),
-    (Join-Path ${env:ProgramFiles(x86)} 'Google\Chrome\Application\chrome.exe'),
-    (Join-Path $env:LOCALAPPDATA 'Google\Chrome\Application\chrome.exe'),
-    (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe'),
-    (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe')
-)
-$Browser = $browsers | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-if (-not $Browser) {
-    [System.Windows.Forms.MessageBox]::Show(
-        "找不到 Chrome 或 Edge，无法打开面板窗口。`n也可以直接浏览 $Url",
-        'Command Code Quota') | Out-Null
+# --- 面板窗口：pywebview 承载系统 WebView2 运行库 ---
+# 窗口只是外壳，加载的仍是本机服务那份仪表盘（app/web），所以这里不渲染任何数字。
+# 失败原因由面板进程自己弹窗并落进 panel.log；这里只按退出码复述一句，不猜。
+# 第二次双击不叠窗口：命名互斥锁（Mutex）那条路返回"已把已有窗口带到前台"，退出码 0。
+$panelLogDir = Get-ServiceLogDir
+$panel = Start-WindowlessEntry -Mode @('--panel', '--port', "$Port") -Tag 'panel'
+if (-not $panel) {
+    Write-Host "[×] 面板进程没起来（Start-Process 失败）。$EntryPy --panel" -ForegroundColor Red
     exit 1
 }
 
-# PWA 装没装过看目录本身，不看图标文件名（名字跟着安装时的显示名走）。
-$PwaDir = Join-Path $ProfileDir "Default\Web Applications\_crx_$PwaAppId"
-$ChromeProxy = Join-Path (Split-Path -Parent $Browser) 'chrome_proxy.exe'
-if ($PwaAppId -and (Test-Path -LiteralPath $ChromeProxy) -and (Test-Path -LiteralPath $PwaDir)) {
-    Start-Process -FilePath $ChromeProxy -ArgumentList @(
-        '--profile-directory=Default',
-        "--app-id=$PwaAppId"
-    )
-    exit 0
+if ($panel.WaitForExit(8000)) {
+    $code = $panel.ExitCode
+    if ($code -eq 0) {
+        Write-Host "[OK] 面板窗口本来就在，已带到前台。" -ForegroundColor Green
+        exit 0
+    }
+    $reason = switch ($code) {
+        2 { 'venv 里缺 pywebview：& ".venv\Scripts\python.exe" -m pip install -r requirements.txt' }
+        3 { '系统缺 WebView2 运行库：装 Edge，或单独安装 WebView2 Runtime' }
+        4 { "$Url 上没人应答：后端刚掉线，重跑本脚本" }
+        default { "未知退出码 $code" }
+    }
+    Write-Host "[×] 面板窗口没起来：$reason" -ForegroundColor Red
+    Write-Host "    细节看 $panelLogDir\panel.log 与 $panelLogDir\panel.err.log" -ForegroundColor Yellow
+    exit 1
 }
 
-New-Item -ItemType Directory -Force -Path $ProfileDir | Out-Null
-Start-Process -FilePath $Browser -ArgumentList @(
-    "--user-data-dir=$ProfileDir",
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-features=Translate',
-    "--app=$Url",
-    '--window-size=1280,860'
-)
+Write-Host "[OK] 面板窗口已打开（PID $($panel.Id)，pywebview + 系统 WebView2）。" -ForegroundColor Green
 exit 0
