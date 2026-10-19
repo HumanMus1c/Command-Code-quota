@@ -132,7 +132,11 @@ function Start-WindowlessEntry {
     # a subtle workaround is how the venv redirector came back to bite twice.
     param(
         [Parameter(Mandatory = $true)][string[]]$Mode,
-        [Parameter(Mandatory = $true)][string]$Tag
+        [Parameter(Mandatory = $true)][string]$Tag,
+        # Only the service may be hidden. -WindowStyle Hidden reaches the child as
+        # STARTF_USESHOWWINDOW/SW_HIDE, and a WinForms window started that way comes up
+        # *not visible* - the panel would load its page into a window nobody can see.
+        [ValidateSet('Hidden', 'Normal')][string]$Style = 'Hidden'
     )
     $logDir = Get-ServiceLogDir
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
@@ -146,7 +150,7 @@ function Start-WindowlessEntry {
         # -PassThru 拿回进程对象，是为了看出窗的那一份是否立刻就退出了，不等它结束。
         Start-Process -FilePath (Get-WindowlessPython) `
             -ArgumentList ((@("`"$EntryPy`"")) + $Mode) `
-            -WorkingDirectory $ProjectDir -WindowStyle Hidden -PassThru `
+            -WorkingDirectory $ProjectDir -WindowStyle $Style -PassThru `
             -RedirectStandardOutput (Join-Path $logDir "$Tag.out.log") `
             -RedirectStandardError (Join-Path $logDir "$Tag.err.log")
     } finally {
@@ -221,7 +225,7 @@ if ($BackendOnly) { exit 0 }
 # 失败原因由面板进程自己弹窗并落进 panel.log；这里只按退出码复述一句，不猜。
 # 第二次双击不叠窗口：命名互斥锁（Mutex）那条路返回"已把已有窗口带到前台"，退出码 0。
 $panelLogDir = Get-ServiceLogDir
-$panel = Start-WindowlessEntry -Mode @('--panel', '--port', "$Port") -Tag 'panel'
+$panel = Start-WindowlessEntry -Mode @('--panel', '--port', "$Port") -Tag 'panel' -Style 'Normal'
 if (-not $panel) {
     Write-Host "[×] 面板进程没起来（Start-Process 失败）。$EntryPy --panel" -ForegroundColor Red
     exit 1

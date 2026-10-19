@@ -300,6 +300,14 @@ class PanelStarterTests(unittest.TestCase):
         self.assertIn("WaitForExit", self.starter)
         self.assertIn("panel.log", self.starter)
 
+    def test_the_panel_window_is_not_started_hidden(self) -> None:
+        # -WindowStyle Hidden reaches the child as STARTF_USESHOWWINDOW/SW_HIDE, and the
+        # WinForms form is then created *not visible*: the dashboard loads into a window
+        # nobody can see, and the next launch cannot find it to focus. Measured, not
+        # guessed - the first live run showed two invisible forms.
+        self.assertIn("-Style 'Normal'", self.starter)
+        self.assertIn("SW_SHOW", self._text("app/panel.py"))
+
     def test_it_feeds_the_venv_packages_and_keeps_output_on_disk(self) -> None:
         self.assertIn("PYTHONPATH", self.starter)
         self.assertIn("site-packages", self.starter)

@@ -42,6 +42,7 @@ MUTEX_NAME = "Local\\CommandCodeQuotaPanel"
 ERROR_ALREADY_EXISTS = 183
 
 SW_RESTORE = 9
+SW_SHOW = 5
 
 
 def panel_url(host: str, port: int) -> str:
@@ -173,7 +174,8 @@ def _set_app_user_model_id() -> None:
     the "pinned as Google Chrome" complaint that the PWA branch existed to work around.
     """
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+        result = int(ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID))
+        log(f"AppUserModelID {APP_USER_MODEL_ID} -> 0x{result & 0xFFFFFFFF:08x}")
     except (AttributeError, OSError) as exc:
         log(f"AppUserModelID not set: {type(exc).__name__}: {exc}")
 
@@ -209,27 +211,37 @@ def focus_existing_window() -> bool:
     except AttributeError:
         return False
 
-    found: list[int] = []
+    candidates: list[tuple[int, bool, bool]] = []
     enum_proc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
 
     def callback(hwnd, _lparam):
-        if user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
-            length = user32.GetWindowTextLengthW(hwnd)
-            if length:
-                buffer = ctypes.create_unicode_buffer(length + 1)
-                user32.GetWindowTextW(hwnd, buffer, length + 1)
-                if buffer.value == WINDOW_TITLE:
-                    pid = ctypes.c_ulong()
-                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                    if pid.value != os.getpid():
-                        found.append(int(hwnd))
+        length = user32.GetWindowTextLengthW(hwnd)
+        if not length:
+            return True
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buffer, length + 1)
+        if buffer.value != WINDOW_TITLE:
+            return True
+        pid = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value != os.getpid():
+            visible = bool(user32.IsWindowVisible(hwnd))
+            candidates.append((int(hwnd), visible, bool(user32.IsIconic(hwnd))))
         return True
 
     user32.EnumWindows(enum_proc(callback), 0)
-    if not found:
+    if not candidates:
         return False
-    hwnd = found[0]
-    user32.ShowWindow(hwnd, SW_RESTORE)
+    # Logging the shape of what we found is the only way to tell "another panel exists"
+    # apart from "a panel exists that nobody can see" after the fact.
+    log(f"found panel windows: {candidates}")
+    hwnd, visible, iconic = candidates[0]
+    if iconic:
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    elif not visible:
+        # SW_RESTORE does nothing to a window that was never shown, and a process started
+        # with STARTF_USESHOWWINDOW/SW_HIDE has exactly such a window.
+        user32.ShowWindow(hwnd, SW_SHOW)
     user32.SetForegroundWindow(hwnd)
     return True
 
