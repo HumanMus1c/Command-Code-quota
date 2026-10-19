@@ -1542,7 +1542,7 @@
 ### 13.3 效果验证
 
 - **全量单元测试** `python -m unittest discover -s tests`：改前基线 `Ran 244 tests ... OK`，
-  改后 `Ran 269 tests ... OK`（新增 `tests/test_panel.py` 23 条 + 启动器/外壳守卫 2 条）。
+  改后 `Ran 271 tests ... OK`（新增 `tests/test_panel.py` 24 条 + 启动器/外壳守卫 3 条）。
   中途唯一一次红是我自己写错的夹具（`ServiceProbeTests` 在服务器还活着时断言端口已关），
   不是产品缺陷。
 - **读数条不受影响**：`tools/check_widget.py` ⇒ `29/29 passed`。
@@ -1560,6 +1560,15 @@
 - **工装回收**：跑完按 `Win32_Process.CommandLine` 清扫，`python`/`pythonw` 回到基线 1
   （那一个是本机 OfficeAce 自己的），18927/18929 端口无人监听，
   引用探针 profile 的 `msedge.exe` 子进程 0 个。
+- **本轮我自己制造又修掉的第二个问题（测试侧，`b35d4c3`）**：`tests/test_panel.py` 里
+  `ExitCodeTests` 与 `ServiceProbeTests` 各自定义了 `setUp`，**覆盖**了基类那句
+  `COMMANDCODE_QUOTA_DATA` 隔离，于是 `panel.main()` 的日志与异常钩子按"当前进程的
+  `data_dir()`"落进了**用户真实的** `%LOCALAPPDATA%\CommandCodeQuota\panel*.log`；
+  单跑该模块干净、`discover` 全量才复现（`unittest` 的类内定义顺序让覆盖只在部分测试里生效），
+  唯一的暴露方式就是"目录里多了两份不属于用户的文件"。修法：两个 `setUp` 显式
+  `super().setUp()`、退出码断言不再装全局异常钩子，并**把隔离本身写成一条测试**
+  （log/crash/profile 三条路径必须解析到本轮临时目录），下次泄漏是一条红而不是几行垃圾。
+  我留下的那两份文件已删除；全量与单模块各重跑一次，目录保持干净。
 - **待做**：实机验收要用户眼睛——任务栏按钮的名称与紫色图标、明暗主题、
   1280×860 起窗尺寸与最小尺寸、把窗口固定到任务栏后是否仍是 Command Code Quota 自己。
   截图回传即可，不需要新代码。
@@ -1583,5 +1592,10 @@
 
 - `46f4c2c` `[feat] Host the panel window on the system WebView2 runtime instead of a browser`
 - `8565d86` `[fix] Show the panel window instead of loading it hidden`
-- 本节与 README 两处改写：`945f0f9`，回填这行 hash 的补正提交是 `dd98941`
+- `945f0f9` `[docs] Record the WebView2 panel shell, and stop advertising the PWA install`
+- `dd98941` `[docs] Backfill this round's hashes into the section 13 record`
+- `66578f4` `[docs] Point the older panel records at the shell that replaced the browser`
+- `b35d4c3` `[fix] Isolate the panel tests from the operator's data directory`
+- 本节与 README 两处改写：`945f0f9`，回填这行 hash 的补正提交是 `dd98941`；
+  上面这条测试隔离修复（`b35d4c3`）与本段的补写由下一条提交携带
 - 回滚点 `7151fef`（本轮改动前的干净树）。
