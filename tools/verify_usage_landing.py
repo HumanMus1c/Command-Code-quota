@@ -156,6 +156,24 @@ SHOW_SESSION_JS = r"""
 })()
 """
 
+# What the pace chip actually says, and which source it names. Read from the DOM rather than
+# inferred: the claim under test is "the board shows this conversation's own timing".
+RATE_TITLE_JS = r"""
+(() => {
+  const host = document.getElementById("command-code-quota-widget");
+  const root = host && host.shadowRoot;
+  const cell = root && root.querySelector("[data-metric=rate]");
+  if (!cell) {
+    return JSON.stringify({ present: false });
+  }
+  return JSON.stringify({
+    present: true,
+    value: (cell.querySelector("em") || {}).textContent || "",
+    title: cell.getAttribute("title") || "",
+  });
+})()
+"""
+
 FOCUS_JS = r"""
 (() => {
   const ta = document.querySelector('textarea[rows="1"]') || document.querySelector("textarea");
@@ -236,6 +254,22 @@ def snapshot() -> dict:
         "newest_entry_type": row.get("entry_type"),
         "newest_duration_ms": row.get("duration_ms"),
     }
+
+
+def stood_down(modlog: Path, offset: int, pid: int) -> bool:
+    """Did the carrier refuse to inject because a live instance already owns the readout?
+
+    Asked and answered by the log the carrier writes about itself. Without this, "the board
+    shows nothing" reads as a product failure when it is the single-painter rule working.
+    """
+    try:
+        with modlog.open("r", encoding="utf-8", errors="replace") as handle:
+            handle.seek(offset)
+            tail = handle.read()
+    except OSError:
+        return False
+    marker = f"inst={pid}#"
+    return any("STAND-DOWN" in line and marker in line for line in tail.splitlines())
 
 
 def main() -> int:
@@ -538,6 +572,28 @@ def main() -> int:
 
         checks: list = []
         if args.send:
+            # A's acceptance: the row that just landed must name the conversation it came from,
+            # and the push must carry that conversation's measured pace. A duration that names
+            # no chat can only ever answer "how fast is the account".
+            thread = str(page.get("thread") or "")
+            table = api("/api/payload", timeout=15.0).get("conversations") or {}
+            # The page reports a truncated id (identifiers stay out of tool output), so the
+            # lookup has to match on the prefix it actually gives back.
+            entry = next(
+                (value for key, value in table.items() if key.startswith(thread)), {}
+            ) if thread else {}
+            measured = int(entry.get("out") or 0), int(entry.get("active_ms") or 0)
+            print(f"measured row: thread={thread} out={measured[0]} active_ms={measured[1]} "
+                  f"cost={entry.get('cost')} tokens={entry.get('tokens')}")
+            checks.append(("the landed call is attributed to its conversation", measured[1] > 0))
+            if not (json.loads(str(evaluate(RATE_TITLE_JS).get("result", {}).get("value", "{}")) or "{}")
+                    ).get("present", True) and stood_down(modlog, modlog_offset, process.pid):
+                print("NOTE: this instance stood down from injecting - another pid already "
+                      "holds the carrier claim, so there is no board here to read.")
+            rate_note = evaluate(RATE_TITLE_JS)
+            print(f"rate chip: {str((rate_note or {}).get('result', {}).get('value'))[:120]}")
+            checks.append(("the pace chip reads this conversation's own timing",
+                           "载体掐表" in str((rate_note or {}).get("result", {}).get("value", ""))))
             stats = page.get("stats") or {}
             tokens = stats.get("tokens") or {}
             host_total = (tokens.get("input") or 0) + (tokens.get("output") or 0)

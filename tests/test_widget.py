@@ -379,7 +379,7 @@ const tick = () => new Promise((r) => setTimeout(r, 5));
 // The board's metric count, pinned once: DEFAULT_ORDER in app/web/widget.js.
 // Adding a metric is a deliberate act, so every test below derives from this
 // number instead of each carrying its own literal that rots silently.
-const METRICS = 12;
+const METRICS = 13;
 
 (async () => {
   // ---- 1. mounts directly above the composer, inside its flex column ----
@@ -540,8 +540,9 @@ const METRICS = 12;
     tallHtml.slice(0, 140));
 
   // Wide enough for the whole row *and* the 12px of slack the tier needs to climb
-  // back to one line - the context meter made 800px a wrapping width.
-  midRow.clientWidth = 900;
+  // back to one line - each metric added since has pushed this number up, which is the
+  // point of the tier: the row wraps before anything is dropped.
+  midRow.clientWidth = 1000;
   const resizer = resizeObservers.find((o) => o.targets.includes(midWidget));
   check("refit: widget registered a ResizeObserver", Boolean(resizer));
   resizer.fire();
@@ -1012,8 +1013,9 @@ const METRICS = 12;
   check("merge: an older saved layout keeps every slot in the order it saved",
     agedLayout.order.slice(0, AGED_ORDER.length).join(",") === AGED_ORDER.join(","),
     agedLayout.order.join(","));
-  check("merge: the metric added after that save joins at the tail",
-    agedLayout.order.length === METRICS && agedLayout.order[METRICS - 1] === "session",
+  check("metrics added after that save join at the tail, in table order",
+    agedLayout.order.length === METRICS
+      && agedLayout.order.slice(AGED_ORDER.length).join(",") === "session,chatcost",
     agedLayout.order.join(","));
   check("merge: the hide choice from the saved layout survives the merge",
     agedLayout.hidden.join(",") === "cache", agedLayout.hidden.join(","));
@@ -1030,17 +1032,17 @@ const METRICS = 12;
   // Every other metric is present, so the duplicate is the only thing that can
   // make this refusal happen - a shorter row would pass for the wrong reason.
   commitRun.win.window.__ccqLayout("commit",
-    ["five", "week", "week", "ctx", "session", "burn", "cache", "rate", "requests", "tokens", "cost", "avg"]);
+    ["five", "week", "week", "ctx", "session", "chatcost", "burn", "cache", "rate", "requests", "tokens", "cost", "avg"]);
   await tick();
   check("commit: a duplicated or missing metric in the row is never baked in",
     commitRun.win.window.__ccqLayout().order.join(",") === beforeCommit,
     commitRun.win.window.__ccqLayout().order.join(","));
   commitRun.win.window.__ccqLayout("commit",
-    ["avg", "cost", "session", "tokens", "requests", "rate", "cache", "burn", "ctx", "month", "week", "five"]);
+    ["avg", "cost", "chatcost", "session", "tokens", "requests", "rate", "cache", "burn", "ctx", "month", "week", "five"]);
   await tick();
   check("commit: a genuine full reorder is still accepted",
     commitRun.win.window.__ccqLayout().order.join(",") ===
-      "avg,cost,session,tokens,requests,rate,cache,burn,ctx,month,week,five",
+      "avg,cost,chatcost,session,tokens,requests,rate,cache,burn,ctx,month,week,five",
     commitRun.win.window.__ccqLayout().order.join(","));
 
   // ---- the cache chip names the table its share came from ----
@@ -1421,6 +1423,44 @@ const METRICS = 12;
   await sessPoll();
   check("session: a sessionStats that stops answering goes to a dash, not a stale total",
     sessText() && sessText().value === "—", JSON.stringify(sessText()));
+
+  // ---- the conversation's own cost, and the pace the carrier actually timed ----
+  const chipText = (id) => {
+    const match = new RegExp(`data-metric="${id}"><b>[^<]*<\\/b><em>([^<]*)<`).exec(sessRow());
+    return match ? match[1] : null;
+  };
+  const chipTitle = (id) => {
+    const match = new RegExp(`title="([^"]*)" data-metric="${id}"`).exec(sessRow());
+    return match ? match[1] : "";
+  };
+  const pushBoth = (rates, table) => sessRun.win.window.__ccqUpdate({
+    version: VERSION, server_time: Date.now(), rates, projections: {}, conversations: table,
+  });
+  pushBoth({}, {
+    "t-a": { tokens: 642332836, requests: 1326, cache_read: 320000000, input: 322332836,
+             cost: 12.5, out: 1200, active_ms: 60000 },
+  });
+  await tick();
+  check("chatcost: the conversation's own cost reaches the board",
+    chipText("chatcost") === "$12.50", String(chipText("chatcost")));
+  check("rate: timed calls make this conversation's own pace, labelled as measured",
+    chipText("rate") === "20.0 tok/s" && /载体掐表/.test(chipTitle("rate")),
+    `${chipText("rate")} | ${chipTitle("rate")}`);
+
+  // No measured row for this chat: the account window answers, and says which one it is.
+  pushBoth({ tokens_per_sec: 61 }, {});
+  await tick();
+  check("rate: with no measured row the account window answers, and names itself",
+    chipText("rate") === "61.0 tok/s" && /账户近 30 分钟窗口/.test(chipTitle("rate")),
+    `${chipText("rate")} | ${chipTitle("rate")}`);
+
+  // And the cost of another conversation must never fill this one's chip.
+  pushBoth({}, { "t-someone-else": { tokens: 10, requests: 1, cache_read: 0, input: 10,
+                                      cost: 99.99, out: 10, active_ms: 1000 } });
+  await tick();
+  check("chatcost: another conversation's cost is never borrowed",
+    chipText("chatcost") === null || chipText("chatcost") === "—",
+    String(chipText("chatcost")));
 
   // ---- the monthly ceiling must survive the backend being down ----
   // Measured on the user's machine on 2026-10-18 with no service answering: the meter fell

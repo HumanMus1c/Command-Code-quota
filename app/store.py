@@ -191,6 +191,7 @@ class Store:
                     entry_type TEXT NOT NULL DEFAULT '',
                     mode TEXT NOT NULL DEFAULT '',
                     trace_id TEXT NOT NULL DEFAULT '',
+                    session_id TEXT NOT NULL DEFAULT '',
                     synced_at INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_usage_created
@@ -252,6 +253,18 @@ class Store:
                 );
                 """
             )
+            # A database from before per-conversation attribution has nowhere to put it.
+            # ALTER keeps the history: dropping the file to pick up the schema would erase
+            # every measured rate the user has already earned, which is the one thing the
+            # carrier's rows exist to build.
+            columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(usage_records)")}
+            if "session_id" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE usage_records ADD COLUMN session_id TEXT NOT NULL DEFAULT ''"
+                )
+            self._conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_usage_session ON usage_records(session_id, created_ms)"
+            )
             for key, value in DEFAULT_SETTINGS.items():
                 self._conn.execute(
                     "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
@@ -298,8 +311,8 @@ class Store:
                         id, created_at, created_ms, model, provider,
                         tokens_in, tokens_out, cost_total, cost_input, cost_output,
                         cost_cache, duration_ms, status, entry_type, mode,
-                        trace_id, synced_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        trace_id, session_id, synced_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         tokens_in = excluded.tokens_in,
                         tokens_out = excluded.tokens_out,
@@ -308,6 +321,9 @@ class Store:
                         cost_output = excluded.cost_output,
                         cost_cache = excluded.cost_cache,
                         status = excluded.status,
+                        session_id = CASE WHEN usage_records.session_id = ''
+                                          THEN excluded.session_id
+                                          ELSE usage_records.session_id END,
                         synced_at = excluded.synced_at
                     """,
                     (
@@ -327,6 +343,7 @@ class Store:
                         str(record.get("entry_type") or ""),
                         str(record.get("mode") or ""),
                         str(record.get("trace_id") or ""),
+                        str(record.get("session_id") or ""),
                         now_ms,
                     ),
                 )
@@ -565,6 +582,43 @@ class Store:
             "last_ms": last_ms,
             "active_ms": max(0, last_ms - first_ms) if requests > 1 else 0,
         }
+
+    def usage_activity_by_session(self) -> dict[str, dict[str, int]]:
+        """Per-conversation measured activity: output tokens over timed wall span.
+
+        Only rows the carrier timed (`duration_ms > 0`) and that carry a session id count
+        here, so a conversation with no measured call is **absent** rather than present with
+        zeros - the readout has to be able to tell "never measured" from "measured as none".
+        The denominator is the sum of per-request spans, not the conversation's elapsed wall
+        clock: the transcript's gaps were measured against the carrier's own timings and came
+        out wrong in both directions (0.62x, 3.86x, 0.71x), which is why no rate is built
+        from them (D-12/D-13).
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT session_id,
+                       COUNT(*) AS requests,
+                       SUM(tokens_out) AS tokens_out,
+                       SUM(duration_ms) AS duration_ms,
+                       MAX(created_ms) AS last_ms
+                FROM usage_records
+                WHERE session_id <> '' AND duration_ms > 0
+                GROUP BY session_id
+                """
+            ).fetchall()
+        activity: dict[str, dict[str, int]] = {}
+        for row in rows:
+            session_id = str(row["session_id"] or "")
+            if not session_id:
+                continue
+            activity[session_id] = {
+                "requests": int(row["requests"] or 0),
+                "tokens_out": int(row["tokens_out"] or 0),
+                "duration_ms": int(row["duration_ms"] or 0),
+                "last_ms": int(row["last_ms"] or 0),
+            }
+        return activity
 
     def usage_records_newer_than(
         self,

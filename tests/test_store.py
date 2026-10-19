@@ -68,6 +68,54 @@ class StoreTestCase(unittest.TestCase):
         self.store.close()
         self._tmp.cleanup()
 
+    def test_a_legacy_database_gains_the_conversation_column_and_keeps_its_rows(self) -> None:
+        # The database on a user's machine predates per-conversation attribution. ALTER is the
+        # only acceptable answer: recreating the table would delete the measured calls the
+        # feature exists to accumulate, and the board would report "no history" on a machine
+        # that has months of it.
+        import sqlite3
+
+        path = Path(self._tmp.name) / "legacy.db"
+        legacy = sqlite3.connect(path)
+        legacy.executescript(
+            """
+            CREATE TABLE usage_records (
+                id TEXT PRIMARY KEY, created_at TEXT NOT NULL, created_ms INTEGER NOT NULL,
+                model TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '',
+                tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+                cost_total REAL NOT NULL DEFAULT 0, cost_input REAL NOT NULL DEFAULT 0,
+                cost_output REAL NOT NULL DEFAULT 0, cost_cache REAL NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT '',
+                entry_type TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL DEFAULT '',
+                trace_id TEXT NOT NULL DEFAULT '', synced_at INTEGER NOT NULL
+            );
+            """
+        )
+        legacy.execute(
+            "INSERT INTO usage_records (id, created_at, created_ms, tokens_out, duration_ms, synced_at)"
+            " VALUES ('old', '2026-10-18T10:00:00.000Z', 1792320000000, 7, 1000, 1792320000000)"
+        )
+        legacy.commit()
+        legacy.close()
+
+        store = Store(path)
+        try:
+            columns = {row["name"] for row in store._conn.execute("PRAGMA table_info(usage_records)")}
+            self.assertIn("session_id", columns)
+            kept = list(store._conn.execute(
+                "SELECT tokens_out, session_id FROM usage_records WHERE id = 'old'"))
+            self.assertEqual(len(kept), 1, "a migration that loses the history is not a migration")
+            self.assertEqual(kept[0]["session_id"], "")
+            self.assertEqual(store.insert_usage_records(
+                [{**record("new", minutes_ago=inside_today(2)), "session_id": "s-1", "duration_ms": 4_000}]
+            ), 1)
+            activity = store.usage_activity_by_session()
+            self.assertEqual(activity["s-1"]["tokens_out"], 100)
+            self.assertEqual(activity["s-1"]["duration_ms"], 4_000)
+            self.assertNotIn("", activity, "an unlabelled row is nobody's conversation")
+        finally:
+            store.close()
+
     def test_insert_is_idempotent(self) -> None:
         rows = [record("a", minutes_ago=5), record("b", minutes_ago=10)]
         self.assertEqual(self.store.insert_usage_records(rows), 2)

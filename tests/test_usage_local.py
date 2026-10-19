@@ -59,6 +59,34 @@ class LocalUsageWriterTestCase(unittest.TestCase):
         page, _total = self.service.store.usage_records_page(page=1, page_size=20, range_key="today")
         return page
 
+    def test_a_posted_row_carries_its_conversation_into_the_push(self) -> None:
+        # The pace the board shows for THIS chat is Σ output over Σ measured span for this
+        # session id alone. Without the label every measured call belongs to nobody, and
+        # "how fast did this conversation run" has no answer anywhere on the machine.
+        session = "11111111-2222-3333-4444-555555555555"
+        self.post(self.row(session=session),
+                  self.row(id="11111#1-2", tokens_out=300, duration_ms=3_000,
+                           created_ms=self.now - 4_000, session=session))
+        entry = self.service.conversation_digest()[session]
+        self.assertEqual((entry["out"], entry["active_ms"], entry["requests"]), (900, 8_000, 2))
+        # A conversation the scanner has not read yet carries no cost and no token total:
+        # those would read as a measured zero rather than as not yet known (D-2).
+        self.assertNotIn("cost", entry)
+        self.assertNotIn("tokens", entry)
+
+    def test_a_bad_session_label_drops_the_label_not_the_measurement(self) -> None:
+        # A correctly timed call is worth more than the label attached to it, and the rate
+        # maths must not lose a row because a caller sent something that is not an id.
+        self.post(self.row(session="../../etc/passwd"))
+        self.assertEqual(self.stored()[0]["tokens_out"], 600)
+        self.assertEqual(self.service.conversation_digest(), {})
+
+    def test_a_caller_cannot_write_the_stored_column_directly(self) -> None:
+        # The body field is `session`; `session_id` is this service's own column name and is
+        # not a knob. Same rule as `status`/`entry_type`/`mode` above.
+        self.post(self.row(session_id="injected", session=""))
+        self.assertEqual(self.service.conversation_digest(), {})
+
     def test_two_calls_become_a_real_throughput(self) -> None:
         # This is M-4's acceptance figure: the basis leaves "none" and tok/s is divided by
         # the time the carrier actually watched the calls take (D-7).

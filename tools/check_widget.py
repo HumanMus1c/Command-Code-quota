@@ -386,6 +386,31 @@ PUSH_SESSION = """(() => {
   return JSON.stringify({value: cell ? cell.textContent : null});
 })()"""
 
+# What the pushed row supports beyond a total: a cost, and a pace the carrier timed for this
+# conversation alone. Asserted in a real browser because the host's own board was not
+# available to measure against - the user's running instance holds the carrier claim, and an
+# isolated instance correctly stands down from injecting rather than painting a second board.
+PUSH_CHAT = """(() => {
+  window.__ccqUpdate({
+    version: window.__ccqWidgetVersion,
+    server_time: Date.now(),
+    rates: { tokens_per_sec: 61 }, projections: {},
+    conversations: {
+      'fixture-thread': {
+        tokens: 18515, requests: 1, cache_read: 0, input: 18470,
+        cost: 0.0731, out: 45, active_ms: 8316,
+      },
+    },
+  });
+  const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
+  const read = (id) => {
+    const cell = row.querySelector(`[data-metric=${id}]`);
+    return cell ? { value: (cell.querySelector('em') || {}).textContent,
+                    title: cell.getAttribute('title') || '' } : null;
+  };
+  return JSON.stringify({ cost: read('chatcost'), rate: read('rate') });
+})()"""
+
 GEOMETRY = """
 (() => {
   const row = document.getElementById('command-code-quota-widget').shadowRoot.getElementById('row');
@@ -946,6 +971,16 @@ def main() -> int:
             "session: the pushed transcript total reaches the chip, keyed by this thread",
             session.get("value") == "1.23B",
             json.dumps(session),
+        ))
+
+        chat = json.loads(harness.evaluate(PUSH_CHAT) or "{}")
+        cost = chat.get("cost") or {}
+        pace = chat.get("rate") or {}
+        results.append((
+            "chatcost+rate: a timed row makes the cost and the pace this conversation's own",
+            cost.get("value") == "$0.0731" and pace.get("value") == "5.4 tok/s"
+            and "本场对话实测" in pace.get("title", "") and "当前这一个对话" in cost.get("title", ""),
+            json.dumps(chat, ensure_ascii=False),
         ))
 
     finally:

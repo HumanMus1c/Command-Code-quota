@@ -275,11 +275,17 @@ export default async function (cmd: ModApi): Promise<void> {
     drops: 0,
     refused: "",
     shape: "",
+    bound: false,
   });
   const usageQueue: any[] = [];
   let usagePendingStart = 0;
   let usageSeq = 0;
   let usagePosting = false;
+  /* Which conversation these calls belong to. The harness fires `run_start` with the
+   * sessionId, and one mod host is one conversation, so this instance's rows all carry the
+   * same id - without it a measured duration can only ever be summed across the whole
+   * account, and "how fast did this chat run" has no answer anywhere on the machine. */
+  let usageSession = "";
 
   const requeueUsage = (batch: any[]): void => {
     for (const row of batch) usageQueue.push(row);
@@ -368,12 +374,25 @@ export default async function (cmd: ModApi): Promise<void> {
       cost_total: Number.isFinite(cost) && cost > 0 ? cost : 0,
       duration_ms: gap,
       created_ms: at,
+      session: usageSession,
     });
     void flushUsage().catch(() => {});
   };
 
   if (USAGE_REPORTING && typeof cmd.on === "function") {
     try {
+      cmd.on("run_start", (event: any) => {
+        // One line the first time this instance learns which conversation it is in, so the
+        // log can answer "is per-conversation attribution alive?" without a screenshot.
+        const id = String((event && event.sessionId) || "");
+        if (id && id !== usageSession) {
+          usageSession = id;
+          if (!usage.bound) {
+            usage.bound = true;
+            writeLog(`USAGE_BOUND inst=${token} session=set`);
+          }
+        }
+      });
       cmd.on("model_request_start", () => {
         usagePendingStart = Date.now();
       });

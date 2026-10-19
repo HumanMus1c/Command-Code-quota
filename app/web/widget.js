@@ -64,6 +64,9 @@
       average: "均价",
       context: "上下文",
       session: "本对话",
+      chatCost: "对话费用",
+      rateFromChat: "来源：本场对话实测（载体掐表）",
+      rateFromWindow: "来源：账户近 30 分钟窗口",
       consumption: "消耗",
       cacheHit: "命中",
       cacheFromBuckets: "来源：计费桶（今日）",
@@ -101,6 +104,9 @@
       average: "Avg",
       context: "Ctx",
       session: "Chat",
+      chatCost: "Chat $",
+      rateFromChat: "source: this conversation, timed by the carrier",
+      rateFromWindow: "source: account window, last 30 minutes",
       consumption: "Burn",
       cacheHit: "Cache",
       cacheFromBuckets: "source: billing buckets (today)",
@@ -242,6 +248,7 @@
     { id: "month", label: () => locale().month, meter: true },
     { id: "ctx", label: () => locale().context },
     { id: "session", label: () => locale().session },
+    { id: "chatcost", label: () => locale().chatCost },
     { id: "burn", label: () => locale().consumption },
     { id: "cache", label: () => locale().cacheHit },
     { id: "rate", label: () => locale().throughput },
@@ -910,10 +917,30 @@
         return chip("cache", L.cacheHit, `${rates.hit_rate_pct.toFixed(1)}%`, "",
           notes[rates.cache_note] || "");
       }
-      case "rate":
+      case "chatcost": {
+        // What this conversation cost, from its own transcript entries. Dollars, not credits:
+        // credits are only ever reported for the account's windows, so a per-chat `c/m` has
+        // no numerator and is not being invented here.
+        const row = conversationRow(pushed, state.threadId);
+        const cost = number(row && row.cost);
+        return isFinite(cost) && cost >= 0 ? chip("chatcost", L.chatCost, money(cost), "", L.poolChat) : "";
+      }
+      case "rate": {
+        // Per conversation when the carrier timed its calls, account window otherwise. Both
+        // sides of that are Σ output tokens / Σ measured span - the difference is which rows
+        // enter the sum, and the tooltip names it. Neither is ever derived from the gaps
+        // between transcript entries: measured against these same timings, those gaps came
+        // out 0.62x, 3.86x and 0.71x wrong, in both directions (D-12).
+        const row = conversationRow(pushed, state.threadId);
+        const out = number(row && row.out);
+        const active = number(row && row.active_ms);
+        if (isFinite(out) && isFinite(active) && active >= 1000 && out > 0) {
+          return chip("rate", L.throughput, `${(out / (active / 1000)).toFixed(1)} tok/s`, "", L.rateFromChat);
+        }
         return isFinite(rates.tokens_per_sec)
-          ? chip("rate", L.throughput, `${rates.tokens_per_sec.toFixed(1)} tok/s`)
+          ? chip("rate", L.throughput, `${rates.tokens_per_sec.toFixed(1)} tok/s`, "", L.rateFromWindow)
           : "";
+      }
       case "requests":
         return host && isFinite(host.requests) ? chip("requests", L.requests, compact(host.requests), "", L.poolAccount) : "";
       case "tokens":

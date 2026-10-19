@@ -264,7 +264,10 @@ class ConversationServiceTestCase(unittest.TestCase):
         self.service.scan_conversations(force=True)
         digest = self.service.conversation_digest()
         self.assertEqual(list(digest), ["s1"])
-        self.assertEqual(digest["s1"], {"tokens": 4400, "requests": 2, "cache_read": 0, "input": 4000})
+        self.assertEqual(
+            digest["s1"],
+            {"tokens": 4400, "requests": 2, "cache_read": 0, "input": 4000, "cost": 0.06},
+        )
 
     def test_a_row_carries_both_halves_of_its_own_cache_share(self) -> None:
         # The cache chip recomputes per conversation, so the row must ship the two counts
@@ -290,7 +293,7 @@ class ConversationServiceTestCase(unittest.TestCase):
         # The bound is real: this map is serialised into a host-side script call on every push.
         self.assertEqual(len(digest), 3, "only the newest conversations travel")
         for row in digest.values():
-            self.assertEqual(set(row), {"tokens", "requests", "cache_read", "input"})
+            self.assertEqual(set(row), {"tokens", "requests", "cache_read", "input", "cost"})
         self.assertEqual(max(row["tokens"] for row in digest.values()), 115)
         # A model name, a project slug or any message text here would be host data leaving the
         # database and entering a page this plugin does not own (spec D-5).

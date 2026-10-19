@@ -772,8 +772,36 @@ check(
   shapeLine || "no USAGE_SHAPE line",
 );
 
-const orphanBefore = posts().length;
-m4Passenger.cmd.fire("model_request_end", { model: "minimax/MiniMax-M2.7", usage: { inputTokens: 10, outputTokens: 5 } });
+// Per-conversation attribution. A measured duration that names no conversation can only ever
+// answer "how fast is the account", which is the difference between a rate for this chat and
+// a number nobody can point at.
+const boundBefore = posts().length;
+m4Passenger.cmd.fire("run_start", { sessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" });
+m4Passenger.cmd.fire("run_start", { sessionId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" });
+await settle(40);
+m4Passenger.cmd.fire("model_request_start", { model: "x/y" });
+await settle(20);
+m4Passenger.cmd.fire("model_request_end", { model: "x/y", usage: { inputTokens: 100, outputTokens: 20 } });
+await settle(150);
+const bound = (posts()[boundBefore]?.records || [])[0] || {};
+check(
+  "a call is reported against the conversation that made it",
+  bound.session === "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" && bound.tokens_out === 20,
+  JSON.stringify(bound),
+);
+const boundLines = () => logLines().filter((line) => line.includes("USAGE_BOUND"));
+check(
+  "the binding is stated once however many runs start",
+  boundLines().length === 1,
+  boundLines().join(" / ").slice(0, 160) || "no USAGE_BOUND line",
+);
+check(
+  "a row reported before any run started carries no invented conversation",
+  first.session === "",
+  JSON.stringify({ session: first.session }),
+);
+
+const orphanBefore = posts().length;m4Passenger.cmd.fire("model_request_end", { model: "minimax/MiniMax-M2.7", usage: { inputTokens: 10, outputTokens: 5 } });
 await settle(150);
 const orphan = (posts()[orphanBefore]?.records || [])[0] || {};
 check(

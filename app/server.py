@@ -218,6 +218,10 @@ LOCAL_USAGE_DURATION_MAX = 3_600_000
 LOCAL_USAGE_CLOCK_SLACK_MS = 60_000
 LOCAL_USAGE_MAX_AGE_MS = 6 * 3_600_000
 LOCAL_USAGE_ID = re.compile(r"^[A-Za-z0-9_:.#-]{1,80}$")
+# The conversation a call belongs to. A session id is a UUID on this host; anything else is
+# dropped rather than rejected, because losing a correctly timed token count to a bad label
+# would cost the rate maths more than it protects it.
+LOCAL_USAGE_SESSION = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # 转录扫描的节流：稳态只有一次 stat() 每对话，但也没必要每 5 秒都做
 CONVERSATION_SCAN_SECONDS = 45
@@ -371,6 +375,9 @@ def _local_usage_row(raw: Any, *, mode: str, now_ms: int) -> dict[str, Any] | No
         if duration_ms is None:
             return None
     cost = _float_or_none(raw.get("cost_total"))
+    session = _clean_label(raw.get("session"), 64)
+    if not LOCAL_USAGE_SESSION.match(session or ""):
+        session = ""
     # Cost is decoration on this path - the rate maths never reads it - so an out-of-range
     # cost becomes absence (0) instead of throwing away a correctly timed token count.
     # Tokens and duration are the opposite case above: a wrong one of those is a wrong rate.
@@ -396,6 +403,11 @@ def _local_usage_row(raw: Any, *, mode: str, now_ms: int) -> dict[str, Any] | No
         "entry_type": "mod",
         "mode": mode,
         "trace_id": "",
+        # Which conversation this timed call belongs to. Without it the measured durations
+        # can only ever answer "how fast is the account going", never "how fast did *this*
+        # chat run" - and the transcript gaps cannot substitute (measured 0.62x/3.86x/0.71x
+        # against these same rows).
+        "session_id": session,
     }
 
 
@@ -1284,7 +1296,9 @@ class QuotaService:
             self._conversations_last = result
         return result
 
-    def conversation_digest(self, limit: int = CONVERSATION_PUSH_LIMIT) -> dict[str, dict[str, int]]:
+    def conversation_digest(
+        self, limit: int = CONVERSATION_PUSH_LIMIT
+    ) -> dict[str, dict[str, Any]]:
         """Per-conversation totals for the readout, keyed by conversation id - values only.
 
         The board cannot ask for this: the host's page CSP pins `connect-src 'self'`, so the
@@ -1296,12 +1310,13 @@ class QuotaService:
         main thread on every push, so only the most recent `limit` conversations travel, and
         nothing but numbers does - no titles, paths or message content.
         """
-        digest: dict[str, dict[str, int]] = {}
+        digest: dict[str, dict[str, Any]] = {}
+        activity = self.store.usage_activity_by_session()
         for row in self.store.conversation_usage_list(limit=limit):
             session_id = str(row.get("session_id") or "")
             if not session_id:
                 continue
-            digest[session_id] = {
+            entry: dict[str, float] = {
                 "tokens": int(row.get("tokens_in") or 0) + int(row.get("tokens_out") or 0),
                 "requests": int(row.get("requests") or 0),
                 # The two halves of the cache share, not the ratio: a chip that switches
@@ -1309,6 +1324,29 @@ class QuotaService:
                 # could not be reconciled with the account-wide one.
                 "cache_read": int(row.get("cache_read") or 0),
                 "input": int(row.get("tokens_in") or 0),
+                # Per-conversation cost, straight from the transcript's own `costUsd`. This is
+                # dollars, not credits - credits have no per-conversation attribution at all,
+                # which is why the `c/m` chip stays on the account pool.
+                "cost": round(float(row.get("cost_usd") or 0.0), 6),
+            }
+            measured = activity.get(session_id)
+            if measured:
+                # Timed by the carrier around the request itself: the only honest per-chat
+                # denominator there is. Absent means never measured, never "measured as zero".
+                entry["out"] = int(measured["tokens_out"])
+                entry["active_ms"] = int(measured["duration_ms"])
+                activity.pop(session_id)
+            digest[session_id] = entry
+        # A conversation the carrier has timed but the scanner has not read yet still gets a
+        # row: its measured pace is knowable from the records alone, and dropping it here
+        # would make the newest chat on the machine the one conversation with no reading.
+        # Only the fields the records actually support - no `tokens`, no `cost`: those would
+        # read as a measured zero rather than as not yet known (D-2).
+        for session_id, measured in activity.items():
+            digest[session_id] = {
+                "requests": int(measured["requests"]),
+                "out": int(measured["tokens_out"]),
+                "active_ms": int(measured["duration_ms"]),
             }
         return digest
 
