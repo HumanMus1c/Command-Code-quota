@@ -1580,5 +1580,5 @@
 
 - `46f4c2c` `[feat] Host the panel window on the system WebView2 runtime instead of a browser`
 - `8565d86` `[fix] Show the panel window instead of loading it hidden`
-- 本节与 README 两处改写：hash 由下一小节补正提交回填
+- 本节与 README 两处改写：`945f0f9`（回滚点仍是 `7151fef`，那一行由下一个提交回填）
 - 回滚点 `7151fef`（本轮改动前的干净树）。
