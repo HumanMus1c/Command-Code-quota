@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.server
 import os
 import socket
+import tempfile
 import threading
 import unittest
 from pathlib import Path
@@ -19,6 +20,39 @@ from app import panel
 from app.store import data_dir
 
 REPO = Path(__file__).resolve().parent.parent
+
+
+class IsolatedDataTests(unittest.TestCase):
+    """Nothing here may write into whatever ``data_dir()`` happens to resolve to.
+
+    The session sandbox in ``tests/__init__`` is only the default when no override is
+    already in the environment, and the panel writes its log and crash file there on
+    sight. A full ``discover`` run proved the difference: the same assertions that are
+    clean module-alone land real files in the operator's directory. So the pin is local
+    to these tests rather than inherited, and the process-wide exception hooks are not
+    installed by a test that only wants an exit code.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        patcher = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_DATA": self._tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        hooks = mock.patch.object(panel, "install_error_sinks", lambda: None)
+        hooks.start()
+        self.addCleanup(hooks.stop)
+
+
+class IsolationTests(IsolatedDataTests):
+    def test_the_isolation_itself_keeps_the_operator_directory_out_of_it(self) -> None:
+        # The ambient session sandbox failed once under a full discover run and the only
+        # evidence was files in the user's directory. Pin the isolation as an assertion so
+        # the next leak is a red test instead of a stray log.
+        root = Path(self._tmp.name).resolve()
+        self.assertEqual(panel._log_path().resolve().parent, root)
+        self.assertEqual(panel._crash_path().resolve().parent, root)
+        self.assertEqual(panel.storage_dir().resolve().parent, root)
 
 
 class _VersionHandler(http.server.BaseHTTPRequestHandler):
@@ -40,7 +74,7 @@ class _VersionHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class UrlAndPathsTests(unittest.TestCase):
+class UrlAndPathsTests(IsolatedDataTests):
     def test_the_shell_loads_the_service_over_loopback(self) -> None:
         self.assertEqual(panel.panel_url("127.0.0.1", 18927), "http://127.0.0.1:18927/")
 
@@ -62,7 +96,7 @@ class UrlAndPathsTests(unittest.TestCase):
         self.assertTrue(icon.is_file(), str(icon))
 
 
-class SessionOptionTests(unittest.TestCase):
+class SessionOptionTests(IsolatedDataTests):
     def test_the_backend_is_named_because_autodetect_fails_here(self) -> None:
         # pywebview 6.2.1 leaves webview.guilib None on this machine and start() hangs
         # without a window and without an error - the worst possible failure shape.
@@ -89,8 +123,9 @@ class SessionOptionTests(unittest.TestCase):
         self.assertIs(options["text_select"], True)
 
 
-class ServiceProbeTests(unittest.TestCase):
+class ServiceProbeTests(IsolatedDataTests):
     def setUp(self) -> None:
+        super().setUp()
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _VersionHandler)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -120,10 +155,11 @@ class ServiceProbeTests(unittest.TestCase):
             self.assertTrue(panel.service_reachable(panel.panel_url("127.0.0.1", self.port)))
 
 
-class ExitCodeTests(unittest.TestCase):
+class ExitCodeTests(IsolatedDataTests):
     """Every refusal has its own code, because the launcher narrates it to the operator."""
 
     def setUp(self) -> None:
+        super().setUp()
         patcher = mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_PANEL_QUIET": "1"})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -156,7 +192,7 @@ class ExitCodeTests(unittest.TestCase):
         claim.assert_not_called()
 
 
-class SingleInstanceTests(unittest.TestCase):
+class SingleInstanceTests(IsolatedDataTests):
     def test_the_mutex_is_claimed_once_per_process(self) -> None:
         # Second double-click must focus the window that exists, not stack another shell.
         self.assertTrue(panel.acquire_single_instance())
@@ -166,7 +202,7 @@ class SingleInstanceTests(unittest.TestCase):
         self.assertIsInstance(panel.focus_existing_window(), bool)
 
 
-class WebviewImportTests(unittest.TestCase):
+class WebviewImportTests(IsolatedDataTests):
     def test_the_module_imports_without_pywebview_present(self) -> None:
         # entry.py --serve and --status must keep working on a venv that never installed
         # pywebview, so the import lives inside the function that opens the window.
@@ -179,7 +215,7 @@ class WebviewImportTests(unittest.TestCase):
         self.assertIn('gui="edgechromium"', source)
 
 
-class RuntimeLookupTests(unittest.TestCase):
+class RuntimeLookupTests(IsolatedDataTests):
     def test_the_runtime_answer_is_a_version_or_nothing(self) -> None:
         value = panel.webview2_runtime_version()
         self.assertIsInstance(value, str)
