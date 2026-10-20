@@ -1689,5 +1689,9 @@
 
 ### 14.5 commit
 
-- 待本轮的 `[feat]` / `[test]` / `[docs]` 提交落地后回填。
+- `bbcf28b` `[feat] Let the console install the carrier and watch the backend`
+  （后端 `service_health` / mod 路由 / 重启护栏 + 主面板卡片 + 300 项测试）
+- `9fc80c2` `[docs] Record the console's service card and carrier controls`
+  （README / 本节 / MODS-INJECTION 的日常入口）
+- 本行与上面两个 hash 的补正提交是下一条 `[docs] Backfill this round's hashes...`。
 - 回滚点 `3dc7dc8`（本轮改动前的干净树）。
