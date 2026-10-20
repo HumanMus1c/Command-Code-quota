@@ -168,3 +168,34 @@ def status(home: Path | None = None, widget_source: Path = WIDGET_SOURCE) -> dic
         # build than the source in the repo, which reads as a rendering bug.
         report["reason"] = "drift"
     return report
+
+
+class ModManager:
+    """The three operations, bound to one set of paths.
+
+    The service owns one of these so the console can install into a test home instead of
+    the operator's ``~/.commandcode/mods`` - the same isolation the CLI gets from its
+    ``home`` argument. The functions above stay the single implementation: this class only
+    remembers which arguments to pass.
+    """
+
+    def __init__(
+        self,
+        home: Path | None = None,
+        build_dir: Path = BUILD_DIR,
+        widget_source: Path = WIDGET_SOURCE,
+        mod_source: Path = MOD_SOURCE,
+    ) -> None:
+        self.home = home
+        self.build_dir = Path(build_dir)
+        self.widget_source = Path(widget_source)
+        self.mod_source = Path(mod_source)
+
+    def status(self) -> dict:
+        return status(self.home, self.widget_source)
+
+    def install(self) -> dict:
+        return install(self.home, self.build_dir, self.widget_source, self.mod_source)
+
+    def uninstall(self) -> dict:
+        return uninstall(self.home)

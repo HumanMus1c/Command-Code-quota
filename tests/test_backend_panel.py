@@ -1,40 +1,111 @@
-"""The panel replaced the terminal as the operator view (2026-10-14).
+"""The console is the operator view: it monitors the service and manages the carrier.
 
-Three things must hold together: /api/backend answers with what the drawer renders,
-every id the drawer touches exists in the markup, and the panel window is our own
-WebView2 shell - not a debuggable one and not a borrowed browser window.
+Three things must hold together: /api/backend answers with what the card renders, every
+id the card touches exists in the markup, and the two write endpoints (install/restart)
+are guarded. The panel window remains our own WebView2 shell - not a debuggable one and
+not a borrowed browser window.
+
+Every test here points the mod manager at a temporary home. The console's own default is
+the operator's ``~/.commandcode/mods``, and a test that reads or writes that directory
+would make the result depend on what this machine happens to have installed.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
+from app import server as server_module
+from app.mod_install import ModManager
 from app.server import QuotaService
 from app.store import data_dir, default_database_path, migrate_legacy_database
 
 REPO = Path(__file__).resolve().parent.parent
 
 
-class BackendStatusTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.service = QuotaService(demo=True)
-        # A service opens its database on construction; leaving it unclosed trips
-        # ResourceWarning and, on Windows, keeps the file handle alive past the test.
-        self.addCleanup(self.service.store.close)
+class ServiceCase(unittest.TestCase):
+    """A demo service with its data and mod homes inside one temporary directory."""
 
-    def test_shape_matches_what_the_drawer_renders(self) -> None:
-        status = self.service.backend_status()
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="ccq-panel-")
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self._previous_data = os.environ.get("COMMANDCODE_QUOTA_DATA")
+        os.environ["COMMANDCODE_QUOTA_DATA"] = str(self.root / "data")
+        self.addCleanup(self._restore_data_env)
+        self.manager = ModManager(home=self.root / "home", build_dir=self.root / "build")
+
+    def _restore_data_env(self) -> None:
+        if self._previous_data is None:
+            os.environ.pop("COMMANDCODE_QUOTA_DATA", None)
+        else:
+            os.environ["COMMANDCODE_QUOTA_DATA"] = self._previous_data
+
+    def make_service(self) -> QuotaService:
+        service = QuotaService(demo=True, mod_manager=self.manager)
+        self.addCleanup(service.store.close)
+        return service
+
+    def serve(self) -> QuotaService:
+        service = self.make_service()
+        _host, port = server_module.start_server(host="127.0.0.1", port=0, service=service)
+        self.addCleanup(server_module.stop_server)
+        self.port = port
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return service
+
+    def request(self, path: str, *, method: str = "GET", payload: object = None) -> tuple[int, dict]:
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=data,
+            method=method,
+            headers={"content-type": "application/json"} if data is not None else {},
+        )
+        try:
+            with self.opener.open(request, timeout=20) as reply:
+                return reply.status, json.loads(reply.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", "replace")
+            return exc.code, json.loads(body) if body else {}
+
+
+class BackendStatusTests(ServiceCase):
+    def test_shape_matches_what_the_card_renders(self) -> None:
+        status = self.make_service().backend_status()
         self.assertEqual(
             set(status),
-            {"pid", "mode", "uptime_seconds", "port", "data_dir", "widget_version",
-             "carrier", "log_tail"},
+            {
+                "pid", "mode", "uptime_seconds", "port", "data_dir", "widget_version",
+                "source_version", "source_error", "credential", "refresh", "store",
+                "carrier", "host_processes", "mod", "health", "controls", "log_tail",
+            },
         )
         self.assertEqual(status["mode"], "demo")
+        self.assertEqual(
+            set(status["credential"]), {"configured", "mode", "key_source"}
+        )
+        self.assertEqual(
+            set(status["refresh"]),
+            {
+                "state", "configured", "fetched_at", "age_ms", "refresh_seconds",
+                "refreshing", "last_error", "usage_error",
+            },
+        )
+        self.assertEqual(
+            set(status["store"]),
+            {
+                "usage_records", "usage_oldest_ms", "usage_newest_ms",
+                "cache_buckets", "cache_oldest_ms", "cache_newest_ms",
+            },
+        )
         # The carrier is the host's own mod: whether it is up, whether it says it is
         # carrying, and when it last said so. Nothing about DevTools is left to report.
         self.assertEqual(
@@ -42,15 +113,28 @@ class BackendStatusTests(unittest.TestCase):
             {"present", "pid", "alive", "version", "carrier", "push", "injected",
              "age_seconds", "fresh", "rows"},
         )
+        self.assertEqual(set(status["health"]), {"state", "checks"})
+        self.assertEqual(set(status["controls"]), {"install", "uninstall", "restart"})
+        self.assertEqual(
+            [check["id"] for check in status["health"]["checks"]],
+            ["backend", "credentials", "upstream", "version", "plugin", "carrier"],
+        )
+
+    def test_the_health_state_is_taken_from_the_worst_check(self) -> None:
+        status = self.make_service().backend_status()
+        self.assertFalse(status["mod"]["installed"])
+        by_id = {check["id"]: check for check in status["health"]["checks"]}
+        self.assertEqual(by_id["plugin"]["level"], "warn")
+        self.assertEqual(by_id["plugin"]["action"], "install")
+        self.assertEqual(by_id["credentials"]["level"], "info")
+        self.assertEqual(status["health"]["state"], "warn")
 
     def test_no_account_data_leaks_into_the_operator_view(self) -> None:
-        # The drawer is loopback-only, but the endpoint must not become a way to
-        # read the key or the account identity out of a running service.
-        status = self.service.backend_status()
-        self.assertNotIn("api_key", status)
-        self.assertNotIn("credential", status)
-        self.assertNotIn("email", str(status))
-        self.assertNotIn("cc-", str(status))
+        # The card is loopback-only, but the endpoint must not become a way to read the
+        # key or the account identity out of a running service.
+        text = json.dumps(self.make_service().backend_status(), ensure_ascii=False)
+        for forbidden in ("api_key", "masked_key", "email", "cc-"):
+            self.assertNotIn(forbidden, text)
 
     def test_log_tail_is_bounded_and_reads_the_end(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -64,29 +148,201 @@ class BackendStatusTests(unittest.TestCase):
         self.assertEqual(QuotaService._log_tail(Path(tempfile.gettempdir()) / "no-such-ccq.log"), [])
 
 
+class ModRoutesTests(ServiceCase):
+    def test_install_and_uninstall_are_guarded_and_reversible(self) -> None:
+        self.serve()
+        target = self.root / "home" / ".commandcode" / "mods" / "ccq-gauge"
+
+        status, body = self.request("/api/mod/install", method="POST", payload={})
+        self.assertEqual(status, 400, body)
+        self.assertFalse(target.exists(), "an unconfirmed request must not write")
+
+        status, body = self.request(
+            "/api/mod/install", method="POST", payload={"confirm": True}
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["ok"], body)
+        self.assertEqual(body["action"], "installed")
+        self.assertTrue(target.is_dir())
+        self.assertEqual(
+            sorted(entry.name for entry in target.iterdir()),
+            ["index.ts", "manifest.json", "payload.js"],
+        )
+        self.assertTrue(body["status"]["mod"]["installed"])
+        self.assertEqual(body["status"]["mod"]["widget_version"], body["widget_version"])
+        self.assertTrue(body["status"]["mod"]["payload_matches_source"])
+
+        status, body = self.request(
+            "/api/mod/uninstall", method="POST", payload={"confirm": True}
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["ok"], body)
+        self.assertEqual(body["reason"], "removed")
+        self.assertFalse(target.exists())
+        self.assertFalse(body["status"]["mod"]["installed"])
+
+    def test_a_foreign_directory_is_reported_and_left_alone(self) -> None:
+        self.serve()
+        target = self.root / "home" / ".commandcode" / "mods" / "ccq-gauge"
+        target.mkdir(parents=True)
+        foreign = target / "somebody-elses.ts"
+        foreign.write_text("// not ours\n", encoding="utf-8")
+
+        status, body = self.request(
+            "/api/mod/install", method="POST", payload={"confirm": True}
+        )
+        self.assertEqual(status, 409, body)
+        self.assertFalse(body["ok"])
+        self.assertIn("不是本插件创建的", body["error"])
+        self.assertTrue(foreign.exists())
+
+    def test_uninstall_keeps_the_users_own_mods(self) -> None:
+        self.serve()
+        sibling = self.root / "home" / ".commandcode" / "mods" / "user-mod.ts"
+        sibling.parent.mkdir(parents=True)
+        sibling.write_text("// mine\n", encoding="utf-8")
+        self.request("/api/mod/install", method="POST", payload={"confirm": True})
+        status, body = self.request(
+            "/api/mod/uninstall", method="POST", payload={"confirm": True}
+        )
+        self.assertEqual(status, 200, body)
+        self.assertTrue(sibling.exists())
+
+    def test_the_status_reads_the_injected_home_not_the_operators(self) -> None:
+        status = self.make_service().backend_status()
+        self.assertTrue(status["mod"]["path"].startswith(str(self.root)))
+        self.assertEqual(status["controls"]["uninstall"]["supported"], False)
+
+
+class RestartTests(ServiceCase):
+    def fake_server(self) -> mock.Mock:
+        fake = mock.Mock()
+        fake.server_address = ("127.0.0.1", 18927)
+        return fake
+
+    def test_a_demo_instance_cannot_be_restarted_from_the_panel(self) -> None:
+        service = self.make_service()
+        support = service.restart_support()
+        self.assertFalse(support["supported"])
+        self.assertIn("演示", support["reason"])
+
+    @unittest.skipUnless(os.name == "nt", "the restart helper is PowerShell")
+    def test_the_standard_instance_is_allowed(self) -> None:
+        service = self.make_service()
+        service.demo = False
+        with mock.patch.object(server_module, "_server", self.fake_server()):
+            support = service.restart_support()
+            self.assertTrue(support["supported"], support)
+            self.assertTrue(support["log"].endswith("restart.log"))
+
+    @unittest.skipUnless(os.name == "nt", "the restart helper is PowerShell")
+    def test_the_helper_is_invoked_without_a_shell(self) -> None:
+        service = self.make_service()
+        service.demo = False
+        with (
+            mock.patch.object(server_module, "_server", self.fake_server()),
+            mock.patch.object(server_module.shutil, "which", return_value="powershell.exe"),
+            mock.patch.object(server_module.subprocess, "Popen") as popen,
+        ):
+            result = service.restart_backend()
+        self.assertTrue(result["ok"], result)
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[-2:], ["-BackendOnly", "-Restart"])
+        self.assertTrue(any(str(part).endswith("open-panel.ps1") for part in argv))
+        self.assertNotIn("shell", popen.call_args.kwargs)
+
+    @unittest.skipUnless(os.name == "nt", "the restart helper is PowerShell")
+    def test_a_second_request_while_one_is_pending_is_refused(self) -> None:
+        service = self.make_service()
+        service.demo = False
+        with (
+            mock.patch.object(server_module, "_server", self.fake_server()),
+            mock.patch.object(server_module.shutil, "which", return_value="powershell.exe"),
+            mock.patch.object(server_module.subprocess, "Popen"),
+        ):
+            first = service.restart_backend()
+            second = service.restart_backend()
+        self.assertTrue(first["ok"], first)
+        self.assertFalse(second["ok"])
+        self.assertIn("重启", second["error"])
+
+    def test_a_non_standard_port_is_refused(self) -> None:
+        service = self.make_service()
+        service.demo = False
+        fake = mock.Mock()
+        fake.server_address = ("127.0.0.1", 18999)
+        with mock.patch.object(server_module, "_server", fake):
+            support = service.restart_support()
+        self.assertFalse(support["supported"])
+        self.assertIn("18927", support["reason"])
+
+    def test_the_restart_route_requires_confirmation(self) -> None:
+        self.serve()
+        status, body = self.request("/api/backend/restart", method="POST", payload={})
+        self.assertEqual(status, 400, body)
+        self.assertFalse(body["ok"])
+
+    def test_the_restart_route_refuses_a_demo_instance(self) -> None:
+        self.serve()
+        status, body = self.request(
+            "/api/backend/restart", method="POST", payload={"confirm": True}
+        )
+        self.assertEqual(status, 409, body)
+        self.assertFalse(body["ok"])
+        self.assertIn("演示", body["error"])
+
+
 class PanelWiringTests(unittest.TestCase):
-    def test_every_id_the_drawer_touches_exists_in_the_markup(self) -> None:
-        script = (REPO / "app" / "web" / "app.js").read_text(encoding="utf-8")
-        html = (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8")
-        body = script[script.index("async function loadBackendStatus"):]
-        referenced = set(re.findall(r'\$\("([a-z-]+)"\)', body[: body.index("\n}\n") + 3]))
-        self.assertTrue(referenced, "no ids found - did the loader get renamed?")
-        missing = {name for name in referenced if f'id="{name}"' not in html}
-        self.assertEqual(missing, set())
+    def setUp(self) -> None:
+        self.script = (REPO / "app" / "web" / "app.js").read_text(encoding="utf-8")
+        self.html = (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8")
+        self.server = (REPO / "app" / "server.py").read_text(encoding="utf-8")
 
-    def test_the_drawer_asks_the_endpoint_that_exists(self) -> None:
-        script = (REPO / "app" / "web" / "app.js").read_text(encoding="utf-8")
-        server = (REPO / "app" / "server.py").read_text(encoding="utf-8")
-        self.assertIn('api("/api/backend")', script)
-        self.assertIn('path == "/api/backend"', server)
+    def test_every_id_the_service_card_touches_exists_in_the_markup(self) -> None:
+        referenced = set(re.findall(r'\$\("([A-Za-z0-9_-]+)"\)', self.script))
+        self.assertGreater(len(referenced), 50, "no ids found - did the $() helper get renamed?")
+        missing = sorted(name for name in referenced if f'id="{name}"' not in self.html)
+        self.assertEqual(missing, [])
 
-    def test_the_drawer_names_the_carrier_and_no_longer_a_port(self) -> None:
-        script = (REPO / "app" / "web" / "app.js").read_text(encoding="utf-8")
-        html = (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("status.carrier", script)
-        self.assertIn('id="backend-carrier"', html)
-        self.assertNotIn("backend-host-port", html)
-        self.assertNotIn("backend-attached", html)
+    def test_the_card_asks_the_endpoints_that_exist(self) -> None:
+        # The install/uninstall URL is assembled from the action name, so the script
+        # carries the prefix rather than either literal path.
+        for endpoint in ("/api/backend", "/api/mod/", "/api/backend/restart"):
+            self.assertIn(endpoint, self.script)
+        for endpoint in ("/api/backend", "/api/mod/install", "/api/mod/uninstall",
+                         "/api/backend/restart"):
+            self.assertIn(f'"{endpoint}"', self.server)
+
+    def test_the_card_is_not_behind_the_credential_gate(self) -> None:
+        # #dashboard is hidden while no account is connected; installing the carrier and
+        # watching the backend is exactly the work that must not require a login.
+        gate = self.html.index('<main class="dashboard" id="dashboard"')
+        gate_end = self.html.index("</main>", gate)
+        self.assertNotIn('id="service-shell"', self.html[gate:gate_end])
+        self.assertIn('id="service-shell"', self.html[:gate])
+
+    def test_the_service_card_names_the_carrier_and_the_plugin(self) -> None:
+        for name in (
+            "service-state", "service-summary", "service-backend", "service-upstream",
+            "service-plugin", "service-carrier", "health-list", "mod-install",
+            "mod-uninstall", "backend-restart", "service-refresh", "backend-log",
+        ):
+            self.assertIn(f'id="{name}"', self.html)
+        self.assertIn("status.carrier", self.script)
+        self.assertIn("status.mod", self.script)
+        self.assertNotIn("backend-pid", self.html)
+
+    def test_the_old_drawer_section_is_gone(self) -> None:
+        # The card replaced "设置 → 后端运行"; leaving both would be two renderers for the
+        # same facts, which is how one of them ends up stale.
+        self.assertNotIn("后端运行", self.html)
+        self.assertNotIn("loadBackendStatus", self.script)
+
+    def test_every_check_action_has_a_handler(self) -> None:
+        # The health list renders buttons from the server's `action` field. A new action
+        # name with no branch here would render a button that does nothing.
+        for action in ("connect", "install", "restart"):
+            self.assertIn(f'case "{action}"', self.script)
 
 
 class PanelWindowTests(unittest.TestCase):
@@ -96,19 +352,7 @@ class PanelWindowTests(unittest.TestCase):
         self.panel = (REPO / "open-panel.ps1").read_text(encoding="utf-8-sig")
         self.shell = (REPO / "app" / "panel.py").read_text(encoding="utf-8-sig")
 
-    def test_every_id_the_panel_touches_exists_in_the_markup(self) -> None:
-        # The panel has no browser test of its own, and a mistyped id is a boot-time
-        # TypeError that leaves the page half-rendered. Comparing the two files catches it.
-        script = (REPO / "app" / "web" / "app.js").read_text(encoding="utf-8")
-        html = (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8")
-        referenced = set(re.findall(r'\$\("([A-Za-z0-9_-]+)"\)', script))
-        self.assertGreater(len(referenced), 50, "no ids found - did the $() helper get renamed?")
-        missing = sorted(name for name in referenced if f'id="{name}"' not in html)
-        self.assertEqual(missing, [])
-
     def test_the_conversation_table_is_not_behind_the_credential_gate(self) -> None:
-        # #dashboard is hidden while no account is connected, and recomputing past
-        # conversations is exactly the thing that works without one.
         html = (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8")
         gate = html.index('<main class="dashboard" id="dashboard"')
         self.assertNotIn("conversations-panel", html[gate:html.index("</main>", gate)])

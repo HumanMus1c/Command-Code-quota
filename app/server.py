@@ -7,6 +7,8 @@ import math
 import mimetypes
 import os
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -33,7 +35,25 @@ from .credentials import (
     mask_key,
     validate_key,
 )
+from .mod_install import ModManager
+from .service_health import evaluate as evaluate_health
 from .store import DEFAULT_SETTINGS, Store
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PORT = 18927
+
+
+MOD_REASON_TEXT = {
+    "foreign-dir": "~/.commandcode/mods/ccq-gauge 已存在但不是本插件创建的，拒绝覆盖。",
+    "foreign-dir-kept": "该目录不是本插件创建的，已原样保留。",
+    "not-installed": "插件未安装，无需卸载。",
+    "install-failed": "安装插件失败。",
+    "uninstall-failed": "卸载插件失败。",
+}
+
+
+def _mod_reason_text(reason: Any) -> str:
+    return MOD_REASON_TEXT.get(str(reason or ""), "插件操作失败。")
 
 
 def _now_ms() -> int:
@@ -503,7 +523,7 @@ def _projection(
 
 
 class QuotaService:
-    def __init__(self, *, demo: bool = False) -> None:
+    def __init__(self, *, demo: bool = False, mod_manager: ModManager | None = None) -> None:
         self.demo = demo
         base_store = Store()
         self.store = Store(base_store.data_dir / "demo.db") if demo else base_store
@@ -511,6 +531,12 @@ class QuotaService:
             base_store.close()
         self.credential_store = CredentialStore(self.store.data_dir)
         self.browser_session_store = BrowserSessionStore(self.store.data_dir)
+        # The console installs the host's own mod from here. The paths are injectable so
+        # a test can point at a temporary home instead of the operator's ~/.commandcode.
+        self.mod_manager = mod_manager or ModManager()
+        self._mod_lock = threading.Lock()
+        self._restart_lock = threading.Lock()
+        self._restart_requested_at = 0.0
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._stop_callback: Any = None
@@ -553,29 +579,261 @@ class QuotaService:
     def stop_event(self) -> threading.Event:
         return self._stop_event
 
+    def _freshness(self, *, now: int | None = None) -> dict[str, Any]:
+        """Whether the upstream snapshot is current, in one vocabulary.
+
+        ``/api/live`` and the console's health card both describe the same snapshot, so
+        they read this one function. A second copy of the state ladder is how "live" on
+        the board and "stale" in the drawer drift apart.
+        """
+        now = _now_ms() if now is None else int(now)
+        settings = self.store.get_settings()
+        refresh_seconds = max(
+            30, int(settings.get("refresh_seconds") or DEFAULT_SETTINGS["refresh_seconds"])
+        )
+        with self._lock:
+            snapshot = self._snapshot or {}
+            refreshing = self._refreshing
+            last_error = self._last_error
+            usage_error = self._usage_error
+            is_configured = self.configured()
+
+        fetched_at = int(snapshot.get("fetched_at") or 0)
+        age_ms = max(0, now - fetched_at) if fetched_at else None
+        if not is_configured:
+            state = "unconfigured"
+        elif last_error:
+            state = "error"
+        elif refreshing:
+            state = "refreshing"
+        elif not fetched_at:
+            state = "empty"
+        elif age_ms and age_ms > refresh_seconds * 1500:
+            state = "stale"
+        else:
+            state = "live"
+        return {
+            "state": state,
+            "configured": is_configured,
+            "fetched_at": fetched_at,
+            "age_ms": age_ms,
+            "refresh_seconds": refresh_seconds,
+            "refreshing": refreshing,
+            "last_error": last_error,
+            "usage_error": usage_error,
+        }
+
     def backend_status(self) -> dict[str, Any]:
-        """Everything the terminal used to show, for a backend that has no terminal.
+        """Everything the terminal used to show, plus what the console can act on.
 
         Local-only and deliberately free of account data: pids, ports, counters and
         our own log lines - no keys, no emails, no thread titles.
         """
-        from .watchdog import LOG_NAME, mod_report, runtime_dir
+        from . import mod_install
+        from .watchdog import LOG_NAME, host_processes, mod_report, runtime_dir
 
+        now = _now_ms()
+        fresh = self._freshness(now=now)
+        with self._lock:
+            configured = self.configured()
+            credential_mode = self._credential_mode
+            key_source = self._key_source
+
+        try:
+            source_version = mod_install.widget_version(self.mod_manager.widget_source)
+            source_error = ""
+        except Exception as exc:  # noqa: BLE001 - a broken source is a state, not a crash
+            source_version = ""
+            source_error = str(exc)[:200]
+
+        try:
+            with self._mod_lock:
+                mod = self.mod_manager.status()
+        except Exception as exc:  # noqa: BLE001 - the monitor must survive the thing it monitors
+            mod = {
+                "ok": False,
+                "installed": False,
+                "reason": "status-failed",
+                "error": str(exc)[:200],
+            }
+
+        carrier = mod_report()
+        hosts = host_processes()
+        bounds = self.store.usage_record_bounds()
+        bucket_bounds = self.store.bucket_bounds()
+        port = int(_server.server_address[1]) if _server else 0
+        health = evaluate_health(
+            pid=os.getpid(),
+            uptime_seconds=int(time.time() - self.started_at),
+            port=port,
+            demo=self.demo,
+            configured=configured,
+            credential_mode=credential_mode,
+            key_source=key_source,
+            upstream=fresh,
+            service_version=self.widget_version,
+            source_version=source_version,
+            source_error=source_error,
+            mod=mod,
+            carrier=carrier,
+            host_processes=hosts,
+        )
         return {
             "pid": os.getpid(),
             "mode": "demo" if self.demo else "live",
             "uptime_seconds": int(time.time() - self.started_at),
-            "port": int(_server.server_address[1]) if _server else 0,
+            "port": port,
             "data_dir": str(self.store.data_dir),
             # Compared with the carrier's own stamp below: the board drops every payload
             # whose version is not its own, so these two disagreeing is the whole
             # "meters went blank after an upgrade" failure.
             "widget_version": self.widget_version,
+            "source_version": source_version,
+            "source_error": source_error,
+            "credential": {
+                "configured": configured,
+                "mode": credential_mode,
+                "key_source": key_source,
+            },
+            "refresh": fresh,
+            "store": {
+                "usage_records": bounds["count"],
+                "usage_oldest_ms": bounds["oldest_ms"],
+                "usage_newest_ms": bounds["newest_ms"],
+                "cache_buckets": bucket_bounds["count"],
+                "cache_oldest_ms": bucket_bounds["oldest_ms"],
+                "cache_newest_ms": bucket_bounds["newest_ms"],
+            },
             # The only carrier left: the mod the host loads itself. Its stamp is the
             # host's own statement, so "the board is missing" is answerable here
             # instead of by whatever a DevTools session happened to register.
-            "carrier": mod_report(),
+            "carrier": carrier,
+            "host_processes": hosts,
+            "mod": mod,
+            "health": health,
+            "controls": {
+                "install": {"supported": True},
+                "uninstall": {"supported": bool(mod.get("ok") and mod.get("installed"))},
+                "restart": self.restart_support(),
+            },
             "log_tail": self._log_tail(runtime_dir() / LOG_NAME),
+        }
+
+    def install_mod(self) -> dict[str, Any]:
+        """Install or update the carrier from the console; the paths stay in one place."""
+        with self._mod_lock:
+            try:
+                return self.mod_manager.install()
+            except Exception as exc:  # noqa: BLE001 - reported to the caller, not raised
+                return {"ok": False, "reason": "install-failed", "error": str(exc)[:300]}
+
+    def uninstall_mod(self) -> dict[str, Any]:
+        with self._mod_lock:
+            try:
+                return self.mod_manager.uninstall()
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "reason": "uninstall-failed", "error": str(exc)[:300]}
+
+    def restart_support(self) -> dict[str, Any]:
+        """Whether the console may replace this process, and why not when it may not.
+
+        Restarting is delegated to ``open-panel.ps1 -Restart``: that file owns the only
+        copy of "stop the old instance, wait for its PID to disappear, then start a
+        windowless one". A second implementation here would recreate the double-bind
+        failure the port guard exists for.
+        """
+        from .watchdog import runtime_dir
+
+        script = ROOT / "open-panel.ps1"
+        log = str(runtime_dir() / "restart.log")
+        if os.name != "nt":
+            return {"supported": False, "reason": "重启只支持 Windows", "log": log}
+        if self.demo:
+            return {"supported": False, "reason": "演示实例不支持面板重启", "log": log}
+        if not script.is_file():
+            return {"supported": False, "reason": "找不到 open-panel.ps1", "log": log}
+        server = _server
+        if server is None:
+            return {"supported": False, "reason": "当前进程没有持有 HTTP 端口", "log": log}
+        host, port = server.server_address[:2]
+        if int(port) != DEFAULT_PORT:
+            return {
+                "supported": False,
+                "reason": f"只有标准端口 {DEFAULT_PORT} 的实例能从面板重启",
+                "log": log,
+            }
+        if str(host) not in ("127.0.0.1", "localhost"):
+            return {"supported": False, "reason": "只有监听环回地址的实例能从面板重启", "log": log}
+        return {"supported": True, "reason": "", "log": log}
+
+    def restart_backend(self) -> dict[str, Any]:
+        """Ask ``open-panel.ps1`` to replace this process, without blocking the reply.
+
+        The helper calls ``/api/quit`` on us, waits for this PID to leave the process
+        table, then starts a new windowless service. Its output goes to a file: a
+        pythonw child has no console, and a restart that fails silently is
+        indistinguishable from one that never ran.
+        """
+        support = self.restart_support()
+        if not support.get("supported"):
+            return {"ok": False, "error": support.get("reason") or "当前实例不支持重启"}
+        with self._restart_lock:
+            now = time.time()
+            if now - self._restart_requested_at < 30:
+                return {"ok": False, "error": "重启已经请求过，请等待新实例接管端口"}
+            self._restart_requested_at = now
+
+        powershell = shutil.which("powershell.exe")
+        if not powershell:
+            fallback = Path(os.environ.get("SystemRoot", r"C:\Windows")) / (
+                "System32/WindowsPowerShell/v1.0/powershell.exe"
+            )
+            powershell = str(fallback) if fallback.is_file() else ""
+        if not powershell:
+            self._restart_requested_at = 0.0
+            return {"ok": False, "error": "找不到 powershell.exe，无法重启后端"}
+
+        argv = [
+            powershell,
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(ROOT / "open-panel.ps1"),
+            "-BackendOnly",
+            "-Restart",
+        ]
+        log_path = Path(str(support.get("log") or ""))
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        )
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with log_path.open("ab") as stream:
+                subprocess.Popen(
+                    argv,
+                    cwd=str(ROOT),
+                    stdin=subprocess.DEVNULL,
+                    stdout=stream,
+                    stderr=stream,
+                    creationflags=flags,
+                    close_fds=True,
+                )
+        except OSError as exc:
+            self._restart_requested_at = 0.0
+            return {"ok": False, "error": f"无法启动重启助手：{exc}"}
+
+        from .watchdog import LOG_NAME, file_logger, runtime_dir
+
+        file_logger(runtime_dir() / LOG_NAME)(
+            f"重启请求：open-panel.ps1 -BackendOnly -Restart（当前 pid={os.getpid()}，日志 {log_path}）"
+        )
+        return {
+            "ok": True,
+            "restarting": True,
+            "pid": os.getpid(),
+            "helper": "open-panel.ps1 -BackendOnly -Restart",
+            "log": str(log_path),
         }
 
     @staticmethod
@@ -972,31 +1230,9 @@ class QuotaService:
         browser can poll it aggressively without reaching upstream.
         """
         now = _now_ms()
-        settings = self.store.get_settings()
-        refresh_seconds = max(
-            30, int(settings.get("refresh_seconds") or DEFAULT_SETTINGS["refresh_seconds"])
-        )
+        fresh = self._freshness(now=now)
         with self._lock:
             snapshot = self._snapshot or {}
-            refreshing = self._refreshing
-            last_error = self._last_error
-            usage_error = self._usage_error
-            is_configured = self.configured()
-
-        fetched_at = int(snapshot.get("fetched_at") or 0)
-        age_ms = max(0, now - fetched_at) if fetched_at else None
-        if not is_configured:
-            state = "unconfigured"
-        elif last_error:
-            state = "error"
-        elif refreshing:
-            state = "refreshing"
-        elif not fetched_at:
-            state = "empty"
-        elif age_ms and age_ms > refresh_seconds * 1500:
-            state = "stale"
-        else:
-            state = "live"
 
         burn_points = self.store.history_window(now - LIVE_BURN_LOOKBACK_MS)
         windows = snapshot.get("windows") or {}
@@ -1057,16 +1293,7 @@ class QuotaService:
                 "remaining": _float_or_none(monthly.get("remaining")),
                 "reset_at": int(monthly.get("reset_at") or 0),
             },
-            "fresh": {
-                "state": state,
-                "configured": is_configured,
-                "fetched_at": fetched_at,
-                "age_ms": age_ms,
-                "refresh_seconds": refresh_seconds,
-                "refreshing": refreshing,
-                "last_error": last_error,
-                "usage_error": usage_error,
-            },
+            "fresh": fresh,
             "mode": "demo" if self.demo else "live",
             "rates": rates,
             "projections": projections,
@@ -1631,6 +1858,34 @@ class QuotaHandler(BaseHTTPRequestHandler):
 
         if path == "/api/backend" and method == "GET":
             _json_response(self, self.service.backend_status())
+            return
+
+        if path in ("/api/mod/install", "/api/mod/uninstall") and method == "POST":
+            # A local page could form-post this endpoint without reading the reply.
+            # Requiring a JSON body turns that into a 400: a cross-site form cannot set
+            # application/json, and the console's fetch() sends this field explicitly.
+            if _read_body(self).get("confirm") is not True:
+                _json_response(
+                    self, {"ok": False, "error": "改动插件目录前需要确认。"}, status=400
+                )
+                return
+            if path.endswith("/install"):
+                result = self.service.install_mod()
+            else:
+                result = self.service.uninstall_mod()
+            payload = dict(result)
+            if not payload.get("ok"):
+                payload.setdefault("error", _mod_reason_text(payload.get("reason")))
+            payload["status"] = self.service.backend_status()
+            _json_response(self, payload, status=200 if payload.get("ok") else 409)
+            return
+
+        if path == "/api/backend/restart" and method == "POST":
+            if _read_body(self).get("confirm") is not True:
+                _json_response(self, {"ok": False, "error": "重启后端前需要确认。"}, status=400)
+                return
+            result = self.service.restart_backend()
+            _json_response(self, result, status=200 if result.get("ok") else 409)
             return
 
         if path == "/api/snapshot" and method == "GET":

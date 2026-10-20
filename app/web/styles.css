@@ -617,6 +617,221 @@ html[data-theme="light"] .theme-sun { display: block; }
   background: var(--surface-3);
 }
 
+/* ---------- 服务与插件 ---------- */
+.service-shell {
+  min-height: 0;
+  padding-top: 88px;
+  padding-bottom: 0;
+}
+
+/* The card already clears the fixed topbar, so the section below it must not reserve
+   the same 88px a second time. The onboarding hero also stops claiming a full viewport
+   of its own: it is no longer the first thing on the page. */
+.service-shell ~ .onboarding,
+.service-shell ~ .dashboard {
+  padding-top: 22px;
+}
+
+.service-shell ~ .onboarding {
+  min-height: 0;
+  padding-bottom: 40px;
+}
+
+.service-panel {
+  padding: 18px 20px 16px;
+}
+
+.service-head {
+  align-items: flex-start;
+  gap: 18px;
+}
+
+.service-head h2 {
+  font-size: 20px;
+}
+
+.service-summary {
+  margin: 6px 0 0;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.service-head-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.service-head-actions .button,
+.service-action-row .button {
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 11.5px;
+}
+
+.service-badge[data-level="info"] {
+  background: var(--muted);
+  color: var(--text-2);
+}
+
+.service-badge[data-level="warn"] {
+  background: color-mix(in srgb, var(--amber) 14%, var(--surface));
+  color: var(--amber);
+}
+
+.service-badge[data-level="error"],
+.service-badge[data-level="offline"] {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.service-body {
+  display: grid;
+  grid-template-columns: minmax(300px, .85fr) minmax(0, 1.15fr);
+  gap: 14px 20px;
+  align-items: start;
+  margin-top: 14px;
+}
+
+.service-side {
+  min-width: 0;
+}
+
+.service-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 10px;
+}
+
+.service-facts > div {
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+
+.service-facts span {
+  display: block;
+  color: var(--text-3);
+  font-size: 10px;
+  letter-spacing: .04em;
+}
+
+.service-facts strong {
+  display: block;
+  overflow: hidden;
+  margin-top: 3px;
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.health-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.health-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+.health-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--green);
+}
+
+.health-item[data-level="info"] .health-dot {
+  background: var(--text-3);
+}
+
+.health-item[data-level="warn"] .health-dot {
+  background: var(--amber);
+}
+
+.health-item[data-level="error"] .health-dot {
+  background: var(--danger);
+}
+
+.health-copy {
+  min-width: 0;
+}
+
+.health-copy strong {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.health-copy span {
+  display: block;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+  color: var(--text-3);
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.health-item .alert-action {
+  margin-left: auto;
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
+.service-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.service-action-row .button {
+  flex: 1 1 88px;
+}
+
+.button.danger {
+  border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+  color: var(--danger);
+}
+
+.button.danger:hover {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.service-log-wrap {
+  margin-top: 10px;
+}
+
+.service-log-wrap summary {
+  cursor: pointer;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.service-log-wrap .backend-log {
+  margin-top: 8px;
+}
+
 .page-heading {
   display: flex;
   align-items: flex-end;
@@ -1467,27 +1682,7 @@ td.num {
   font-size: 11px;
 }
 
-/* 后端运行：终端搬进面板后的样子。日志块自己滚动，不撑高抽屉。 */
-.backend-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 14px;
-  margin: 0 0 12px;
-}
-
-.backend-grid dt {
-  color: var(--text-3);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-}
-
-.backend-grid dd {
-  margin: 2px 0 0;
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-
+/* 后端日志：折叠在服务卡片里，自己滚动，不撑高页面。 */
 .backend-log {
   max-height: 168px;
   overflow-y: auto;
@@ -1502,10 +1697,6 @@ td.num {
   line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.backend-error {
-  color: var(--danger);
 }
 
 select {
@@ -1632,6 +1823,14 @@ select:focus {
   .quota-card:last-child {
     grid-column: 1 / -1;
   }
+
+  .service-body {
+    grid-template-columns: 1fr;
+  }
+
+  .service-facts {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 680px) {
@@ -1652,6 +1851,35 @@ select:focus {
   .onboarding,
   .dashboard {
     padding: 70px 14px 36px;
+  }
+
+  .service-shell {
+    padding: 70px 14px 0;
+  }
+
+  .service-shell ~ .onboarding,
+  .service-shell ~ .dashboard {
+    padding-top: 14px;
+  }
+
+  .service-head {
+    flex-direction: column;
+  }
+
+  .service-head-actions {
+    width: 100%;
+  }
+
+  .service-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .health-list {
+    grid-template-columns: 1fr;
+  }
+
+  .service-action-row .button {
+    flex: 1 1 calc(50% - 4px);
   }
 
   .onboarding h1 {

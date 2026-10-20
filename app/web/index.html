@@ -50,6 +50,48 @@
     </div>
   </header>
 
+  <main class="dashboard service-shell" id="service-shell">
+    <section class="panel service-panel" aria-labelledby="service-title">
+      <header class="panel-heading service-head">
+        <div>
+          <span class="section-kicker">运行状态</span>
+          <div class="heading-line">
+            <h2 id="service-title">服务与插件</h2>
+            <span class="connection-badge service-badge" id="service-state">检测中</span>
+          </div>
+          <p class="service-summary" id="service-summary" aria-live="polite">正在读取后端状态…</p>
+        </div>
+        <div class="service-head-actions">
+          <button class="button secondary" id="service-refresh" type="button">刷新状态</button>
+        </div>
+      </header>
+
+      <div class="service-body">
+        <div class="service-side">
+          <div class="service-facts">
+            <div><span>后端</span><strong id="service-backend">--</strong></div>
+            <div><span>额度同步</span><strong id="service-upstream">--</strong></div>
+            <div><span>读数条插件</span><strong id="service-plugin">--</strong></div>
+            <div><span>宿主载体</span><strong id="service-carrier">--</strong></div>
+          </div>
+          <div class="service-action-row">
+            <button class="button primary" id="mod-install" type="button" disabled>安装插件</button>
+            <button class="button secondary" id="mod-uninstall" type="button" disabled>卸载插件</button>
+            <button class="button secondary" id="backend-restart" type="button" disabled>重启后端</button>
+            <button class="button danger" id="quit-button" type="button" disabled>退出</button>
+          </div>
+        </div>
+
+        <ul class="health-list" id="health-list" aria-label="健康检查"></ul>
+      </div>
+      <p class="form-note" id="service-note"></p>
+      <details class="service-log-wrap">
+        <summary>后端日志（watchdog.log）</summary>
+        <pre class="backend-log" id="backend-log" aria-label="最近日志"></pre>
+      </details>
+    </section>
+  </main>
+
   <main class="onboarding" id="onboarding" hidden>
     <section class="onboarding-copy">
       <div class="eyebrow">
@@ -502,32 +544,11 @@
       <section class="settings-section">
         <div class="settings-title">
           <div>
-            <h3>后端运行</h3>
-            <p id="backend-summary">正在读取…</p>
-          </div>
-          <span class="connection-badge" id="backend-state">--</span>
-        </div>
-        <dl class="backend-grid">
-          <div><dt>进程</dt><dd id="backend-pid">--</dd></div>
-          <div><dt>模式</dt><dd id="backend-mode">--</dd></div>
-          <div><dt>本地端口</dt><dd id="backend-port">--</dd></div>
-          <div><dt>读数条载体</dt><dd id="backend-carrier">--</dd></div>
-          <div><dt>载体心跳</dt><dd id="backend-heartbeat">--</dd></div>
-          <div><dt>运行时长</dt><dd id="backend-uptime">--</dd></div>
-        </dl>
-        <p class="form-note backend-error" id="backend-error" hidden></p>
-        <pre class="backend-log" id="backend-log" aria-label="最近日志"></pre>
-        <p class="form-note">后端不再占用终端窗口，这里就是它的控制台。读数条由宿主自己加载的 mod 挂载，不需要任何调试端口。停止请用下方“退出”；重启请再双击一次面板入口。</p>
-      </section>
-
-      <section class="settings-section">
-        <div class="settings-title">
-          <div>
             <h3>本机数据</h3>
             <p id="settings-datadir">--</p>
           </div>
         </div>
-        <button class="button secondary wide" id="quit-button" type="button">退出 Command Code Quota</button>
+        <p class="form-note">服务状态、读数条插件与退出入口都在页面顶部的「服务与插件」卡片里。</p>
       </section>
     </div>
   </aside>

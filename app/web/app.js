@@ -42,6 +42,12 @@ const app = {
   pollHandle: null,
   countdownTimer: null,
   liveStarted: false,
+  service: null,
+  serviceBusy: false,
+  serviceRestarting: false,
+  serviceStarted: false,
+  servicePollHandle: null,
+  serviceInFlight: null,
   snapshotFetchedAt: 0,
   serverOffset: 0,
   clockDriftWarned: false,
@@ -70,6 +76,10 @@ function bindEvents() {
   $("save-key-button").addEventListener("click", saveKeyFromSettings);
   $("clear-key-button").addEventListener("click", clearCredential);
   $("quit-button").addEventListener("click", quitApp);
+  $("service-refresh").addEventListener("click", () => refreshServiceStatus());
+  $("mod-install").addEventListener("click", () => modAction("install"));
+  $("mod-uninstall").addEventListener("click", () => modAction("uninstall"));
+  $("backend-restart").addEventListener("click", restartBackend);
   $("open-usage-button").addEventListener("click", openOfficialUsage);
   $("toggle-key").addEventListener("click", () => togglePassword("api-key", "toggle-key"));
   $("settings-toggle-key").addEventListener("click", () =>
@@ -182,6 +192,7 @@ function bindEvents() {
     // 回到前台立刻补一帧，不等下一个轮询周期
     if (!document.hidden) {
       scheduleLivePoll(0);
+      scheduleServicePoll(0);
     }
   });
 
@@ -213,6 +224,9 @@ async function api(path, options = {}) {
 async function init() {
   applyInitialTheme();
   bindEvents();
+  // The service card is also the place to install the carrier, and that must work
+  // before (or without) an account: start it outside the credential-gated flow.
+  startServiceLoop();
   try {
     const state = await api("/api/state");
     handleState(state);
@@ -1399,28 +1413,93 @@ async function forceRefreshSilently() {
   }
 }
 
+const SERVICE_STATE_TEXT = {
+  ok: "正常",
+  info: "正常",
+  warn: "注意",
+  error: "异常",
+  offline: "不可达",
+};
+const SERVICE_POLL_VISIBLE_MS = 15000;
+const SERVICE_POLL_HIDDEN_MS = 60000;
+
 function openSettings() {
   $("drawer-backdrop").hidden = false;
   $("settings-drawer").classList.add("open");
   $("settings-drawer").setAttribute("aria-hidden", "false");
-  loadBackendStatus();
-  backendTimer = window.setInterval(loadBackendStatus, 5000);
 }
 
 function closeSettings() {
   $("drawer-backdrop").hidden = true;
   $("settings-drawer").classList.remove("open");
   $("settings-drawer").setAttribute("aria-hidden", "true");
-  if (backendTimer) {
-    window.clearInterval(backendTimer);
-    backendTimer = null;
+}
+
+function openCredentialSettings() {
+  openSettings();
+  window.setTimeout(() => $("settings-key").focus(), 120);
+}
+
+/* The service card is the operator's terminal now: it polls whether or not the settings
+ * drawer is open, because "the plugin is missing" has to be visible before an account is
+ * connected. The slower cadence while the page is hidden keeps a background tab from
+ * waking this Python process for nothing. */
+function startServiceLoop() {
+  if (app.serviceStarted) {
+    return;
+  }
+  app.serviceStarted = true;
+  scheduleServicePoll(250);
+}
+
+function scheduleServicePoll(delay) {
+  if (app.servicePollHandle) {
+    window.clearTimeout(app.servicePollHandle);
+  }
+  app.servicePollHandle = window.setTimeout(pollService, Math.max(0, delay));
+}
+
+function serviceDelay() {
+  return document.hidden ? SERVICE_POLL_HIDDEN_MS : SERVICE_POLL_VISIBLE_MS;
+}
+
+function pollService() {
+  if (app.serviceRestarting) {
+    // The restart helper owns the next minute; polling the old instance only produces
+    // a flash of "unreachable" between the stop and the new process binding.
+    scheduleServicePoll(2000);
+    return;
+  }
+  if (app.serviceInFlight) {
+    scheduleServicePoll(serviceDelay());
+    return;
+  }
+  app.serviceInFlight = refreshServiceStatus(true).finally(() => {
+    app.serviceInFlight = null;
+  });
+  scheduleServicePoll(serviceDelay());
+}
+
+async function refreshServiceStatus(silent = false) {
+  if (app.serviceRestarting) {
+    return;
+  }
+  try {
+    const status = await api("/api/backend");
+    renderService(status);
+  } catch (error) {
+    renderServiceOffline(error);
+    if (!silent) {
+      showToast(error.message, "error");
+    }
   }
 }
 
-/* The backend runs without a console now, so the drawer is where its terminal went:
- * whether the host's own mod is carrying the board, and the last log lines.
- * Polling stops with the drawer - an always-on timer here would just be load. */
-let backendTimer = null;
+function setServiceBadge(level, text) {
+  const badge = $("service-state");
+  badge.dataset.level = level;
+  badge.textContent = text;
+}
 
 function formatUptime(seconds) {
   if (!Number.isFinite(seconds) || seconds < 0) return "--";
@@ -1433,35 +1512,264 @@ function formatUptime(seconds) {
   return `${seconds} 秒`;
 }
 
-async function loadBackendStatus() {
-  let status;
-  try {
-    status = await api("/api/backend");
-  } catch (error) {
-    $("backend-state").textContent = "不可达";
-    $("backend-summary").textContent = `读不到后端：${error.message}`;
+function formatAgeMs(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value < 0) {
+    return "--";
+  }
+  const seconds = Math.round(value / 1000);
+  if (seconds < 60) return `${seconds} 秒`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)} 小时`;
+  return `${Math.floor(seconds / 86400)} 天`;
+}
+
+function renderService(status) {
+  app.service = status;
+  const health = status.health || {};
+  const level = String(health.state || "ok");
+  setServiceBadge(level, SERVICE_STATE_TEXT[level] || "未知");
+  const firstIssue = (health.checks || []).find(
+    (check) => check.level === "warn" || check.level === "error"
+  );
+  $("service-summary").textContent = firstIssue
+    ? `${firstIssue.title}：${firstIssue.detail}`
+    : `服务运行正常 · 已运行 ${formatUptime(status.uptime_seconds)} · 上游与插件都没有待处理项。`;
+
+  const refresh = status.refresh || {};
+  const mod = status.mod || {};
+  const carrier = status.carrier || {};
+  $("service-backend").textContent =
+    `PID ${status.pid ?? "--"} · ${status.mode === "demo" ? "演示" : "真实"} · ` +
+    formatUptime(status.uptime_seconds);
+  const upstreamAge = refresh.age_ms == null ? "" : ` · ${formatAgeMs(refresh.age_ms)}前`;
+  $("service-upstream").textContent =
+    `${FRESH_LABELS[refresh.state] || refresh.state || "--"}${upstreamAge}`;
+  $("service-plugin").textContent = mod.installed
+    ? `v${mod.widget_version || "?"}${mod.reason === "drift" ? " · 待更新" : ""}`
+    : mod.ok === false
+      ? "目录冲突"
+      : "未安装";
+  $("service-plugin").title = mod.path || "";
+  $("service-carrier").textContent = carrier.present
+    ? carrier.fresh && carrier.alive && carrier.push
+      ? `心跳 ${carrier.age_seconds ?? "?"} 秒`
+      : `沉默 ${carrier.age_seconds ?? "?"} 秒`
+    : "无";
+
+  renderHealth(health.checks || []);
+  $("backend-log").textContent = (status.log_tail || []).join("\n") || "（暂无日志）";
+  renderServiceNote(status);
+  updateServiceButtons();
+}
+
+function renderServiceOffline(error) {
+  app.service = null;
+  const message = error?.message || "请求失败";
+  setServiceBadge("offline", SERVICE_STATE_TEXT.offline);
+  $("service-summary").textContent =
+    `读不到后端：${message}。如果是刚重启，几秒后会自动恢复。`;
+  ["service-backend", "service-upstream", "service-plugin", "service-carrier"].forEach((id) => {
+    $(id).textContent = "--";
+  });
+  renderHealth([
+    { id: "backend", level: "error", title: "后端服务", detail: message },
+  ]);
+  $("service-note").textContent =
+    "后端不可达时安装、卸载和重启都不可用；请重新双击 panel-window.cmd。";
+  $("backend-log").textContent = "（读不到日志）";
+  updateServiceButtons();
+}
+
+function renderHealth(checks) {
+  const list = $("health-list");
+  if (!checks.length) {
+    list.replaceChildren();
     return;
   }
-  const carrier = status.carrier || {};
-  const carrying = Boolean(carrier.present && carrier.push && carrier.alive && carrier.fresh);
-  const drift = Boolean(carrier.version && status.widget_version
-    && carrier.version !== status.widget_version);
-  $("backend-state").textContent = carrying ? "载体在推" : (carrier.present ? "载体沉默" : "无载体");
-  $("backend-summary").textContent = carrying
-    ? `宿主 PID ${carrier.pid} · 心跳 ${carrier.age_seconds} 秒前 · mod v${carrier.version}`
-    : "宿主里没有新鲜的载体心跳（Command Code 没在跑，或 mod 未安装/未加载）。面板本身不受影响。";
-  $("backend-pid").textContent = status.pid ?? "--";
-  $("backend-mode").textContent = status.mode === "demo" ? "演示数据" : "真实数据";
-  $("backend-port").textContent = status.port ? `127.0.0.1:${status.port}` : "--";
-  $("backend-carrier").textContent = carrier.present ? `宿主 PID ${carrier.pid}` : "未安装";
-  $("backend-heartbeat").textContent = carrier.age_seconds == null ? "--" : `${carrier.age_seconds} 秒`;
-  $("backend-uptime").textContent = formatUptime(status.uptime_seconds);
-  const errorNode = $("backend-error");
-  errorNode.hidden = !drift;
-  errorNode.textContent = drift
-    ? `版本漂移：载体是 v${carrier.version}，服务在发 v${status.widget_version} ⇒ 看板会丢掉每一个载荷。重启服务，或重装 mod。`
-    : "";
-  $("backend-log").textContent = (status.log_tail || []).join("\n") || "（暂无日志）";
+  list.replaceChildren(
+    ...checks.map((check) => {
+      const item = document.createElement("li");
+      item.className = "health-item";
+      item.dataset.level = String(check.level || "info");
+      const dot = document.createElement("span");
+      dot.className = "health-dot";
+      const copy = document.createElement("div");
+      copy.className = "health-copy";
+      const title = document.createElement("strong");
+      title.textContent = check.title || check.id || "";
+      const detail = document.createElement("span");
+      detail.textContent = check.detail || "";
+      copy.append(title, detail);
+      item.append(dot, copy);
+      const action = checkAction(check.action);
+      if (action) {
+        item.append(action);
+      }
+      return item;
+    })
+  );
+}
+
+function checkAction(name) {
+  switch (name) {
+    case "connect":
+      return makeHealthAction("连接账户", openCredentialSettings);
+    case "install":
+      return makeHealthAction("安装插件", () => modAction("install"));
+    case "restart":
+      return makeHealthAction("重启后端", restartBackend);
+    default:
+      return null;
+  }
+}
+
+function makeHealthAction(label, handler) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "alert-action";
+  button.textContent = label;
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function renderServiceNote(status) {
+  const mod = status.mod || {};
+  const restart = (status.controls || {}).restart || {};
+  let note = mod.installed
+    ? "插件改动在宿主的下一个新对话里生效；卸载只会删除磁盘文件，已挂载的读数条随宿主重启消失。"
+    : "安装后宿主在下一次新建对话时加载读数条；不需要给 Command Code 加任何调试端口。";
+  if (mod.installed && mod.reason === "drift") {
+    note = "已安装的插件与源码不一致；点「更新插件」后，宿主新建一个对话才会换新读数条。";
+  }
+  if (!restart.supported && restart.reason && status.mode !== "demo") {
+    note += ` 重启不可用：${restart.reason}。`;
+  }
+  $("service-note").textContent = note;
+}
+
+function updateServiceButtons() {
+  const busy = app.serviceBusy || app.serviceRestarting;
+  const status = app.service;
+  const online = Boolean(status);
+  const controls = (status && status.controls) || {};
+  const mod = (status && status.mod) || {};
+  $("service-refresh").disabled = busy;
+  $("mod-install").disabled = busy || !online;
+  $("mod-uninstall").disabled = busy || !online || !(controls.uninstall || {}).supported;
+  $("backend-restart").disabled = busy || !online || !(controls.restart || {}).supported;
+  $("quit-button").disabled = busy || !online;
+  if (!busy) {
+    $("mod-install").textContent = mod.installed ? "更新插件" : "安装插件";
+  }
+  $("backend-restart").title = !online
+    ? "后端不可达"
+    : (controls.restart || {}).supported
+      ? "重启本地后端"
+      : (controls.restart || {}).reason || "当前实例不支持从面板重启";
+}
+
+async function modAction(action) {
+  if (app.serviceBusy || app.serviceRestarting || !app.service) {
+    return;
+  }
+  if (action === "uninstall") {
+    const confirmed = window.confirm(
+      "卸载读数条插件？\n\n" +
+        "只会删除 ~/.commandcode/mods/ccq-gauge/ 里本插件写入的文件，不会动你自己的其他 mod。\n" +
+        "宿主里已经加载的读数条会在宿主重启或新建对话后消失。"
+    );
+    if (!confirmed) {
+      return;
+    }
+  }
+  app.serviceBusy = true;
+  updateServiceButtons();
+  const button = action === "install" ? $("mod-install") : $("mod-uninstall");
+  const original = button.textContent;
+  button.textContent = "处理中…";
+  try {
+    const result = await api(`/api/mod/${action}`, {
+      method: "POST",
+      body: JSON.stringify({ confirm: true }),
+    });
+    if (action === "install") {
+      const verb = result.action === "updated" ? "更新" : "安装";
+      showToast(`插件已${verb}到 v${result.widget_version}；宿主新建一个对话后加载。`);
+    } else if (result.reason === "not-installed") {
+      showToast("磁盘上没有本插件，无需卸载。");
+    } else {
+      showToast("插件已从磁盘删除；已挂载的读数条会随宿主重启或新建对话消失。");
+    }
+    if (result.status) {
+      renderService(result.status);
+    } else {
+      await refreshServiceStatus(true);
+    }
+  } catch (error) {
+    showToast(error.message, "error");
+    await refreshServiceStatus(true);
+  } finally {
+    app.serviceBusy = false;
+    button.textContent = original;
+    updateServiceButtons();
+  }
+}
+
+async function restartBackend() {
+  if (app.serviceBusy || app.serviceRestarting || !app.service) {
+    return;
+  }
+  const confirmed = window.confirm(
+    "重启本地后端？\n\n" +
+      "页面会短暂失去刷新，后端回来后自动重新加载；正在进行的请求会被中断。\n" +
+      "重启走 open-panel.ps1 -Restart：先等旧进程退出，再起一份无窗口的新实例。"
+  );
+  if (!confirmed) {
+    return;
+  }
+  app.serviceBusy = true;
+  app.serviceRestarting = true;
+  updateServiceButtons();
+  setServiceBadge("info", "重启中");
+  $("service-summary").textContent = "正在等新实例接管端口…";
+  try {
+    await api("/api/backend/restart", {
+      method: "POST",
+      body: JSON.stringify({ confirm: true }),
+    });
+    showToast("后端正在重启，等待它回来…");
+    await waitForRestart();
+  } catch (error) {
+    app.serviceBusy = false;
+    app.serviceRestarting = false;
+    updateServiceButtons();
+    showToast(error.message, "error");
+    await refreshServiceStatus(true);
+  }
+}
+
+async function waitForRestart() {
+  const deadline = Date.now() + 45000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => window.setTimeout(resolve, 2000));
+    try {
+      await api("/api/backend");
+      showToast("后端已重启，正在重新加载页面…");
+      window.setTimeout(() => window.location.reload(), 600);
+      return;
+    } catch {
+      // Not back yet: the helper is still waiting for the old PID to disappear.
+    }
+  }
+  app.serviceBusy = false;
+  app.serviceRestarting = false;
+  updateServiceButtons();
+  showToast(
+    "后端在 45 秒内没有回来；请双击 panel-window.cmd，或查看数据目录里的 restart.log。",
+    "error"
+  );
+  scheduleServicePoll(5000);
 }
 
 function togglePassword(inputId, buttonId) {
