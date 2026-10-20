@@ -95,7 +95,7 @@ class PluginTests(unittest.TestCase):
         self.assertNotIn("action", check)
         self.assertIn("不是本插件创建的", check["detail"])
 
-    def test_an_installed_payload_older_than_the_source_offers_an_update(self) -> None:
+    def test_an_installed_payload_older_than_the_source_offers_a_reload(self) -> None:
         report = evaluate(**facts(
             mod={
                 "ok": True, "installed": True, "widget_version": "21", "reason": "drift",
@@ -104,9 +104,12 @@ class PluginTests(unittest.TestCase):
         ))
         check = by_id(report)["plugin"]
         self.assertEqual(check["level"], "warn")
-        self.assertEqual(check["action"], "install")
+        # The button says 重载, not 更新: the action rewrites the files and the host
+        # loads them on its next conversation; it does not hot-swap this one.
+        self.assertEqual(check["action"], "reload")
         self.assertIn("v21", check["detail"])
         self.assertIn("v22", check["detail"])
+        self.assertIn("重载", check["detail"])
 
 
 class VersionTests(unittest.TestCase):

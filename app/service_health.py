@@ -144,8 +144,8 @@ def _plugin_check(
             "plugin",
             "warn",
             "读数条插件",
-            f"已安装 v{installed_version}，源码是 v{source_version or '?'}；更新后新建对话生效",
-            "install",
+            f"已安装 v{installed_version}，源码是 v{source_version or '?'}；重载后新建对话生效",
+            "reload",
         )
     return _check(
         "plugin",

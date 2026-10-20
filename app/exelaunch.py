@@ -77,9 +77,19 @@ def selftest(report_path: str | None = None) -> int:
         version = widget_version()
     except Exception:  # noqa: BLE001
         version = ""
+    try:
+        reload_label = "重载插件" in files["web_app"].read_text(encoding="utf-8")
+    except OSError:
+        reload_label = False
     report: dict[str, Any] = {
-        "ok": all(path.is_file() for path in files.values()) and bool(version) and webview_import,
+        "ok": (
+            all(path.is_file() for path in files.values())
+            and bool(version)
+            and webview_import
+            and reload_label
+        ),
         "frozen": bool(getattr(sys, "frozen", False)),
+        "reload_label": reload_label,
         "exe": sys.executable,
         "app_version": __version__,
         "widget_version": version,

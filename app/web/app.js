@@ -1617,6 +1617,8 @@ function checkAction(name) {
       return makeHealthAction("连接账户", openCredentialSettings);
     case "install":
       return makeHealthAction("安装插件", () => modAction("install"));
+    case "reload":
+      return makeHealthAction("重载插件", () => modAction("install"));
     case "restart":
       return makeHealthAction("重启后端", restartBackend);
     default:
@@ -1637,10 +1639,10 @@ function renderServiceNote(status) {
   const mod = status.mod || {};
   const restart = (status.controls || {}).restart || {};
   let note = mod.installed
-    ? "插件改动在宿主的下一个新对话里生效；卸载只会删除磁盘文件，已挂载的读数条随宿主重启消失。"
+    ? "「重载插件」只重写磁盘上的插件文件，不热替换当前对话里的读数条；宿主的下一个新对话才会加载。卸载只删除磁盘文件，已挂载的读数条随宿主重启消失。"
     : "安装后宿主在下一次新建对话时加载读数条；不需要给 Command Code 加任何调试端口。";
   if (mod.installed && mod.reason === "drift") {
-    note = "已安装的插件与源码不一致；点「更新插件」后，宿主新建一个对话才会换新读数条。";
+    note = "已安装的插件与源码不一致；点「重载插件」后，宿主新建一个对话才会换新读数条。";
   }
   if (!restart.supported && restart.reason && status.mode !== "demo") {
     note += ` 重启不可用：${restart.reason}。`;
@@ -1660,7 +1662,7 @@ function updateServiceButtons() {
   $("backend-restart").disabled = busy || !online || !(controls.restart || {}).supported;
   $("quit-button").disabled = busy || !online;
   if (!busy) {
-    $("mod-install").textContent = mod.installed ? "更新插件" : "安装插件";
+    $("mod-install").textContent = mod.installed ? "重载插件" : "安装插件";
   }
   $("backend-restart").title = !online
     ? "后端不可达"
@@ -1694,7 +1696,7 @@ async function modAction(action) {
       body: JSON.stringify({ confirm: true }),
     });
     if (action === "install") {
-      const verb = result.action === "updated" ? "更新" : "安装";
+      const verb = result.action === "updated" ? "重载" : "安装";
       showToast(`插件已${verb}到 v${result.widget_version}；宿主新建一个对话后加载。`);
     } else if (result.reason === "not-installed") {
       showToast("磁盘上没有本插件，无需卸载。");

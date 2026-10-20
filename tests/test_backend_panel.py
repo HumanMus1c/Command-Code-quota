@@ -355,6 +355,13 @@ class PanelWiringTests(unittest.TestCase):
         self.assertIn("status.mod", self.script)
         self.assertNotIn("backend-pid", self.html)
 
+    def test_the_installed_plugin_action_says_reload_and_names_its_timing(self) -> None:
+        # 重载, not 更新: the action rewrites the files; the host picks them up on its
+        # next conversation. The note says that instead of implying a hot swap.
+        self.assertIn('"重载插件"', self.script)
+        self.assertIn("不热替换当前对话里的读数条", self.script)
+        self.assertNotIn('"更新插件"', self.script)
+
     def test_the_old_drawer_section_is_gone(self) -> None:
         # The card replaced "设置 → 后端运行"; leaving both would be two renderers for the
         # same facts, which is how one of them ends up stale.
@@ -364,7 +371,7 @@ class PanelWiringTests(unittest.TestCase):
     def test_every_check_action_has_a_handler(self) -> None:
         # The health list renders buttons from the server's `action` field. A new action
         # name with no branch here would render a button that does nothing.
-        for action in ("connect", "install", "restart"):
+        for action in ("connect", "install", "reload", "restart"):
             self.assertIn(f'case "{action}"', self.script)
 
 
