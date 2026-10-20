@@ -1807,5 +1807,9 @@
 
 ### 15.5 commit
 
-- 待本轮的 `[feat]` / `[test]` / `[docs]` 提交落地后回填。
+- `774a0cf` `[feat] Ship a windowless onefile exe and cut the startup path`
+  （原生进程探测 / exe 三模式 / 自重启 / 打包 spec 与构建脚本 / 删除 cmd / 311 项测试）
+- `611169e` `[docs] Record the onefile entry and the measured startup split`
+  （README / 本节 / MODS-INJECTION / MCP-SIDECAR）
+- 本行与上面两个 hash 的补正提交是下一条 `[docs] Backfill this round's hashes...`。
 - 回滚点 `a69afef`（本轮改动前的干净树）。
