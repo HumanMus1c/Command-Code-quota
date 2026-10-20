@@ -1872,5 +1872,9 @@
 
 ### 16.5 commit
 
-- 待本轮的 `[fix]` / `[docs]` 提交落地后回填。
+- `e1131d7` `[fix] Call the installed-carrier action a reload, not an update`
+  （前端文案 / `reload` 机读动作 / 打包 selftest 文案检查 / 312 项测试）
+- `bd16be9` `[docs] Record the reload wording and its no-hot-swap boundary`
+  （README / MODS-INJECTION / 本节）
+- 本行与上面两个 hash 的补正提交是下一条 `[docs] Backfill this round's hashes...`。
 - 回滚点 `e50bdf8`（本轮改动前的干净树）。
