@@ -57,6 +57,12 @@
       （Chrome 9333 那条凭据腿）。真机是否 firing 仍待一次对话结清，见 §M-4 实施记录。
 ```
 
+**日常入口（2026-10-20 起）**：面板顶部的「服务与插件」卡片可以直接安装/更新/卸载本 mod，
+并重启后端。它调用同一份 `app/mod_install.py`（同名外来目录原样拒绝，只删自己那一个目录），
+所以卡片、`entry.py --install-mod/--uninstall-mod/--mod-status` 与 `install.ps1 -WithMod` 之间
+没有第二套目录规则。卡片同时把"服务版本 / 源码版本 / 已安装版本 / 载体版本"分开报告，
+版本漂移不再只表现为屏上读数消失。
+
 **mod 不需要等 composer 挂载**：实测 mod 工厂先于 `.cc-composer` 存在（一次 `composer:0`），
 但 `widget.js` 自带 `setInterval(tick,1000)` + `MutationObserver` 的永久重试（`widget.js:1850-1870`）
 ⇒ 早注入正是它设计支持的场景，**这条坑由现成管线自己吃掉**。
@@ -809,8 +815,9 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 
 1. **承载方只剩 mod**。`claim_inject_lock()`、`WidgetInjector`、`follow()`、`launch_host()`、
    `probe_host()` 与 `inject.lock`/`watchdog.lock` 一起删除；`--status` 不再有 `inject_mode`/
-   `inject_pid`/`debug_port` 这些字段，`carrier` 只剩 `mod|none`。面板 设置 → 后端运行
-   原来那两行"宿主调试端口/已挂载页面"换成"读数条载体/载体心跳"。
+   `inject_pid`/`debug_port` 这些字段，`carrier` 只剩 `mod|none`。面板的后端段（2026-10-20 起
+   整体搬到主面板「服务与插件」卡片，见 `docs/DESIGN.md` §14）原来那两行"宿主调试端口/已挂载页面"
+   换成"读数条载体/载体心跳"；插件安装/更新/卸载与后端重启也在那张卡片里。
 2. **§4 风险表第一行的缓解措施作废**。"createRequire("electron") 断供 ⇒ I-1 双通道自动退回 CDP"
    不再成立；断供时的动作是 `entry.py --install-mod` 重装，且 `--mod-status` 会报载荷与源码的
    sha256 漂移。这一条是本决策**主动接受的代价**，不是遗漏。

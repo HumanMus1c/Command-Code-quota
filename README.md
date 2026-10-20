@@ -56,8 +56,9 @@ powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -BackendOnly   # servi
 powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -Restart       # replace a stale instance
 ```
 
-Closing the panel window does **not** stop the backend. To stop it, use
-设置 → 后端运行 → 退出 inside the panel.
+Closing the panel window does **not** stop the backend. To stop it, use 「退出」 in the
+「服务与插件」card at the top of the panel; 「重启后端」 next to it replaces the running
+instance.
 
 The backend is a plain local server. It binds `127.0.0.1:18927` and refuses to share
 that port with a second instance:
@@ -332,9 +333,10 @@ alongside other local tools that use port `9222`. Override it with
 没有图表，没有多色调，数字一律等宽对齐。
 
 Command Code 是 Electron 应用，页面 CSP 为 `script-src 'self' …`，注入的 `<script>`
-会被拒绝。读数条也不走 DevTools：它由**宿主自己加载的 mod** 挂载——`entry.py --install-mod`
-把载荷写进 `~/.commandcode/mods/ccq-gauge/`（不在宿主安装目录里，所以自动更新抹不掉它），
-宿主在主进程内把同一份 `app/web/widget.js` 求值进页面。
+会被拒绝。读数条也不走 DevTools：它由**宿主自己加载的 mod** 挂载——面板「服务与插件」卡片里的
+安装按钮（或 `entry.py --install-mod`）把载荷写进 `~/.commandcode/mods/ccq-gauge/`
+（不在宿主安装目录里，所以自动更新抹不掉它），宿主在主进程内把同一份 `app/web/widget.js`
+求值进页面。两条安装路径调用的是同一份 `app/mod_install.py`，不存在第二套目录规则。
 
 - 额度与用量走宿主自己的 IPC 桥 `window.electronAPI.accountOverview()`，即应用正在
   显示的那份数据，不额外产生上游请求；
@@ -422,10 +424,43 @@ python entry.py --serve --port 18927 --demo
 `assets/command-code-quota.ico`；原来为绕过"钉出来是 Google Chrome"而带的 manifest、service worker
 和「安装为桌面应用」按钮已随浏览器那条腿一起删除。第二次双击不会叠窗口——命名互斥锁（Mutex）那条路
 是"把已有窗口带到前台"。**后端不占任何终端窗口**（`pythonw` 静默启动，stdout/stderr 落到数据目录的
-`service.*.log`），它的"控制台"搬到了面板里：**设置 → 后端运行**，那里能看到 PID、模式、本地
-端口、载荷版本、宿主载体（mod）的 PID 与心跳年龄，以及 `watchdog.log` 的末尾若干行；停止用同一段
-里的"退出"按钮。登录自启已按"只跟随 Command Code 启停"撤除，所以**每次开机后点这一次**就是全部
-的仪式。`install.ps1` 走的是同一段判定（`open-panel.ps1 -BackendOnly`），不是第二份实现。
+`service.*.log`），它的"控制台"搬到了面板顶部的**「服务与插件」卡片**：那里能看到 PID、模式、本地
+端口、载荷版本、宿主载体（mod）的 PID 与心跳年龄、六项健康检查，以及 `watchdog.log` 的末尾若干行；
+安装/更新/卸载读数条插件、重启与退出也在那张卡片里。登录自启已按"只跟随 Command Code 启停"撤除，
+所以**每次开机后点这一次**就是全部的仪式。`install.ps1` 走的是同一段判定
+（`open-panel.ps1 -BackendOnly`），不是第二份实现。
+
+### 服务卡片：后端监控与读数条插件
+
+主面板顶部常驻一张「服务与插件」卡片，未连接账户时也显示。它每 15 秒（页面隐藏时 60 秒）
+读取一次 `/api/backend`，把六件事分开报告，而不是只给一个"离线"：
+
+| 检查 | 看什么 | 失败时怎么办 |
+| --- | --- | --- |
+| 后端服务 | PID、端口、模式、运行时长 | 重新双击 `panel-window.cmd` |
+| 账户连接 | 是否配置了 API Key / 浏览器会话 | 点「连接账户」打开设置 |
+| 额度同步 | 上游快照年龄、刷新间隔与上次错误 | 看具体错误或 `watchdog.log` |
+| 版本 | 服务内存里的版本 vs 磁盘源码 | 服务旧了 →「重启后端」 |
+| 读数条插件 | `~/.commandcode/mods/ccq-gauge/` 是否安装、载荷是否与源码一致 | 「安装 / 更新插件」 |
+| 宿主载体 | `mod.lock` 的 PID、心跳、push/injected 与版本 | 新建对话 / 重启宿主 / 重启后端 |
+
+卡片左侧是四个读数（后端、额度同步、读数条插件、宿主载体）和四个动作：
+
+- **安装 / 更新插件**：把 `app/web/widget.js` 与 `mod/index.ts` 写进
+  `~/.commandcode/mods/ccq-gauge/`。同名目录若不是本插件创建的（读不到我们的 `manifest.json`），
+  拒绝覆盖并原样保留；不会动你的其它 mod。
+- **卸载插件**：只删 `~/.commandcode/mods/ccq-gauge/`。已经挂在宿主里的读数条要等宿主重启或
+  新建对话才消失；`uninstall.ps1` 仍保留同一条清除路径。
+- **重启后端**：只在 Windows、真实数据、监听 `127.0.0.1:18927` 的实例上可用。它派生
+  `open-panel.ps1 -BackendOnly -Restart`——先请旧进程自己退出、等 PID 消失、再起一份无窗口的新实例；
+  输出落在数据目录的 `restart.log`。页面最多等 45 秒，成功后自动重新加载；演示实例或非标准端口
+  会显示原因而不是按钮。
+- **退出**：停掉后端；面板窗口关闭时后端不受影响。
+
+安装与更新在**宿主的下一个新对话**里生效（宿主每个会话重新读一次 mod 文件）。版本不一致时，
+卡片会把"服务在推 vX / 磁盘源码 vY / 已安装 vZ"分开写出来，对应的修法分别是重启后端、更新插件、
+新建对话。命令行仍可用 `python entry.py --install-mod / --uninstall-mod / --mod-status`，
+与卡片走同一份 `app/mod_install.py`。
 
 窗口起不来时原因是说出来的，不是靠猜：退出码 2 = `.venv` 里缺 pywebview（跑一次
 `pip install -r requirements.txt`），3 = 机器上没有 WebView2 运行库，4 = 端口上没人应答；
@@ -434,7 +469,7 @@ python entry.py --serve --port 18927 --demo
 
 这个窗口**不带**调试端口参数，也**不带** `--remote-allow-origins`，页面上也**没有**任何
 Python 桥（`js_api`）——面板只是看数据，不该给本机任何页面驱动它的入口。关掉面板窗口**不会**停后端（读数条还挂在 Command Code
-上），要停后端用面板里的 设置 → 退出。
+上），要停后端用卡片里的「退出」，重启用「重启后端」。
 
 读数条与面板都不再需要 Command Code 带调试端口启动。原来那几个用途已经被撤掉，不要再找它们：
 `quota-launch.cmd`（带端口拉起宿主）、`start-readout.ps1`（单独起服务，已并进 `open-panel.ps1`）、

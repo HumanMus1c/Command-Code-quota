@@ -289,7 +289,8 @@
   `test_a_stamp_measured_in_the_wrong_unit_is_never_fresh`）。
 - **L-5 幂等与版本**：`app/web/widget.js` 里的 `const VERSION` 是**唯一**版本源；服务在启动时读一次，
   随每个载荷发出，看板丢弃版本不符的载荷。⇒ 改了 widget 却留着旧服务进程 = 每个载荷都被丢 =
-  看起来像渲染 bug。`--status` 的 `widget_drift` 与面板 设置 → 后端运行 的那条红字就是抓这个的。
+  看起来像渲染 bug。`--status` 的 `widget_drift` 与面板「服务与插件」卡片的「版本」检查就是抓这个的
+  （2026-10-20 前这条红字在设置抽屉的"后端运行"段，见 §14）。
   ~~`inject.py:24` 那份手抄常量必须与 `widget.js` 同步~~ —— 那个常量随 DevTools 腿一起没了，
   现在没有可漂移的第二份。
   幂等**不等于"什么都不做"**：`window.__ccqWidgetVersion` 与版本一致但节点已被宿主摘掉时，
@@ -604,7 +605,9 @@
      host_debug_port / injection{owner_pid,owner_mode,mine,attached,last_error} / log_tail）
      + 抽屉里的"后端运行"段（状态徽章、六项读数、注入异常行、`watchdog.log` 末尾 40 行，抽屉打开才 5s 轮询）。
      `run_foreground` / `chrome_mode` 现在把 injector 挂在 `service.injector` 上，`attached()` 与
-     `last_error` 才有来源。**面板上不做"重启"按钮**：重启要求旧进程先放掉 18927 与 `inject.lock`，
+     `last_error` 才有来源。**面板上不做"重启"按钮**（**2026-10-20 改判，见 §14**：用户要求加重启，
+     但控制台不自己 spawn 自己，只派生 `open-panel.ps1 -BackendOnly -Restart`，并把"旧 PID 必须
+     先消失"这段既有判定留在那一个文件里）：重启要求旧进程先放掉 18927 与 `inject.lock`，
      自己 spawn 自己正是历史上"两个注入器互相覆盖读数条"的形状；停止沿用已有的"退出"。
 - **效果验证**：
   - 进程级：启动后 `python.exe=0、pythonw.exe=1`（此前是 `python.exe` 带控制台）⇒ 无控制台分配。
@@ -1599,3 +1602,92 @@
 - 本节与 README 两处改写：`945f0f9`，回填这行 hash 的补正提交是 `dd98941`；
   上面这条测试隔离修复（`b35d4c3`）与本段的补写由下一条提交携带
 - 回滚点 `7151fef`（本轮改动前的干净树）。
+
+---
+
+## 14. 控制台接管插件安装/卸载与后端健康监控（2026-10-20）
+
+需求来自用户一句话：参考 `D:\Documents\GitHub\Auto-claim` 的控制台，补齐本控制台的插件安装卸载
+能力与控制台后端的服务状态监控。三个决策由 `AskUserQuestion` 当场拍板：**插件 = 读数条 mod 载体**
+（不是整个控制台程序）、**监控 = 主面板常驻状态卡片**（不是只在设置抽屉里）、**服务操作加"重启后端"**
+（推翻 §13.2 的"不做重启"）。
+
+### 14.1 根因分析
+
+**能力早就有，入口却一直在终端。**
+
+- `app/mod_install.py` 与 `entry.py --install-mod / --uninstall-mod / --mod-status` 自 M-1 起就
+  完整实现，包括"同名外来目录拒绝覆盖""卸载只删自己那一个目录"；但控制台只能看
+  pid / 载体心跳 / 40 行日志，安装卸载要记命令行。
+- 后端监控绑在设置抽屉上：`loadBackendStatus` 只在 `openSettings()` 时启动 5 秒轮询，关抽屉即停。
+  而 `#dashboard` 在未连接账户时整体隐藏——**"插件没装"这条最需要被看见的事实恰好没有地方显示**。
+- 旧状态把所有坏法混成一句"宿主里没有新鲜的载体心跳"。端口可达、服务版本漂移、插件目录漂移、
+  宿主未运行、载体未挂载是五种不同的修法，一句"沉默"无法指向任何一种。
+- 重启此前被明确判定不做（§13.2），理由是自己 spawn 自己会重演双实例/端口争抢。要加这个按钮，
+  必须把风险收敛到**唯一一份既有判定**（`open-panel.ps1` 的 Ensure-Backend），而不是新写一套。
+
+### 14.2 修复计划（逐条点名做了什么）
+
+- **后端（`app/service_health.py` 新增，纯函数）**：把事实翻译成六项检查——后端服务、账户连接、
+  额度同步、版本、读数条插件、宿主载体。总体状态取最坏一级（`error > warn > info > ok`），
+  `info` 不降级为告警。每项可带 `action`（`connect` / `install` / `restart`），前端只按这个名字
+  挂按钮，不解析文案。
+- **后端（`app/server.py`）**：
+  - `ModManager`（`app/mod_install.py`）把 home / build / source 绑成一组，`QuotaService` 默认用
+    真实 `~/.commandcode/mods`，测试注入临时目录；
+  - `/api/backend` 扩展为 `credential / refresh / store / mod / carrier / host_processes / health /
+    controls`，仍不含 key、邮箱或线程内容；
+  - `/api/mod/install`、`/api/mod/uninstall`：必须带 JSON `{"confirm": true}`（跨站表单拿不到
+    `application/json`，会得到 400），返回操作结果 + 最新 `status`；外来目录返回 409 并原样保留；
+  - `/api/backend/restart`：护栏为 Windows、非 demo、监听 `127.0.0.1:18927`、`open-panel.ps1` 存在；
+    另加 30 秒防重入。动作只是派生 `powershell -File open-panel.ps1 -BackendOnly -Restart`，
+    stdout/stderr 落数据目录的 `restart.log`；"请旧进程退出 → 等 PID 消失 → 起基座 pythonw"
+    仍只由那个脚本实现。
+  - `_freshness()` 从 `live()` 抽出，`/api/live` 与健康卡读同一份状态阶梯，避免"看板说 live、
+    卡片说 stale"的两套措辞。
+- **前端（`app/web`）**：服务卡片放在 `#dashboard` **之外**（未连接账户也显示）。左侧 2×2 读数
+  （后端 / 额度同步 / 插件 / 载体）+ 四个动作（安装·更新 / 卸载 / 重启 / 退出），右侧六项健康检查；
+  前台 15 秒、后台 60 秒轮询，抽屉不再负责后端状态。安装/卸载按结果刷新卡片，重启后页面最多等
+  45 秒并在新实例应答后重新加载；失败给出明确句子与 `restart.log` 的位置。
+- **没做（明确不含）**：自卸载整个控制台；修改 Command Code 安装目录；给 demo / 非标准端口实例
+  提供重启（只显示原因）；把日志从卡片搬到别处（仍折叠在卡片底部）。
+- **删掉的旧实现**：设置抽屉里的"后端运行"整段与它的 5 秒 `backendTimer`、`loadBackendStatus`；
+  对应 CSS（`.backend-grid` / `.backend-error`）一并删除，避免两个渲染器描述同一组事实。
+
+### 14.3 效果验证
+
+- **单测**：`python -m unittest discover -s tests` ⇒ **Ran 300 tests ... OK**。新增
+  `tests/test_service_health.py` 15 条（六项检查的每种坏法、最坏级别、demo 与未连接账户、
+  插件已更新但宿主仍加载旧版）；
+  `tests/test_backend_panel.py` 增加 mod 端点（确认令牌、三件套落盘、外来目录、用户自己的 mod
+  存活）、重启护栏（demo / 非标准端口 / 防重入 / helper argv 不带 shell）与前端契约
+  （id 存在、端点在两侧同名、卡片不在凭据门内、旧抽屉段已删、每个 `action` 有分支）。
+- **隔离实例（无人值守，已做）**：临时数据目录 + 临时 mod home + `host_processes` 固定 0 的
+  demo 服务，用 `tools/check_widget.launch_browser()` 起无头 Edge，打开控制台：
+  - 初始：卡片 `注意`，插件"未安装"，安装可用、卸载/重启禁用；六项检查齐全，插件项带"安装插件"；
+  - 点安装：卡片 `正常`（v22），"更新插件"，卸载可用；磁盘出现 `index.ts / manifest.json /
+    payload.js`，manifest 版本 22；
+  - 点卸载：回到"未安装"，目标目录消失，**隔壁用户自己的 `user-mod.ts` 仍在**；
+  - 真实 `~/.commandcode/mods` 前后条目零变化；`window.__errs = []`；
+  - 几何（1360×900）：卡片 `top=88`、高 `346`，仪表盘从 `434` 开始；
+  - 工装回收（CIM 实查，不是口头断言）：命令行命中 `ccq-widget-harness-` 的 msedge/chrome
+    进程 **0**、临时 profile 目录 **0**、`ccq-console-*` 数据目录 **0**；验证截图只写到
+    `%TEMP%`，读完后已删除，不入库。
+- **未做（诚实标注）**：真机"重启后端"按钮没有点——它会换掉操作者正在使用的服务；helper 的
+  argv（`-BackendOnly -Restart`、无 `shell=True`）、护栏与防重入由单测钉住，真机点一次留给用户。
+  真实宿主里的载体心跳显示沿用既有 `test_watchdog` / `test_mod_carrier` 的契约，本轮没有重启宿主
+  去凑一个"新鲜心跳"的截图。
+
+### 14.4 本轮总结
+
+- 监控的价值不在于多几个数字，而在于**每种坏法有自己的名字和修法**。六项检查里只有一项是
+  "HTTP 可达"，其余五项分别回答账户、上游、服务版本、插件版本、宿主载体——这正是旧版一句
+  "载体沉默"掩盖掉的部分。
+- 写操作要么可逆且只碰自己的目录（安装/更新/卸载），要么走唯一的既有判定（重启交给
+  `open-panel.ps1`）。控制台不新增第二套 spawn / 端口释放逻辑，这是对 §13.2 那次担忧的正面回答。
+- 卡片放在凭据门之外：未登录时最该知道的是"插件有没有装"，而不是先看一屏登录表单。
+
+### 14.5 commit
+
+- 待本轮的 `[feat]` / `[test]` / `[docs]` 提交落地后回填。
+- 回滚点 `3dc7dc8`（本轮改动前的干净树）。
