@@ -334,6 +334,12 @@ def main(*, host: str = "127.0.0.1", port: int = 18927, open_window: bool = True
     data path down with it. Returns the process exit code.
     """
     install_error_sinks()
+    started = time.perf_counter()
+
+    def since() -> str:
+        return f"{time.perf_counter() - started:.2f}s"
+
+    log(f"panel start pid={os.getpid()}")
     if port <= 0:
         log(f"--panel 需要一个固定端口（收到 {port}）。本机服务默认 18927。")
         return 2
@@ -358,10 +364,11 @@ def main(*, host: str = "127.0.0.1", port: int = 18927, open_window: bool = True
     if not service_reachable(url):
         _notify(
             "Command Code Quota 面板",
-            f"{url} 上没有人应答。先跑 panel-window.cmd，或 "
+            f"{url} 上没有人应答。先双击 CommandCodeQuota.exe，或 "
             r'& ".venv\Scripts\pythonw.exe" entry.py --serve。',
         )
         return 4
+    log(f"service reachable at {since()}")
 
     if not open_window:
         return 0
@@ -384,6 +391,10 @@ def main(*, host: str = "127.0.0.1", port: int = 18927, open_window: bool = True
         log("create_window returned nothing")
         return 5
     window.events.closed += lambda: log("window closed")
+    # What the operator perceives as "startup" is the window appearing, then the page
+    # being usable. Log both so a slow launch can be attributed instead of guessed at.
+    window.events.shown += lambda: log(f"window shown at {since()}")
+    window.events.loaded += lambda: log(f"page loaded at {since()}")
 
     # The debug probe is opt-in and only reads the DOM; DevTools stays off, because a
     # rendered page that any local process can drive is not what a read-only panel needs.
@@ -391,9 +402,9 @@ def main(*, host: str = "127.0.0.1", port: int = 18927, open_window: bool = True
         threading.Thread(target=_probe, args=(window,), daemon=True, name="ccq-panel-probe").start()
 
     options = start_options(profile, icon_path())
-    log(f"opening {url} (profile {profile})")
+    log(f"opening {url} (profile {profile}) at {since()}")
     webview.start(**options)
-    log("webview.start returned (window closed)")
+    log(f"webview.start returned (window closed) at {since()}")
     return 0
 
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -83,7 +84,7 @@ class BackendStatusTests(ServiceCase):
         self.assertEqual(
             set(status),
             {
-                "pid", "mode", "uptime_seconds", "port", "data_dir", "widget_version",
+                "pid", "mode", "frozen", "uptime_seconds", "port", "data_dir", "widget_version",
                 "source_version", "source_error", "credential", "refresh", "store",
                 "carrier", "host_processes", "mod", "health", "controls", "log_tail",
             },
@@ -249,6 +250,28 @@ class RestartTests(ServiceCase):
         argv = popen.call_args.args[0]
         self.assertEqual(argv[-2:], ["-BackendOnly", "-Restart"])
         self.assertTrue(any(str(part).endswith("open-panel.ps1") for part in argv))
+        self.assertNotIn("shell", popen.call_args.kwargs)
+
+    @unittest.skipUnless(os.name == "nt", "the restart helper is a Windows exe")
+    def test_the_frozen_exe_uses_its_own_restart_helper(self) -> None:
+        service = self.make_service()
+        service.demo = False
+        with (
+            mock.patch.object(sys, "frozen", True, create=True),
+            mock.patch.object(server_module, "_server", self.fake_server()),
+            mock.patch.object(server_module.subprocess, "Popen") as popen,
+        ):
+            support = service.restart_support()
+            self.assertTrue(support["supported"], support)
+            self.assertEqual(support["mode"], "exe")
+            result = service.restart_backend()
+        self.assertTrue(result["ok"], result)
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[0], sys.executable)
+        self.assertIn("--restart-helper", argv)
+        self.assertIn(str(os.getpid()), argv)
+        self.assertIn("18927", argv)
+        self.assertIn("live", argv)
         self.assertNotIn("shell", popen.call_args.kwargs)
 
     @unittest.skipUnless(os.name == "nt", "the restart helper is PowerShell")

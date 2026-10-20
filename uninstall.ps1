@@ -74,6 +74,27 @@ try {
 }
 if ($stopped) { Write-Ok "已结束 $stopped 个守护进程。" } else { Write-Done "没有在运行的守护进程。" }
 
+Write-Step "停止打包版后端（若在跑）"
+$exeStopped = 0
+try {
+    $procs = Get-CimInstance Win32_Process -Filter "Name='CommandCodeQuota.exe'" -ErrorAction SilentlyContinue
+    foreach ($proc in $procs) {
+        $line = "$($proc.CommandLine)"
+        if ($line -notmatch '--service') { continue }
+        $exePath = "$($proc.ExecutablePath)"
+        # 只结束由本仓库这份 exe 起的后端；拷到别处的同名程序不归这里管。
+        if (-not $exePath -or -not $exePath.StartsWith($Repo, [StringComparison]::OrdinalIgnoreCase)) {
+            Write-Skip "PID $($proc.ProcessId) 是打包版后端但不在本仓库内，未结束它。"
+            continue
+        }
+        Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+        $exeStopped += 1
+    }
+} catch {
+    Write-Skip "查询打包版进程失败: $_"
+}
+if ($exeStopped) { Write-Ok "已结束 $exeStopped 个打包版后端进程。" } else { Write-Done "没有在运行的打包版后端。" }
+
 Write-Step "还原启动快捷方式（若安装时改过）"
 if ($hasVenv) {
     $restored = (& $VenvPy $EntryPy --uninstall-shortcut 2>&1 | Out-String)
@@ -171,4 +192,5 @@ if (Test-Path -LiteralPath $data) {
 Write-Host ""
 Write-Host "卸载完成。Command Code 的安装目录与机器级快捷方式从未被改动；你自己账户下的启动快捷方式"
 Write-Host "已按上面的还原步骤处理（没改过就是原样）。若它当前带调试端口在跑，正常退出再重新打开"
-Write-Host "即可回到默认（无端口）状态。" -ForegroundColor Yellow
+Write-Host "即可回到默认（无端口）状态。"
+Write-Host "打包版 CommandCodeQuota.exe 是构建产物，本脚本不删除它；不需要时手动删除即可。" -ForegroundColor Yellow

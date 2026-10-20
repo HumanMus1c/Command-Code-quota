@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import shutil
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -20,9 +21,23 @@ ENTRY_NAME = "index.ts"
 MANIFEST_NAME = "manifest.json"
 
 REPO = Path(__file__).resolve().parents[1]
+
+
+def _default_build_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        # In the onefile exe this module lives under the temporary extraction directory,
+        # which is deleted when the process exits. The staged payload must live beside
+        # the history and logs instead, or an install would write artifacts into a
+        # directory nobody can find afterwards.
+        from .watchdog import runtime_dir
+
+        return runtime_dir() / "build" / "mod"
+    return REPO / "build" / "mod"
+
+
 WIDGET_SOURCE = REPO / "app" / "web" / "widget.js"
 MOD_SOURCE = REPO / "mod" / "index.ts"
-BUILD_DIR = REPO / "build" / "mod"
+BUILD_DIR = _default_build_dir()
 
 ARTIFACTS = (ENTRY_NAME, PAYLOAD_NAME, MANIFEST_NAME)
 VERSION_PATTERN = re.compile(r'const VERSION = "([^"]+)"')

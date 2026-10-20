@@ -35,7 +35,7 @@ ALLOWED: dict[str, tuple[str, ...]] = {
     "open-panel.ps1": ("GOATGAUGE_",),                      # the log dir must honour the alias too
 }
 CODE_ROOTS = ("app", "tools")
-CODE_FILES = ("entry.py", "install.ps1", "uninstall.ps1", "open-panel.ps1", "panel-window.cmd")
+CODE_FILES = ("entry.py", "exe_entry.py", "install.ps1", "uninstall.ps1", "open-panel.ps1")
 
 
 class RetiredNameSweepTests(unittest.TestCase):

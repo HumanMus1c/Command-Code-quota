@@ -240,17 +240,19 @@ def evaluate(
     mod: dict[str, Any],
     carrier: dict[str, Any],
     host_processes: int,
+    frozen: bool = False,
 ) -> dict[str, Any]:
     """Turn the service's facts into checks the console can render and act on."""
     checks: list[dict[str, Any]] = []
 
     mode = "演示模式" if demo else "真实数据"
+    build = "打包版" if frozen else "源码版"
     checks.append(
         _check(
             "backend",
             "ok",
             "后端服务",
-            f"PID {pid} · 127.0.0.1:{port} · {mode} · 已运行 {_uptime(uptime_seconds)}",
+            f"PID {pid} · 127.0.0.1:{port} · {mode} · {build} · 已运行 {_uptime(uptime_seconds)}",
         )
     )
 

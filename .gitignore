@@ -8,6 +8,10 @@ venv/
 # Staged mod artifacts (payload.js is a byte copy of app/web/widget.js)
 build/
 
+# Packaged launcher (built by tools/build_exe.py; not a source file)
+/CommandCodeQuota.exe
+/dist/
+
 # Local runtime data (never commit credentials or usage history)
 *.db
 *.db-shm

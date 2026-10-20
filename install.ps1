@@ -141,9 +141,9 @@ function Test-Dependencies {
 
 function Start-Backend {
     $ErrorActionPreference = 'Continue'
-    # 「确保服务在跑」这段判定只有一个实现：open-panel.ps1 的 Ensure-Backend。
-    # 双击入口（panel-window.cmd）走同一条，两处措辞与两条实现漂移是上一轮
-    # --watch/--follow 那个静默死亡事故的形状，所以这里刻意不复制逻辑。
+    # 源码后端的「确保服务在跑」判定只有一个实现：open-panel.ps1 的 Ensure-Backend。
+    # 日常入口已改为 CommandCodeQuota.exe（它自己的 app/launcher.py 负责判定）；
+    # 两条腿只在"源码 / 打包"之间切换，不把同一套 launcher 逻辑再抄一份到这里。
     $script = Join-Path $Repo 'open-panel.ps1'
     if (-not (Test-Path -LiteralPath $script)) {
         Write-Bad "缺少 open-panel.ps1，服务未启动。请检查仓库是否完整。"
@@ -211,7 +211,18 @@ if ($WithMod) {
     Write-Done "宿主在下一次新建/切换对话时加载它；装过之后看板就不依赖任何端口。"
 }
 
-if (-not $NoStart) { Start-Backend } else { Write-Done "按 -NoStart 跳过立即启动。" }
+if (-not $NoStart) {
+    $packaged = Join-Path $Repo 'CommandCodeQuota.exe'
+    if (Test-Path -LiteralPath $packaged) {
+        Write-Step "发现打包版入口"
+        Write-Done "日常入口是 $packaged；安装器不再起源码后端，避免两个后端抢 18927。"
+        Write-Done "双击它即可，服务由它自己的 --service 模式托管。"
+    } else {
+        Start-Backend
+    }
+} else {
+    Write-Done "按 -NoStart 跳过立即启动。"
+}
 
 Write-Step "诊断"
 $ErrorActionPreference = 'Continue'
@@ -219,8 +230,10 @@ $ErrorActionPreference = 'Continue'
 
 Write-Host ""
 Write-Host "以后看数据只要一个动作：双击 " -ForegroundColor Yellow -NoNewline
-Write-Host ".\panel-window.cmd" -ForegroundColor Yellow
-Write-Host "它会确保服务在跑，再开一个独立的面板窗口；读数条由宿主自己加载的 mod 挂在输入框上方。"
+Write-Host ".\CommandCodeQuota.exe" -ForegroundColor Yellow
+Write-Host "它是单文件、GUI 子系统（双击不弹控制台），内部用 --service 模式托管后端，"
+Write-Host "再在同一个进程里打开面板窗口；读数条由宿主自己加载的 mod 挂在输入框上方。"
+Write-Host "还没构建 exe 时先跑：python tools\build_exe.py" -ForegroundColor Gray
 Write-Host "宿主重启、更新或换装载配置都可能让 mod 断供；那时重装一次即可："
 Write-Host "    & `"$VenvPy`" `"$EntryPy`" --install-mod" -ForegroundColor Gray
 Write-Host "要在宿主上回读接口结构（宿主接口换字段时先看这个）："

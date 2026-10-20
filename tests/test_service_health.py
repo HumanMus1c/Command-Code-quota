@@ -68,6 +68,10 @@ class HealthyTests(unittest.TestCase):
         self.assertEqual(report["state"], "info")
         self.assertEqual(by_id(report)["carrier"]["level"], "info")
 
+    def test_the_backend_names_which_build_is_serving(self) -> None:
+        self.assertIn("源码版", by_id(evaluate(**facts()))["backend"]["detail"])
+        self.assertIn("打包版", by_id(evaluate(**facts(frozen=True)))["backend"]["detail"])
+
 
 class PluginTests(unittest.TestCase):
     def test_missing_plugin_offers_the_install_action(self) -> None:

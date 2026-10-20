@@ -95,13 +95,118 @@ def parse_process_count(text: str, image: str) -> int:
     return total
 
 
-def pid_alive(pid: int, *, capture: Callable[[list[str]], str] = _capture) -> bool:
+def _native_pid_alive(pid: int) -> bool | None:
+    """Ask the kernel directly; None means "this platform cannot answer".
+
+    ``os.kill(pid, 0)`` is not usable here because on Windows it terminates the target.
+    ``OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`` + ``GetExitCodeProcess`` is the
+    safe equivalent and costs microseconds; tasklist was half a second per call and
+    showed up directly in the console's first paint. Access-denied returns None so the
+    caller can fall back to tasklist rather than report another user's process as dead.
+    """
+    if os.name != "nt" or pid <= 0:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        process_query_limited_information = 0x1000
+        still_active = 259
+        handle = kernel32.OpenProcess(process_query_limited_information, False, int(pid))
+        if not handle:
+            return None if ctypes.get_last_error() == 5 else False  # 5 = access denied
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return None
+            return code.value == still_active
+        finally:
+            kernel32.CloseHandle(handle)
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _native_host_processes(image: str) -> int | None:
+    """Count processes by image name with a Toolhelp snapshot (milliseconds)."""
+    if os.name != "nt" or not image:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class ProcessEntry32W(ctypes.Structure):
+            _fields_ = [
+                ("dwSize", wintypes.DWORD),
+                ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD),
+                ("th32DefaultHeapID", ctypes.c_void_p),
+                ("th32ModuleID", wintypes.DWORD),
+                ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD),
+                ("pcPriClassBase", wintypes.LONG),
+                ("dwFlags", wintypes.DWORD),
+                ("szExeFile", wintypes.WCHAR * 260),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        th32cs_snapprocess = 0x00000002
+        invalid_handle = ctypes.c_void_p(-1).value
+        snapshot = kernel32.CreateToolhelp32Snapshot(th32cs_snapprocess, 0)
+        if not snapshot or int(snapshot) == invalid_handle:
+            return None
+        try:
+            entry = ProcessEntry32W()
+            entry.dwSize = ctypes.sizeof(ProcessEntry32W)
+            wanted = image.lower()
+            count = 0
+            present = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+            while present:
+                if str(entry.szExeFile).lower() == wanted:
+                    count += 1
+                present = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+            return count
+        finally:
+            kernel32.CloseHandle(snapshot)
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def pid_alive(
+    pid: int, *, capture: Callable[[list[str]], str] | None = None
+) -> bool:
     if pid <= 0:
         return False
+    if capture is None:
+        native = _native_pid_alive(pid)
+        if native is not None:
+            return native
+        capture = _capture
     return bool(parse_process_name(capture(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV"]), pid))
 
 
-def host_processes(*, capture: Callable[[list[str]], str] = _capture) -> int:
+def host_processes(*, capture: Callable[[list[str]], str] | None = None) -> int:
+    if capture is None:
+        native = _native_host_processes(f"{HOST_PROCESS}.exe")
+        if native is not None:
+            return native
+        capture = _capture
     return parse_process_count(
         capture(["tasklist", "/FI", f"IMAGENAME eq {HOST_PROCESS}.exe", "/FO", "CSV", "/NH"]),
         f"{HOST_PROCESS}.exe",
@@ -234,7 +339,7 @@ def _widget_drift(served: str) -> dict[str, Any]:
     }
 
 
-def status(*, capture: Callable[[list[str]], str] = _capture,
+def status(*, capture: Callable[[list[str]], str] | None = None,
            alive: Callable[[int], bool] | None = None) -> dict[str, Any]:
     """One JSON answer to "what is running, and is the board being carried"."""
     is_alive = alive or (lambda pid: pid_alive(pid, capture=capture))

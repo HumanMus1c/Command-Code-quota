@@ -667,6 +667,7 @@ class QuotaService:
             uptime_seconds=int(time.time() - self.started_at),
             port=port,
             demo=self.demo,
+            frozen=bool(getattr(sys, "frozen", False)),
             configured=configured,
             credential_mode=credential_mode,
             key_source=key_source,
@@ -681,6 +682,7 @@ class QuotaService:
         return {
             "pid": os.getpid(),
             "mode": "demo" if self.demo else "live",
+            "frozen": bool(getattr(sys, "frozen", False)),
             "uptime_seconds": int(time.time() - self.started_at),
             "port": port,
             "data_dir": str(self.store.data_dir),
@@ -746,25 +748,30 @@ class QuotaService:
 
         script = ROOT / "open-panel.ps1"
         log = str(runtime_dir() / "restart.log")
+        frozen = bool(getattr(sys, "frozen", False))
         if os.name != "nt":
             return {"supported": False, "reason": "重启只支持 Windows", "log": log}
         if self.demo:
             return {"supported": False, "reason": "演示实例不支持面板重启", "log": log}
-        if not script.is_file():
-            return {"supported": False, "reason": "找不到 open-panel.ps1", "log": log}
         server = _server
         if server is None:
             return {"supported": False, "reason": "当前进程没有持有 HTTP 端口", "log": log}
         host, port = server.server_address[:2]
+        if str(host) not in ("127.0.0.1", "localhost"):
+            return {"supported": False, "reason": "只有监听环回地址的实例能从面板重启", "log": log}
+        if frozen:
+            # The exe carries both the service and the helper. Any loopback port is
+            # restartable because the helper is told which one to bring back.
+            return {"supported": True, "reason": "", "mode": "exe", "log": log}
+        if not script.is_file():
+            return {"supported": False, "reason": "找不到 open-panel.ps1", "log": log}
         if int(port) != DEFAULT_PORT:
             return {
                 "supported": False,
                 "reason": f"只有标准端口 {DEFAULT_PORT} 的实例能从面板重启",
                 "log": log,
             }
-        if str(host) not in ("127.0.0.1", "localhost"):
-            return {"supported": False, "reason": "只有监听环回地址的实例能从面板重启", "log": log}
-        return {"supported": True, "reason": "", "log": log}
+        return {"supported": True, "reason": "", "mode": "source", "log": log}
 
     def restart_backend(self) -> dict[str, Any]:
         """Ask ``open-panel.ps1`` to replace this process, without blocking the reply.
@@ -783,26 +790,48 @@ class QuotaService:
                 return {"ok": False, "error": "重启已经请求过，请等待新实例接管端口"}
             self._restart_requested_at = now
 
-        powershell = shutil.which("powershell.exe")
-        if not powershell:
-            fallback = Path(os.environ.get("SystemRoot", r"C:\Windows")) / (
-                "System32/WindowsPowerShell/v1.0/powershell.exe"
-            )
-            powershell = str(fallback) if fallback.is_file() else ""
-        if not powershell:
-            self._restart_requested_at = 0.0
-            return {"ok": False, "error": "找不到 powershell.exe，无法重启后端"}
+        server = _server
+        port = int(server.server_address[1]) if server else 0
+        if support.get("mode") == "exe":
+            # The frozen exe contains the helper too. It asks this process to quit,
+            # waits for the PID to disappear, then starts `--service` again.
+            argv = [
+                sys.executable,
+                "--restart-helper",
+                str(os.getpid()),
+                str(port),
+                "demo" if self.demo else "live",
+            ]
+            cwd = str(Path(sys.executable).resolve().parent)
+            helper = "CommandCodeQuota.exe --restart-helper"
+            # The helper must unpack its own onefile copy; inheriting _PYI_* would make
+            # it share this service's extraction directory, which disappears with us.
+            restart_env: dict[str, str] | None = dict(os.environ)
+            restart_env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        else:
+            powershell = shutil.which("powershell.exe")
+            if not powershell:
+                fallback = Path(os.environ.get("SystemRoot", r"C:\Windows")) / (
+                    "System32/WindowsPowerShell/v1.0/powershell.exe"
+                )
+                powershell = str(fallback) if fallback.is_file() else ""
+            if not powershell:
+                self._restart_requested_at = 0.0
+                return {"ok": False, "error": "找不到 powershell.exe，无法重启后端"}
+            argv = [
+                powershell,
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(ROOT / "open-panel.ps1"),
+                "-BackendOnly",
+                "-Restart",
+            ]
+            cwd = str(ROOT)
+            helper = "open-panel.ps1 -BackendOnly -Restart"
+            restart_env = None
 
-        argv = [
-            powershell,
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(ROOT / "open-panel.ps1"),
-            "-BackendOnly",
-            "-Restart",
-        ]
         log_path = Path(str(support.get("log") or ""))
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
             subprocess, "CREATE_NEW_PROCESS_GROUP", 0
@@ -812,7 +841,8 @@ class QuotaService:
             with log_path.open("ab") as stream:
                 subprocess.Popen(
                     argv,
-                    cwd=str(ROOT),
+                    cwd=cwd,
+                    env=restart_env,
                     stdin=subprocess.DEVNULL,
                     stdout=stream,
                     stderr=stream,
@@ -826,13 +856,13 @@ class QuotaService:
         from .watchdog import LOG_NAME, file_logger, runtime_dir
 
         file_logger(runtime_dir() / LOG_NAME)(
-            f"重启请求：open-panel.ps1 -BackendOnly -Restart（当前 pid={os.getpid()}，日志 {log_path}）"
+            f"重启请求：{helper}（当前 pid={os.getpid()}，端口 {port}，日志 {log_path}）"
         )
         return {
             "ok": True,
             "restarting": True,
             "pid": os.getpid(),
-            "helper": "open-panel.ps1 -BackendOnly -Restart",
+            "helper": helper,
             "log": str(log_path),
         }
 
@@ -977,6 +1007,10 @@ class QuotaService:
                     "credential_mode": self._credential_mode,
                     "browser_session_active": bool(self._browser_cookie),
                     "data_dir": self.data_dir,
+                    # Which build owns this service: the onefile exe or a source checkout.
+                    # The console shows it so "I launched the exe but the restart still
+                    # called open-panel.ps1" is answerable instead of surprising.
+                    "frozen": bool(getattr(sys, "frozen", False)),
                     "server_time": _now_ms(),
                     # The constant this *running process* holds. A payload whose version
                     # does not match the mounted widget is dropped by the widget, so a
@@ -2093,7 +2127,8 @@ def run_foreground(*, host: str, port: int, demo: bool) -> None:
         service.stop()
         log(f"启动失败：{exc}")
         print(
-            f"{exc}。先跑 entry.py --status 看是谁在服务，或用 panel-window.cmd 重启那一份；"
+            f"{exc}。先跑 entry.py --status 看是谁在服务，或用 CommandCodeQuota.exe / "
+            "open-panel.ps1 -Restart 重启那一份；"
             "不要再起第二个：两个实例同时监听会让请求落到谁身上由内核决定，"
             "上一轮就是这样把旧版本载荷推给了新版本看板。",
             file=sys.stderr,

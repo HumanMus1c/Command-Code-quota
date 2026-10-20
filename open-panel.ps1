@@ -14,10 +14,12 @@
 调试端口参数，也不带 --remote-allow-origins —— 后者等于让本机任何页面都能驱动这个窗口。
 面板只是看数据。
 
-关掉这个窗口不会停后端。要停后端用面板里的 设置 → 后端运行 → 退出。
+关掉这个窗口不会停后端。要停后端用面板顶部「服务与插件」卡片里的「退出」。
+
+日常入口是仓库根目录的 CommandCodeQuota.exe（单文件、无控制台）；本脚本保留给
+源码开发、-BackendOnly（安装器）与 -Restart（诊断/换掉旧实例）。
 
 用法:
-  双击 panel-window.cmd（推荐）
   powershell -ExecutionPolicy Bypass -File .\open-panel.ps1
   powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -BackendOnly   # 只确保后端，不开窗口
   powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -Restart      # 换掉在跑的实例
@@ -36,7 +38,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 
 $ProjectDir = $PSScriptRoot
 $Port       = 18927
-$Url        = "http://127.0.0.1:$Port/"
+$Url        = "http://127.0.0.1:$Port"
 $VenvPy     = Join-Path $ProjectDir '.venv\Scripts\python.exe'
 $VenvPyw    = Join-Path $ProjectDir '.venv\Scripts\pythonw.exe'
 $EntryPy    = Join-Path $ProjectDir 'entry.py'
@@ -67,24 +69,23 @@ function Get-ServiceLogDir {
     return (Join-Path $env:LOCALAPPDATA 'CommandCodeQuota')
 }
 
-function Get-ServiceStatus {
-    # Ask the service itself who is serving this port. A lock file is the wrong question:
-    # the carrier is the host's own mod now, so "injector pid 0" used to read as "nothing
-    # is running" and let a second instance start alongside the first - on the same port,
-    # answering requests at random.
+function Get-ServiceState {
+    # Ask the service itself who is serving this port, over HTTP. This replaced a
+    # `entry.py --status` subprocess: that cost ~0.8 s of Python startup and tasklist
+    # calls on every double-click, while /api/state answers in milliseconds.
     $ErrorActionPreference = 'Continue'
-    $raw = & $VenvPy $EntryPy --status 2>$null | Out-String
-    try { return ($raw | ConvertFrom-Json) } catch { return $null }
+    try {
+        return Invoke-RestMethod -Method Get -Uri "$Url/api/state" -TimeoutSec 1
+    } catch {
+        return $null
+    }
 }
 
 function Get-ServingPid {
-    $status = Get-ServiceStatus
-    if (-not $status) { return 0 }
-    if (-not $status.backend) { return 0 }
-    if (-not $status.backend.reachable) { return 0 }
+    $state = Get-ServiceState
+    if (-not $state) { return 0 }
     # $PID is a read-only automatic variable in PowerShell, so it cannot be the name here.
-    $servingPid = [int]$status.backend.pid
-    if ($servingPid -gt 0) { return $servingPid }
+    if ($state.meta -and $state.meta.pid) { return [int]$state.meta.pid }
     # A service older than the pid field cannot name itself. Falling back to the port
     # owner keeps this from reading "reachable but unknown" as "nothing is running".
     $ErrorActionPreference = 'Continue'
@@ -185,8 +186,16 @@ function Ensure-Backend {
         return $false
     }
 
-    Start-Sleep -Milliseconds 1500
-    $owner = Get-ServingPid
+    # Poll /api/state instead of sleeping a fixed 1.5 s: a warm service answers in
+    # milliseconds, a cold one usually in a few hundred, and the panel should not wait
+    # for a guess. The old fixed sleep was most of the double-click's dead time.
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    $owner = 0
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $owner = Get-ServingPid
+        if ($owner -gt 0) { break }
+        Start-Sleep -Milliseconds 100
+    }
     if ($owner -gt 0) {
         # "无窗口"不能靠断言，得看进程表里到底是 pythonw.exe 还是 python.exe：
         # venv 那个壳会重新执行基座控制台解释器，标志传得再对也没用。
@@ -197,15 +206,8 @@ function Ensure-Backend {
         if ($windowed) {
             Write-Host "[!] 解释器是 python.exe（控制台子系统）⇒ 会带一个终端窗口。用的不是基座 pythonw：$pythonw" -ForegroundColor Yellow
         }
-        $after = Get-ServiceStatus
-        if ($after -and $after.widget_drift -and $after.widget_drift.drift) {
-            # The board drops every payload whose version is not its own, so a service left
-            # running across a version bump feeds nothing and looks like a rendering bug.
-            Write-Host ("[!] 版本漂移：服务在推 v{0}，磁盘上是 v{1} ⇒ 看板会丢掉每一个载荷。加 -Restart 让它重新加载。" -f $after.widget_drift.served, $after.widget_drift.source) -ForegroundColor Red
-        }
-        if ($after -and $after.carrier -eq 'none') {
-            Write-Host "[i] 宿主里还没有载体在推数据（Command Code 没开，或 mod 未安装）。读数条要等宿主自己加载 mod。" -ForegroundColor DarkGray
-        }
+        # 版本漂移与载体状态由面板顶部的「服务与插件」卡片报告；这里不再为一次
+        # 启动额外起一个 entry.py 子进程去读诊断。
         return $true
     }
 

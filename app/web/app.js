@@ -1576,7 +1576,7 @@ function renderServiceOffline(error) {
     { id: "backend", level: "error", title: "后端服务", detail: message },
   ]);
   $("service-note").textContent =
-    "后端不可达时安装、卸载和重启都不可用；请重新双击 panel-window.cmd。";
+    "后端不可达时安装、卸载和重启都不可用；请重新双击 CommandCodeQuota.exe。";
   $("backend-log").textContent = "（读不到日志）";
   updateServiceButtons();
 }
@@ -1766,7 +1766,7 @@ async function waitForRestart() {
   app.serviceRestarting = false;
   updateServiceButtons();
   showToast(
-    "后端在 45 秒内没有回来；请双击 panel-window.cmd，或查看数据目录里的 restart.log。",
+    "后端在 45 秒内没有回来；请双击 CommandCodeQuota.exe，或查看数据目录里的 restart.log。",
     "error"
   );
   scheduleServicePoll(5000);

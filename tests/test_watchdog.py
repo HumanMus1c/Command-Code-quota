@@ -37,8 +37,43 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(watchdog.parse_process_count(CSV_HEADER_ONLY, "Command Code.exe"), 1)
 
 
+@unittest.skipUnless(os.name == "nt", "native probes are Windows-only")
+class NativeProcessProbeTests(unittest.TestCase):
+    """The production liveness probe is OpenProcess, not tasklist.
+
+    tasklist cost about 0.23s per call, and /api/backend called it twice; that was half
+    a second before the console card could paint. The fake-capture tests above still
+    cover the fallback, which is what keeps the injection points working.
+    """
+
+    def test_the_current_process_is_alive(self) -> None:
+        self.assertTrue(watchdog._native_pid_alive(os.getpid()))
+
+    def test_pid_zero_is_not_a_live_process(self) -> None:
+        self.assertFalse(watchdog._native_pid_alive(0))
+
+    def test_the_snapshot_counts_this_interpreter(self) -> None:
+        count = watchdog._native_host_processes(Path(sys.executable).name)
+        self.assertIsNotNone(count)
+        self.assertGreaterEqual(count, 1)
+
+    def test_the_production_path_never_spawns_tasklist(self) -> None:
+        with (
+            mock.patch.object(watchdog, "_native_pid_alive", return_value=True),
+            mock.patch.object(watchdog, "_capture", side_effect=AssertionError("tasklist used")),
+        ):
+            self.assertTrue(watchdog.pid_alive(4242))
+
+    def test_the_production_count_never_spawns_tasklist(self) -> None:
+        with (
+            mock.patch.object(watchdog, "_native_host_processes", return_value=3),
+            mock.patch.object(watchdog, "_capture", side_effect=AssertionError("tasklist used")),
+        ):
+            self.assertEqual(watchdog.host_processes(), 3)
+
+
 class OwnershipTests(unittest.TestCase):
-    def test_alive_uses_tasklist_and_never_signal_zero(self) -> None:
+    def test_the_capture_fallback_never_sends_signal_zero(self) -> None:
         seen = []
 
         def capture(argv):
@@ -251,12 +286,11 @@ class PanelStarterTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.starter = self._text("open-panel.ps1")
-        self.wrapper = self._text("panel-window.cmd")
 
     def test_the_retired_launchers_are_gone(self) -> None:
-        for retired in ("quota-launch.cmd", "start-readout.ps1", "launch.ps1",
-                        "start_chrome.bat", "start_server.bat", "tools/start-widget.ps1",
-                        "app/inject.py"):
+        for retired in ("quota-launch.cmd", "panel-window.cmd", "start-readout.ps1",
+                        "launch.ps1", "start_chrome.bat", "start_server.bat",
+                        "tools/start-widget.ps1", "app/inject.py"):
             self.assertFalse((REPO / retired).exists(), retired)
 
     def test_the_starter_serves_only_and_touches_no_process(self) -> None:
@@ -270,7 +304,8 @@ class PanelStarterTests(unittest.TestCase):
         # An inject lock is not the question any more: reading "no injector" as
         # "nothing runs" is what let a second instance start alongside the first.
         self.assertIn("Get-ServingPid", self.starter)
-        self.assertIn("backend.pid", self.starter)
+        self.assertIn("/api/state", self.starter)
+        self.assertIn("meta.pid", self.starter)
 
     def test_the_installer_delegates_instead_of_copying_the_decision(self) -> None:
         install = self._text("install.ps1")
@@ -278,8 +313,13 @@ class PanelStarterTests(unittest.TestCase):
         self.assertIn("-BackendOnly", install)
         self.assertNotIn("Get-ServiceArguments", install)
 
-    def test_the_starter_warns_when_the_served_version_is_not_the_one_on_disk(self) -> None:
-        self.assertIn("widget_drift", self.starter)
+    def test_the_starter_probes_http_instead_of_starting_a_second_python(self) -> None:
+        # The old warm path spent ~0.8 s in `entry.py --status` before opening the panel.
+        # Health details (including version drift) now live in the panel's service card,
+        # which the panel fetches itself.
+        self.assertNotIn("EntryPy --status", self.starter)
+        self.assertIn("Start-Sleep -Milliseconds 100", self.starter)
+        self.assertNotIn("Start-Sleep -Milliseconds 1500", self.starter)
         self.assertIn("-Restart", self.starter)
 
     def test_the_window_is_not_stolen_by_the_venv_redirector(self) -> None:
@@ -313,12 +353,6 @@ class PanelStarterTests(unittest.TestCase):
         self.assertIn("site-packages", self.starter)
         self.assertIn("-RedirectStandardOutput", self.starter)
         self.assertIn("-RedirectStandardError", self.starter)
-
-    def test_the_double_click_wrapper_delegates_and_keeps_the_exit_code(self) -> None:
-        self.assertIn("open-panel.ps1", self.wrapper)
-        self.assertIn("exit /b %RC%", self.wrapper)
-        self.assertEqual(sum(1 for ch in self.wrapper if ord(ch) > 127), 0,
-                         "cmd.exe decodes this file in the OEM codepage")
 
 
 class NoDebuggingPortLeftTests(unittest.TestCase):

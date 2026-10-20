@@ -9,9 +9,9 @@
     -SkipIcons    不再生成图标, 直接复用已有 assets\command-code-quota.ico
 
 说明:
-  快捷方式的目标是隐藏窗口的 powershell.exe 而不是 cmd.exe,
-  所以固定到任务栏后图标正确, 点击时也不会闪出黑色控制台。
-  它指向的就是唯一那份手动入口 open-panel.ps1 —— 先确保服务在跑, 再开独立面板窗口。
+  日常入口是单文件、GUI 子系统的 CommandCodeQuota.exe：双击不弹控制台，
+  服务由它自己的 --service 模式托管，面板在同一个进程里打开。
+  本快捷方式直接指向这个 exe，不再借 powershell.exe / cmd.exe 的外壳。
 #>
 [CmdletBinding()]
 param(
@@ -22,12 +22,12 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $ProjectDir = Split-Path -Parent $PSScriptRoot
-$PanelPs1   = Join-Path $ProjectDir 'open-panel.ps1'
+$ExePath    = Join-Path $ProjectDir 'CommandCodeQuota.exe'
 $IconPath   = Join-Path $ProjectDir 'assets\command-code-quota.ico'
 $MakeIcons  = Join-Path $PSScriptRoot 'make-icons.ps1'
 
-if (-not (Test-Path -LiteralPath $PanelPs1)) {
-    throw "找不到面板入口: $PanelPs1"
+if (-not (Test-Path -LiteralPath $ExePath)) {
+    throw "找不到打包版入口: $ExePath。先运行 python tools\build_exe.py。"
 }
 
 if (-not $SkipIcons -or -not (Test-Path -LiteralPath $IconPath)) {
@@ -36,16 +36,15 @@ if (-not $SkipIcons -or -not (Test-Path -LiteralPath $IconPath)) {
 
 $Desktop    = [Environment]::GetFolderPath('Desktop')
 $LinkPath   = Join-Path $Desktop ($Name + '.lnk')
-$PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut($LinkPath)
-$link.TargetPath       = $PowerShell
-$link.Arguments        = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $LaunchPs1 + '"'
+$link.TargetPath       = $ExePath
+$link.Arguments        = ''
 $link.WorkingDirectory = $ProjectDir
-$link.IconLocation     = "$IconPath,0"
+$link.IconLocation     = "$ExePath,0"
 $link.Description      = 'Command Code Quota — Command Code GOAT 用量面板'
-$link.WindowStyle      = 7
+$link.WindowStyle      = 1
 $link.Save()
 
 Write-Host "桌面快捷方式已创建: $LinkPath"
