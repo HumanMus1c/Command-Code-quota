@@ -10,7 +10,8 @@
 > 且**那条端口腿已于同日整体拆除**（`docs/DESIGN.md` §11）。表格里"现在"那一列的
 > `entry.py --watch` / `follow()` / `watchdog.lock` / `inject.lock` 都已从代码里删除，
 > 单实例语义现在只剩"HTTP 端口绑不上即退"。生命周期这件事因此也不需要 MCP sidecar 来接管了：
-> 服务就是一份手动启动的本机 HTTP 服务（`panel-window.cmd`）。
+> 服务就是一份手动启动的本机 HTTP 服务（`CommandCodeQuota.exe` 的 `--service` 模式；
+> 源码侧用 `open-panel.ps1 -BackendOnly`）。
 
 ## 0. 一句话
 

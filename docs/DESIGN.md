@@ -4,11 +4,13 @@
 
 形态决定（2026-10-11）曾把独立 Web 面板（`app/web/index.html`、`app.js`、`manifest.webmanifest`、
 `sw.js`、`app/chrome_mode.py`）判为废弃。**2026-10-16 改判并落地**：独立面板窗口是本项目**唯一的手动
-入口**（`panel-window.cmd` → `open-panel.ps1`），读数条由宿主自己加载的 mod 挂载；Chrome 凭据模式
-（`app/chrome_mode.py`，9333）作为**浏览器会话捕获**保留，不再是日常入口。同一天拆掉了宿主的
-`--remote-debugging-port` 那条腿（本文 §5 与 `docs/MODS-INJECTION.md` §14）。**2026-10-19 起**这个入口
-开窗不再借浏览器：pywebview 承载系统 WebView2 运行库（本文 §13），上面提到的
-`manifest.webmanifest` 与 `sw.js` 已随 PWA 那条腿一起删除。
+入口**，读数条由宿主自己加载的 mod 挂载；Chrome 凭据模式（`app/chrome_mode.py`，9333）作为
+**浏览器会话捕获**保留，不再是日常入口。同一天拆掉了宿主的 `--remote-debugging-port` 那条腿
+（本文 §5 与 `docs/MODS-INJECTION.md` §14）。**2026-10-19 起**这个入口开窗不再借浏览器：pywebview
+承载系统 WebView2 运行库（本文 §13），上面提到的 `manifest.webmanifest` 与 `sw.js` 已随 PWA 那条腿
+一起删除。**2026-10-20 起**日常入口改为单文件、GUI 子系统的 `CommandCodeQuota.exe`：它用
+`--service` 模式托管后端，并在同一个进程里开面板；`panel-window.cmd` 已删除，`open-panel.ps1`
+只保留给源码/诊断（本文 §15）。
 
 格式约定：每条结论后标注 **\[实测\]**（本机命令/文件读取直接得出）、**\[静态\]**（读宿主构建产物推断）、
 **\[未验证\]**（尚无真机证据，禁止据此报告"跑通"）。
@@ -269,8 +271,11 @@
 
 ## 5. 生命周期（无窗口服务 + 宿主自带的载体）
 
-- **L-0 只有一个手动入口**：`panel-window.cmd` → `open-panel.ps1`。「要不要起服务」的判定只有这一份，
-  `install.ps1` 用 `-BackendOnly` 复用同一段。两份实现各自漂移是 2026-10-15 `--watch`/`--follow`
+- **L-0 只有一个日常入口**：`CommandCodeQuota.exe`（单文件 GUI，`--service` 后端 + 同进程面板）。
+  2026-10-20 之前这条写的是 `panel-window.cmd` → `open-panel.ps1`；那个 .cmd 已删除，见 §15。
+  源码/诊断侧"要不要起服务"仍只有 `open-panel.ps1` 一份（`install.ps1 -BackendOnly` 复用它）；
+  打包版把同一条判据落在 `app/launcher.py`（HTTP `GET /api/state`），两条腿只在"源码 / 打包"
+  之间切换，不复制窗口启动逻辑。两份实现各自漂移是 2026-10-15 `--watch`/`--follow`
   那个静默死亡事故的形状，所以这条排在最前。
 - **L-1 不注册登录自启**：读数条只跟随 Command Code 启停，所以每次开机后那一次双击就是全部仪式。
   旧版本注册过的 HKCU Run 值与「启动」文件夹 .lnk 由 `uninstall.ps1` 负责清除
@@ -1695,3 +1700,112 @@
   （README / 本节 / MODS-INJECTION 的日常入口）
 - 本行与上面两个 hash 的补正提交是下一条 `[docs] Backfill this round's hashes...`。
 - 回滚点 `3dc7dc8`（本轮改动前的干净树）。
+
+---
+
+## 15. 单文件 exe、无控制台入口与启动提速（2026-10-20）
+
+需求来自用户三条：面板不要弹终端窗口、控制台面板启动太慢、编译为 exe。两个交付形态由
+`AskUserQuestion` 拍板：**onefile（单文件）**、**删除 `panel-window.cmd`，只留 exe**。
+
+### 15.1 根因分析
+
+1. **终端窗口来自入口本身，不是面板进程。** `panel-window.cmd` 是控制台子系统文件：
+   双击时 cmd.exe 先创建控制台，脚本再以 `-WindowStyle Hidden` 起 PowerShell；隐藏的是
+   PowerShell 这一次 CreateProcess，管不到外层的 cmd 窗口。截图/进程表都能看到它。
+2. **启动慢有三段可量的账**（本机实测，Windows 10.0.26300，服务已在跑）：
+   - `entry.py --status` 一次 **0.81 s**（Python 启动 + 两次 tasklist），`open-panel.ps1`
+     暖路径一次 **1.34 s**；
+   - 冷启动时 `open-panel.ps1` 固定 `Start-Sleep -Milliseconds 1500`；
+   - `/api/backend` 被两次 `tasklist` 各约 0.23 s 拖到 **0.49 s**，服务卡片要等它才出数。
+   面板进程本身（pywebview + WebView2）窗口出现约 1.3 s、页面 loaded 约 2.4 s；这部分是
+   WebView2 的固定成本，不能被 cmd/PowerShell 的账掩盖。
+3. **没有打包产物。** 依赖装在 `.venv`，入口依赖 PowerShell 与仓库路径；PyInstaller 未安装，
+   没有 spec，且 `app/web`、`mod/index.ts`、图标、mod 构建目录在冻结后都不是原来的路径。
+4. **onefile 的两个冻结陷阱**（前两次构建真实踩中，不是预想）：
+   - 冻结父进程会把 `_PYI_*` 环境传给子进程，子进程复用父进程的解包目录；父进程一退，
+     解包目录被删，新服务报 `ModuleNotFoundError: _sqlite3`。PyInstaller 的
+     `PYINSTALLER_RESET_ENVIRONMENT=1` 是官方开关，必须给每个要独立存活的子进程设置。
+   - onefile 的窗口属于 bootloader 的**子进程**，不是启动它的那个 PID；用"启动 PID"找窗口
+     会误判为"没出窗口"。
+5. **mod 安装目录不能留在解包目录。** `mod_install.BUILD_DIR` 原指向仓库 `build/mod`；
+   冻结后 `REPO` 是 `%TEMP%\_MEIxxxx`，进程退出即消失。必须落到数据目录。
+
+### 15.2 修复计划（逐条点名做了什么）
+
+- **原生进程探测**（`app/watchdog.py`）：生产路径改用 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`
+  + `GetExitCodeProcess`（进程是否活着）与 `CreateToolhelp32Snapshot`（按镜像名计数）；
+  tasklist 只在原生调用不可用/权限拒绝时兜底，测试仍可注入 `capture`。
+  `/api/backend` 从 **0.49 s** 降到 **17.6 ms**（打包服务实测）。
+- **源码启动器提速**（`open-panel.ps1`）：`Get-ServingPid` 改为 `Invoke-RestMethod /api/state`
+  读 `meta.pid`；冷启动的固定 1.5 s 改为 100 ms 轮询直到端口应答；删除启动后额外起
+  `entry.py --status` 读诊断的那一段（版本/载体详情已归面板卡片）。暖路径 **1.34 s → 0.42 s**。
+- **exe 三模式**（`app/exelaunch.py` + `app/launcher.py`）：
+  - 无参数：HTTP 探 `/api/state`；没有则 spawn 自身 `--service`，等端口应答；然后在**同一个
+    exe 进程**里 `panel.main()`，不再起第二个 Python；
+  - `--service --port N [--demo]`：无窗口后端，只导入 server 侧，不加载 pywebview；
+  - `--restart-helper <old_pid> <port> <mode>`：POST `/api/quit` → 等旧 PID 消失 →
+    spawn 新 `--service`；冻结服务不再依赖 `open-panel.ps1`；
+  - `--selftest [path]`：检查打包资源、`widget_version`、`import webview`，不启动服务；
+  - 其他参数转发给源码 CLI（`--status` / `--install-mod` / `--serve` / …）。
+  每个 spawn 都带 `PYINSTALLER_RESET_ENVIRONMENT=1`；服务 stdout/stderr 落
+  `service.*.log`，重启 helper 落 `restart.log` + `watchdog.log`。
+- **frozen 数据路径**：`mod_install.BUILD_DIR` 在冻结时落到
+  `%LOCALAPPDATA%\CommandCodeQuota\build\mod`；`app/web/widget.js`、`mod/index.ts`、图标随
+  onefile 打包到 `_MEIPASS` 的相同相对路径。
+- **删除入口**：`panel-window.cmd` 已删除；快捷方式脚本直接指向 `CommandCodeQuota.exe`；
+  `install.ps1` 发现根目录 exe 后不再起源码后端；`uninstall.ps1` 增加"只结束本仓库 exe 的
+  `--service` 进程"一段（拷到别处的同名程序不动）。
+- **打包**：`requirements-build.txt`（PyInstaller 6.x）、`packaging/CommandCodeQuota.spec`
+  （onefile、`console=False`、GUI 子系统、打包 web/mod/icon）、`tools/build_exe.py`
+  （单测 + JS 检查 → PyInstaller → PE 子系统检查 → selftest → 隔离端口服务/插件安装/自重启
+  → 面板窗口 smoke → 清理本轮的 `_MEI` 目录）。
+- **没做**：目录版 onedir（用户明确选 onefile）；代码签名；把 WebView2 运行库打进 exe
+  （系统运行库仍由机器提供）；删除源码/CLI 通路（开发与诊断仍用 `.venv`）。
+
+### 15.3 效果验证
+
+- **单元测试**：`python -m unittest discover -s tests` ⇒ **Ran 311 tests ... OK**
+  （新增 `tests/test_launcher.py` 5 条、原生进程探测 5 条、frozen 构建标签 1 条等）。
+  `node --check app/web/app.js` 通过。
+- **打包**：`CommandCodeQuota.exe` **12.36 MB**，PE **subsystem=2**（GUI，双击无控制台），
+  SHA256 `886BC9A1520F842F7D9F25F835A905934EBF328158E6A57E6949AFC26B87C17F`。
+- **冻结自检**：`--selftest` 报 `frozen=true / widget=22 / webview_import=true`，web/mod/icon
+  六个资源全部存在。
+- **冻结服务端到端**（隔离端口、临时数据目录与临时 home，不碰操作者数据）：
+  - `/api/state` 报 `meta.frozen=true`；
+  - 从面板卡片同款 API 安装插件：`index.ts / payload.js / manifest.json` 三件套落到临时
+    home，卸载后目录消失；
+  - 自重启：pid **10572 → 26796**，新实例重新应答后才退出；helper 与旧进程都没有留下；
+  - `/api/backend` **17.6 ms**（旧源码服务改动前 492 ms）。
+- **面板窗口与页面**（从启动进程到窗口可见 / 页面 `loaded`，同一时钟）：
+  - **exe 暖启动**（后端已在跑）：窗口 **1.44 s**、页面 **2.18 s**；
+  - **源码暖启动**（`open-panel.ps1`）：窗口 **1.72 s**、页面 **2.40 s**；
+  - **exe 冷启动 smoke**（连同起一个 demo 后端）：窗口 **3.33 s**、页面 **4.70 s**。
+  onefile 的解包成本在暖启动里约 0.6 s（exe 仍比源码路径快约 0.28 s），冷启动要解包两份
+  （面板 + 服务），所以明显更久；这是用户选择 onefile 的已知代价。
+- **入口消失**：`panel-window.cmd` 已删；`tests/test_watchdog.py` 的退役入口表包含它；
+  `tests/test_brand_rename.py` 不再扫描它；README/DESIGN/MODS/MCP 的当前入口均已改为 exe。
+- **清理**：构建后 `CommandCodeQuota.exe` 进程 0、`ccq-exe-smoke-*`/`ccq-frozen-*`/`ccq-timing-*`
+  目录 0；被 force-kill 的 bootloader 留下 5 个本次 `_MEI*` 目录，已按"含
+  `app/web/widget.js`"识别并删除；构建脚本现在自己清本轮解包目录（仍有 exe 在运行时跳过）。
+  18927 上操作者自己的源码服务（pid 2976）全程未动。
+
+### 15.4 本轮总结
+
+- "隐藏终端"不是加一个 `-WindowStyle Hidden` 就能解决的：**窗口来自入口的子系统**。
+  把入口换成 GUI 子系统的 exe，问题从根上消失，而不是继续和 cmd/PowerShell 的窗口玩游戏。
+- 启动时间要拆段量：PowerShell/`entry.py --status` 的 1.1 s、固定 sleep、tasklist 的 0.5 s
+  和 WebView2 的 1.3 s 是四笔不同的账；前两笔已经去掉/改短，第三笔换成原生探测，最后一笔
+  是渲染器的固定成本。只报"总时长"会掩盖这些。
+- onefile 的代价必须明说：冷启动要解包，且服务和面板各解包一份；暖启动在本机仍比源码路径快。
+  如果用户以后更在意冷启动，目录版 onedir 是唯一不付解包成本的形态。
+- 冻结进程的父子关系是隐形契约：`_PYI_*` 环境、解包目录生命周期、bootloader 的子进程 PID
+  都不是源码运行时能看到的；两条失败都在真机构建里出现，修法都写进了启动器与构建检查。
+- 当前这台机器上 18927 仍是源码服务；第一次用 exe 要先把旧服务退出一次，之后 exe 的
+  `--service` 才会接管。卡片会把"源码版/打包版"写在「后端服务」检查里。
+
+### 15.5 commit
+
+- 待本轮的 `[feat]` / `[test]` / `[docs]` 提交落地后回填。
+- 回滚点 `a69afef`（本轮改动前的干净树）。

@@ -33,32 +33,55 @@ rate, cache read/write volume, and per-model hit rate.
 
 ## Run
 
-Double-click **`panel-window.cmd`**. It is the only manual entry: it makes sure the
-local service is running, then opens the dashboard in its own window — a pywebview
-shell on the system **WebView2 runtime** that loads `http://127.0.0.1:18927/`. It is not
-a browser tab and no longer a Chrome/Edge `--app=` window: the shell carries its own
-taskbar identity and icon, and nothing about it requires a browser to be installed.
+Build the single-file entry once, then double-click it:
+
+```powershell
+python tools\build_exe.py
+.\CommandCodeQuota.exe
+```
+
+`CommandCodeQuota.exe` is a **GUI-subsystem, onefile** build: double-clicking it opens
+no console. It asks `127.0.0.1:18927` whether a backend is already running; if not, it
+starts one through its own `--service` mode (windowless), waits for `/api/state`, then
+opens the dashboard **in the same process** — a pywebview shell on the system
+**WebView2 runtime**. Onefile means the first launch extracts the bundle to `%TEMP%`
+before the window appears; the backend stays behind after the window closes, so the
+next launch only extracts once for the panel.
 
 The window is only a shell. It has no bridge into Python and no DevTools entry point,
 so the page can reach nothing beyond that loopback service. If it refuses to open, the
-reason is named rather than implied: exit code 2 = `pywebview` missing from `.venv`,
-3 = no WebView2 runtime on the machine, 4 = nothing serving the port — plus a dialog and
-a line in `%LOCALAPPDATA%\CommandCodeQuota\panel.log`.
+reason is named rather than implied: exit code 2 = `pywebview` missing, 3 = no WebView2
+runtime on the machine, 4 = nothing serving the port, 5 = the exe could not bring the
+backend up — plus a dialog and a line in `%LOCALAPPDATA%\CommandCodeQuota\panel.log`
+or `watchdog.log` / `service.err.log`.
 
 Nothing registers at login: the readout follows Command Code, so starting the service
 stays a deliberate action. After a reboot, that one double-click is the whole ritual.
 
-The same script takes two switches, and `install.ps1` uses the first one so that
-"is the service already running" is decided in exactly one file:
+The source checkout remains available for development and diagnostics. `open-panel.ps1`
+still owns the source-side "is the service already running" decision and the `-Restart`
+switch; the packaged exe uses `app/launcher.py` + its own `--restart-helper` instead:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -BackendOnly   # service only, no window
-powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -Restart       # replace a stale instance
+python entry.py --serve --port 18927          # source backend
+python entry.py --panel --port 18927          # panel only, against a running service
+powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -BackendOnly   # source helper
+powershell -ExecutionPolicy Bypass -File .\open-panel.ps1 -Restart       # replace a stale source instance
 ```
+
+If a **source backend is already running** on 18927, the exe reuses it rather than
+starting a second one; the service card's backend row then says 源码版. To let the exe
+own the backend, use the card's 「退出」 once and double-click the exe again.
+
+On this machine a **warm** exe launch (service already running) shows the window in
+about **1.4 s** and the page in about **2.2 s**; the optimised source helper measures
+about 1.7 s / 2.4 s. A cold first launch additionally starts a service and unpacks a
+second onefile copy, so it takes a few seconds longer. The measurements and their method
+are recorded in `docs/DESIGN.md` §15.
 
 Closing the panel window does **not** stop the backend. To stop it, use 「退出」 in the
 「服务与插件」card at the top of the panel; 「重启后端」 next to it replaces the running
-instance.
+instance (the exe restarts itself; a source service delegates to `open-panel.ps1 -Restart`).
 
 The backend is a plain local server. It binds `127.0.0.1:18927` and refuses to share
 that port with a second instance:
@@ -73,6 +96,26 @@ Then open `http://127.0.0.1:18927`. Use `--demo` to preview the UI without an AP
 ```powershell
 python entry.py --serve --demo
 ```
+
+### Build the exe
+
+```powershell
+python -m pip install -r requirements-build.txt
+python tools\build_exe.py
+```
+
+The output is **`CommandCodeQuota.exe`** in the repository root: a PyInstaller **onefile**
+build with `console=False` (GUI subsystem). The script first runs the unit tests and the
+JavaScript syntax check, then verifies the PE subsystem is GUI, runs the frozen
+`--selftest` (bundled web assets, `widget.js`, `mod/index.ts`, icon, pywebview), and
+starts the bundled backend on an isolated port with a temporary data directory to prove
+the frozen service answers and quits cleanly. It never touches the service on 18927.
+
+The bundle contains both the panel and the `--service` backend; the system
+**WebView2 runtime** is the one external requirement. A onefile exe extracts its bundle
+to a temporary directory at every launch, so the first paint includes that cost; the
+backend stays alive after the window closes, which keeps subsequent launches to a single
+extraction. Build artifacts stay out of Git (`build/pyinstaller/` and the root exe).
 
 ### Capturing a browser session
 
@@ -101,10 +144,9 @@ This creates a **Command Code Quota** shortcut on the desktop together with
 `assets/command-code-quota.ico`. It registers nothing that runs at login — the readout
 follows Command Code, so starting the local server stays a deliberate action.
 
-The shortcut targets a hidden `powershell.exe` running `open-panel.ps1` rather than
-`cmd.exe`, which is what makes it behave well on the taskbar: no black console
-flash on launch, and the shortcut keeps its own icon when pinned. It is the same
-script behind `panel-window.cmd`, so there is one start decision, not two.
+The shortcut targets `CommandCodeQuota.exe` **directly**. No hidden `powershell.exe`
+or `cmd.exe` shim is involved: the exe is GUI-subsystem, so there is no console flash
+on launch, and it keeps its own icon and taskbar identity when pinned.
 
 To pin it: right-click the desktop shortcut, then **Pin to taskbar**
 (on Windows 11 choose *Show more options* first).
@@ -416,19 +458,23 @@ python entry.py --serve --port 18927 --demo
 
 ### 日常一键（推荐）
 
-**双击 `panel-window.cmd`**（或 `powershell -File .\open-panel.ps1`）。它做两件事：先确保
-本地服务在跑（判据是"谁在服务这个端口"，服务会自己报 PID 与模式），再用自己的窗口打开仪表盘——
-**pywebview 承载系统 WebView2 运行库**，加载 `http://127.0.0.1:18927/`。它不再是 Chrome/Edge 的
-`--app=` 窗口，也不再需要装过 PWA 才能有自己的图标与任务栏归属：窗口属于面板进程自己，
-`SetCurrentProcessExplicitAppUserModelID` 给它 `CommandCodeQuota.Panel` 这个身份，图标用
-`assets/command-code-quota.ico`；原来为绕过"钉出来是 Google Chrome"而带的 manifest、service worker
-和「安装为桌面应用」按钮已随浏览器那条腿一起删除。第二次双击不会叠窗口——命名互斥锁（Mutex）那条路
-是"把已有窗口带到前台"。**后端不占任何终端窗口**（`pythonw` 静默启动，stdout/stderr 落到数据目录的
-`service.*.log`），它的"控制台"搬到了面板顶部的**「服务与插件」卡片**：那里能看到 PID、模式、本地
-端口、载荷版本、宿主载体（mod）的 PID 与心跳年龄、六项健康检查，以及 `watchdog.log` 的末尾若干行；
-安装/更新/卸载读数条插件、重启与退出也在那张卡片里。登录自启已按"只跟随 Command Code 启停"撤除，
-所以**每次开机后点这一次**就是全部的仪式。`install.ps1` 走的是同一段判定
-（`open-panel.ps1 -BackendOnly`），不是第二份实现。
+**双击 `CommandCodeQuota.exe`**。它做两件事：先通过 `GET /api/state` 问 `127.0.0.1:18927`
+有没有人在服务；没有就用同一个 exe 的 `--service` 模式起一个无窗口后端，等到端口自己应答；
+然后**在同一个进程里**打开仪表盘——pywebview 承载系统 WebView2 运行库，加载
+`http://127.0.0.1:18927/`。这条路上没有 cmd、没有 PowerShell、也没有第二个 Python 进程，
+所以双击不会闪控制台，暖启动只付一次 WebView2 初始化的时间。onefile 的代价是最外层先解包到
+`%TEMP%`，首次/每次启动都比目录版多一小段；后端在窗口关闭后继续跑，后面的启动只解包面板这一份。
+
+面板窗口属于它自己的进程：`SetCurrentProcessExplicitAppUserModelID` 给它
+`CommandCodeQuota.Panel` 这个身份，图标用 `assets/command-code-quota.ico`。第二次双击不会叠窗口——
+命名互斥锁（Mutex）那条路是"把已有窗口带到前台"。**后端不占任何终端窗口**
+（stdout/stderr 落到数据目录的 `service.*.log`），它的"控制台"就是面板顶部的
+**「服务与插件」卡片**：PID、模式、源码版/打包版、本地端口、载荷版本、宿主载体心跳、六项健康检查、
+`watchdog.log` 末尾，以及安装/更新/卸载读数条插件、重启与退出。登录自启已按
+"只跟随 Command Code 启停"撤除，所以**每次开机后点这一次**就是全部的仪式。
+
+`install.ps1` 仍负责源码 `.venv` 与构建依赖；发现根目录有 `CommandCodeQuota.exe` 时它不再起源码
+后端，避免两个后端抢 18927。源码侧的 `open-panel.ps1 -BackendOnly` 仍保留给没有 exe 的开发环境。
 
 ### 服务卡片：后端监控与读数条插件
 
@@ -437,7 +483,7 @@ python entry.py --serve --port 18927 --demo
 
 | 检查 | 看什么 | 失败时怎么办 |
 | --- | --- | --- |
-| 后端服务 | PID、端口、模式、运行时长 | 重新双击 `panel-window.cmd` |
+| 后端服务 | PID、端口、模式、源码版/打包版、运行时长 | 重新双击 `CommandCodeQuota.exe` |
 | 账户连接 | 是否配置了 API Key / 浏览器会话 | 点「连接账户」打开设置 |
 | 额度同步 | 上游快照年龄、刷新间隔与上次错误 | 看具体错误或 `watchdog.log` |
 | 版本 | 服务内存里的版本 vs 磁盘源码 | 服务旧了 →「重启后端」 |

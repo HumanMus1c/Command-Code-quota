@@ -45,7 +45,7 @@
 
 现在（2026-10-16，M-6 已执行）：pythonw entry.py --serve（127.0.0.1:18927，不 attach 宿主）
       ▲                                   │
-      │ 面板窗口唯一入口 panel-window.cmd │ mod/index.ts（宿主主进程自己加载）
+      │ 面板窗口 CommandCodeQuota.exe     │ mod/index.ts（宿主主进程自己加载）
       └── open-panel.ps1 确保后端          ├─ 读同目录 payload.js（= widget.js 的构建产物）→ executeJavaScript 挂载
                                           ├─ 轮询 /api/payload（2.5 s）→ window.__ccqUpdate 推入服务侧数字
                                           ├─ 心跳戳 %LOCALAPPDATA%\CommandCodeQuota\mod.lock（PID + 毫秒 + carrier/push）
@@ -376,7 +376,7 @@ CDP 腿会照常拿到 `inject.lock`；之后 mod 变成 push-capable，但那�
    M-1 的实例已在该进程里当选 leader，`globalThis` 名额不会换手，新代码不会成为 leader。
 2. 开一个新聊天 ⇒ 输入框上方应出现**完整读数条**，下方官方小字应为 `CCQ v19 · 仅宿主数据`。
 3. 启动本地服务（当时是 `start-readout.ps1`；**2026-10-16 起这条脚本已删**，改用
-   `open-panel.ps1 -BackendOnly` 或直接双击 `panel-window.cmd`，也可 `pythonw entry.py --serve`）
+   `open-panel.ps1 -BackendOnly`，或双击 `CommandCodeQuota.exe`；源码侧也可 `pythonw entry.py --serve`）
    ⇒ 官方小字翻成 `CCQ v19 · 服务在推`，
    服务侧胶囊（burn/cache/rate/requests/tokens/cost/avg 与月份分母）出值。
 4. 宿主里 `Ctrl+R` 刷新 ⇒ 读数条应在一个 tick（2.5 s）内自己回来。
@@ -824,6 +824,6 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 3. **让位语义变了**。以前"载体在推 ⇒ CDP 腿让位"；现在没有第二条腿可让，`mod.lock` 只剩
    "宿主内多实例选主"这一个用途（`docs/DESIGN.md` L-3/L-4）。让位进程带 10 s 重试那条（§9.3）不变。
 
-入口收敛：`panel-window.cmd`（→ `open-panel.ps1`，内含唯一一份"确保后端"判定，`-BackendOnly` 给
+入口收敛：`CommandCodeQuota.exe`（打包版；源码侧仍是 `open-panel.ps1`，内含唯一一份"确保后端"判定，`-BackendOnly` 给
 `install.ps1` 复用，`-Restart` 换掉陈旧实例）。`quota-launch.cmd`、`start-readout.ps1`、`launch.ps1`、
 `start_chrome.bat`、`start_server.bat`、`tools/start-widget.ps1` 全部删除。
