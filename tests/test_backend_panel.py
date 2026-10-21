@@ -395,6 +395,25 @@ class PanelWindowTests(unittest.TestCase):
         self.assertIn('path == "/api/conversations" and method == "GET"', server)
         self.assertIn('path == "/api/conversations/scan" and method == "POST"', server)
 
+    def test_the_history_section_is_not_behind_the_credential_gate(self) -> None:
+        # It reads the same local transcripts as the conversation table; the billing
+        # dashboard is the part that disappears without a login.
+        html = (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8")
+        gate = html.index('<main class="dashboard" id="dashboard"')
+        self.assertNotIn("history-panel", html[gate:html.index("</main>", gate)])
+        self.assertIn('<main class="dashboard history-shell"', html)
+        self.assertIn('id="history-range"', html)
+
+    def test_the_history_section_asks_the_local_endpoint_that_exists(self) -> None:
+        script = (REPO / "app" / "web" / "app.js").read_text(encoding="utf-8")
+        server = (REPO / "app" / "server.py").read_text(encoding="utf-8")
+        self.assertIn("/api/usage/history", script)
+        self.assertIn('path == "/api/usage/history" and method == "GET"', server)
+        # The section must name its source explicitly; the billing aggregate is a
+        # different answer and the two are never added together.
+        self.assertIn('"local-transcripts"', server)
+        self.assertIn("不合并", (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8"))
+
     def test_the_panel_window_is_not_debuggable(self) -> None:
         # A debugging port or --remote-allow-origins hands the window to any local
         # process; the panel only reads data. Judge the code, not the help block that

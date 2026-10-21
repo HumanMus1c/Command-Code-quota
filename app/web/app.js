@@ -39,6 +39,7 @@ const app = {
   trendMetric: "cost",
   records: { page: 1, page_size: 20, total: 0, model: "", rows: [] },
   conversations: { rows: [], projects: [], totals: {}, project: "" },
+  history: { range: "30d", data: null, error: "", disabled: new Set(), inFlight: false },
   pollHandle: null,
   countdownTimer: null,
   liveStarted: false,
@@ -163,6 +164,15 @@ function bindEvents() {
   $("conversations-rescan").addEventListener("click", () => {
     rescanConversations($("conversations-rescan"));
   });
+  document.querySelectorAll("#history-range button").forEach((button) => {
+    button.addEventListener("click", () => {
+      app.history.range = button.dataset.range || "30d";
+      document.querySelectorAll("#history-range button").forEach((item) => {
+        item.classList.toggle("active", item === button);
+      });
+      loadHistory();
+    });
+  });
 
   document.querySelectorAll("#refresh-segment button").forEach((button) => {
     button.addEventListener("click", () =>
@@ -238,6 +248,11 @@ async function init() {
   // transcripts on this disk, so it has an answer even when no account is connected -
   // and #dashboard is hidden in exactly that case.
   loadConversations();
+  renderHistory();
+  loadHistory();
+  // The backend rebuilds the ledger on its own 45-second scan throttle; a quiet
+  // refetch on the same rhythm keeps the section current without a second cursor.
+  window.setInterval(() => loadHistory({ quiet: true }), 45_000);
   app.countdownTimer = window.setInterval(tickClock, 1000);
   tickClock();
 }
@@ -437,6 +452,265 @@ async function loadRecords() {
   }
 }
 
+// 历史用量与按对话表同源（本机转录），同样不经过登录态门。它只读 usage_ledger，
+// 与上方仪表盘的计费数据永不合并，所以这里连 `app.state.configured` 都不看。
+async function loadHistory(options = {}) {
+  if (app.history.inFlight || (options.quiet && document.hidden)) {
+    return;
+  }
+  app.history.inFlight = true;
+  try {
+    const payload = await api(
+      `/api/usage/history?range=${encodeURIComponent(app.history.range)}`
+    );
+    app.history.data = payload;
+    app.history.error = "";
+    renderHistory();
+  } catch (error) {
+    app.history.error = error.message;
+    renderHistory();
+    if (!options.quiet) {
+      showToast(error.message, "error");
+    }
+  } finally {
+    app.history.inFlight = false;
+  }
+}
+
+function historyColor(index) {
+  const safe = Number.isInteger(index) && index >= 0 ? index : 0;
+  return MODEL_COLORS[safe % MODEL_COLORS.length];
+}
+
+function renderHistory() {
+  const data = app.history.data;
+  const error = app.history.error;
+  const disabled = [...app.history.disabled].sort();
+  if (
+    !contentChanged("history", [
+      app.history.range,
+      data,
+      error,
+      disabled,
+      activeCurrency(),
+      usdToCnyRate(),
+    ])
+  ) {
+    return;
+  }
+
+  const svg = $("history-chart");
+  const legend = $("history-legend");
+  const empty = $("history-empty");
+  const emptyTitle = $("history-empty-title");
+  const emptyNote = $("history-empty-note");
+  svg.replaceChildren();
+  legend.replaceChildren();
+
+  if (!data) {
+    empty.hidden = false;
+    emptyTitle.textContent = error ? "读不到本机用量" : "正在读取本机转录…";
+    emptyNote.textContent = error || "第一次扫描通常只需要一秒。";
+    $("history-note").textContent = "--";
+    ["history-requests", "history-tokens", "history-cache", "history-cost"].forEach((id) => {
+      $(id).textContent = "--";
+    });
+    $("history-requests-sub").textContent = "--";
+    $("history-tokens-sub").textContent = "输入 -- / 输出 --";
+    $("history-cache-sub").textContent = "命中 -- / 未命中 --";
+    $("history-cost-sub").textContent = "平均 -- / 次";
+    return;
+  }
+
+  const totals = data.totals || {};
+  const unknown = data.unknown || {};
+  const requests = numberOrNull(totals.requests) || 0;
+  const tokensIn = numberOrNull(totals.tokens_in) || 0;
+  const tokensOut = numberOrNull(totals.tokens_out) || 0;
+  const cacheRead = numberOrNull(totals.cache_read) || 0;
+  const cacheWrite = numberOrNull(totals.cache_write) || 0;
+  const cost = numberOrNull(totals.cost_usd) || 0;
+  const cacheDenom = cacheRead + tokensIn;
+  const hitRate = cacheDenom ? (cacheRead / cacheDenom) * 100 : null;
+
+  $("history-requests").textContent = formatInteger(requests);
+  $("history-requests-sub").textContent = unknown.requests
+    ? `另有 ${formatInteger(unknown.requests)} 条无时间戳`
+    : `本机 ${formatInteger(data.conversations || 0)} 个对话`;
+  $("history-tokens").textContent = formatCompact(tokensIn + tokensOut);
+  $("history-tokens-sub").textContent =
+    `输入 ${formatCompact(tokensIn)} / 输出 ${formatCompact(tokensOut)}`;
+  $("history-cache").textContent = formatCompact(cacheRead);
+  $("history-cache-sub").textContent =
+    hitRate === null
+      ? `写 ${formatCompact(cacheWrite)} · 命中率不可用`
+      : `写 ${formatCompact(cacheWrite)} · 命中率 ${hitRate.toFixed(1)}%`;
+  $("history-cost").textContent = formatMoney(cost);
+  $("history-cost-sub").textContent = requests
+    ? `平均 ${formatMoney(cost / requests)} / 次`
+    : "转录自带费用口径";
+
+  const remaining = numberOrNull(data.ledger_backfill_remaining) || 0;
+  const scannedAt = numberOrNull(data.scanned_at);
+  const noteParts = [`${formatInteger((data.days || []).length)} 天有记录`];
+  if (scannedAt) {
+    noteParts.push(`最近读取 ${formatAgo(Date.now() - scannedAt)}`);
+  }
+  if (remaining > 0) {
+    noteParts.push(`补齐中，剩 ${formatInteger(remaining)} 个对话`);
+  }
+  $("history-note").textContent = noteParts.join(" · ");
+
+  const days = (Array.isArray(data.days) ? data.days : []).filter((day) => day && day.day);
+  const models = (Array.isArray(data.models) ? data.models : []).filter(
+    (model) => typeof model === "string"
+  );
+  if (!days.length) {
+    empty.hidden = false;
+    if (remaining > 0) {
+      emptyTitle.textContent = `正在补齐历史（剩余 ${formatInteger(remaining)} 个对话）`;
+      emptyNote.textContent = "补齐完成后会自动出现按天图表。";
+    } else if (!requests) {
+      emptyTitle.textContent = data.conversations
+        ? "所选范围内没有记录"
+        : "还没有可读的会话转录";
+      emptyNote.textContent = data.conversations
+        ? "换一个更长的区间试试。"
+        : "本机转录出现后会自动计算；不需要登录。";
+    } else if (unknown.requests) {
+      emptyTitle.textContent = "只有无时间戳的记录";
+      emptyNote.textContent = "它们已计入上方总量，但无法画进按天柱状图。";
+    } else {
+      emptyTitle.textContent = "按天数据不可用";
+      emptyNote.textContent = "总量有记录，但这次返回没有可画的日桶；稍后重试。";
+    }
+    return;
+  }
+
+  empty.hidden = true;
+  drawHistoryChart(svg, days, models, disabled);
+  renderHistoryLegend(legend, days, models, disabled);
+}
+
+function drawHistoryChart(svg, days, models, disabled) {
+  const width = 900;
+  const height = 240;
+  const pad = { left: 58, right: 20, top: 16, bottom: 34 };
+  const plotWidth = width - pad.left - pad.right;
+  const plotHeight = height - pad.top - pad.bottom;
+  const active = models.filter((model) => !disabled.includes(model));
+  const valueOf = (day) =>
+    active.reduce((sum, model) => sum + (numberOrNull(day.models?.[model]?.total) || 0), 0);
+  const maxValue = Math.max(...days.map(valueOf), 0.000001);
+  const slot = plotWidth / Math.max(days.length, 1);
+  const barWidth = Math.max(2, Math.min(28, slot * 0.62));
+
+  for (let step = 0; step <= 4; step += 1) {
+    const value = (maxValue / 4) * step;
+    const lineY = pad.top + (1 - value / maxValue) * plotHeight;
+    svg.append(
+      svgNode("line", {
+        x1: pad.left,
+        x2: width - pad.right,
+        y1: lineY,
+        y2: lineY,
+        stroke: "var(--border)",
+        "stroke-width": 1,
+      })
+    );
+    const label = svgNode("text", {
+      x: pad.left - 10,
+      y: lineY + 4,
+      fill: "var(--text-3)",
+      "font-size": 10,
+      "font-family": "var(--font-mono)",
+      "text-anchor": "end",
+    });
+    label.textContent = formatCompact(value);
+    svg.append(label);
+  }
+
+  days.forEach((day, index) => {
+    const center = pad.left + slot * (index + 0.5);
+    let bottom = pad.top + plotHeight;
+    active.forEach((model) => {
+      const value = numberOrNull(day.models?.[model]?.total) || 0;
+      if (value <= 0) {
+        return;
+      }
+      const segment = (value / maxValue) * plotHeight;
+      bottom -= segment;
+      const rect = svgNode("rect", {
+        x: (center - barWidth / 2).toFixed(2),
+        y: bottom.toFixed(2),
+        width: barWidth.toFixed(2),
+        height: Math.max(0.5, segment).toFixed(2),
+        fill: historyColor(models.indexOf(model)),
+        rx: 1,
+      });
+      const title = svgNode("title");
+      title.textContent = `${day.day} · ${model || "未知模型"}：${formatCompact(value)}`;
+      rect.append(title);
+      svg.append(rect);
+    });
+  });
+
+  const tickCount = Math.min(6, days.length);
+  for (let index = 0; index < tickCount; index += 1) {
+    const dayIndex =
+      tickCount === 1 ? 0 : Math.round((index / (tickCount - 1)) * (days.length - 1));
+    const label = svgNode("text", {
+      x: (pad.left + slot * (dayIndex + 0.5)).toFixed(2),
+      y: height - 10,
+      fill: "var(--text-3)",
+      "font-size": 10,
+      "font-family": "var(--font-mono)",
+      "text-anchor": index === 0 ? "start" : index === tickCount - 1 ? "end" : "middle",
+    });
+    label.textContent = String(days[dayIndex].day || "").slice(5);
+    svg.append(label);
+  }
+
+  const shown = days.reduce((sum, day) => sum + valueOf(day), 0);
+  svg.setAttribute(
+    "aria-label",
+    `本机每日用量堆叠图：${days.length} 天，共 ${formatCompact(shown)} TOKEN`
+  );
+}
+
+function renderHistoryLegend(legend, days, models, disabled) {
+  const totalsByModel = new Map(models.map((model) => [model, 0]));
+  days.forEach((day) => {
+    models.forEach((model) => {
+      totalsByModel.set(
+        model,
+        (totalsByModel.get(model) || 0) + (numberOrNull(day.models?.[model]?.total) || 0)
+      );
+    });
+  });
+  models.forEach((model, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(!disabled.includes(model)));
+    const dot = document.createElement("i");
+    dot.style.background = historyColor(index);
+    const label = document.createElement("span");
+    label.textContent = model || "未知模型";
+    const value = document.createElement("em");
+    value.textContent = formatCompact(totalsByModel.get(model) || 0);
+    button.append(dot, label, value);
+    button.addEventListener("click", () => {
+      if (app.history.disabled.has(model)) {
+        app.history.disabled.delete(model);
+      } else {
+        app.history.disabled.add(model);
+      }
+      renderHistory();
+    });
+    legend.append(button);
+  });
+}
+
 // 按对话的用量由本机重算宿主的会话转录得到，与登录态无关，所以这里刻意不加
 // `app.state.configured` 门：没连上账户时，这张表恰恰是唯一还能给出答案的地方。
 async function loadConversations() {
@@ -461,6 +735,7 @@ async function rescanConversations(button) {
   try {
     const result = await api("/api/conversations/scan", { method: "POST", body: "{}" });
     await loadConversations();
+    await loadHistory({ quiet: true });
     if (result.ok) {
       showToast(`已重算 ${formatInteger(result.sessions || 0)} 个对话`, "success");
     } else {
@@ -661,6 +936,9 @@ async function saveCurrencyRate(raw) {
 }
 
 function refreshCostViews() {
+  // The local history is currency-aware and must repaint even when no account is
+  // connected, so it sits outside the billing guard below.
+  renderHistory();
   if (!app.state?.configured) {
     return;
   }

@@ -1989,3 +1989,71 @@ select:focus {
     transition-duration: .001ms !important;
   }
 }
+
+/* ---------- 本机历史用量 ---------- */
+.history-panel {
+  margin-bottom: 20px;
+}
+
+.metric-grid.history-kpis {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+#history-chart {
+  width: 100%;
+  min-height: 240px;
+}
+
+.legend.history-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin: 2px 0 0;
+}
+
+.legend.history-legend button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 2px 1px;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.legend.history-legend button:hover,
+.legend.history-legend button[aria-pressed="true"] {
+  color: var(--text);
+}
+
+.legend.history-legend button[aria-pressed="false"] {
+  opacity: .35;
+  text-decoration: line-through;
+}
+
+.legend.history-legend i {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.legend.history-legend em {
+  font-style: normal;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.legend.history-legend:empty {
+  display: none;
+}
+
+@media (max-width: 920px) {
+  .metric-grid.history-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

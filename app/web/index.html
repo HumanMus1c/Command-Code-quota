@@ -416,6 +416,60 @@
     </section>
   </main>
 
+  <main class="dashboard history-shell" id="history-shell">
+    <section class="panel history-panel">
+      <header class="panel-heading">
+        <div>
+          <span class="section-kicker">本机历史</span>
+          <h2>历史用量</h2>
+        </div>
+        <div class="records-tools">
+          <div class="segmented" id="history-range" aria-label="历史用量区间">
+            <button type="button" data-range="7d">近 7 天</button>
+            <button type="button" data-range="30d" class="active">近 30 天</button>
+            <button type="button" data-range="90d">近 90 天</button>
+            <button type="button" data-range="all">全部</button>
+          </div>
+          <span class="table-note" id="history-note">--</span>
+        </div>
+      </header>
+      <p class="records-note">
+        数字由本机会话转录逐条重算，不需要登录态；与上方计费数据分开统计，不合并。
+        没有时间戳的记录只进总量，不画进按天柱状图。
+      </p>
+      <div class="metric-grid history-kpis" id="history-kpis" aria-label="本机历史用量概览">
+        <article class="metric">
+          <span>请求</span>
+          <strong class="tone-blue" id="history-requests">--</strong>
+          <small id="history-requests-sub">--</small>
+        </article>
+        <article class="metric">
+          <span>总 TOKEN</span>
+          <strong class="tone-violet" id="history-tokens">--</strong>
+          <small id="history-tokens-sub">输入 -- / 输出 --</small>
+        </article>
+        <article class="metric">
+          <span>缓存读 / 写</span>
+          <strong class="tone-cyan" id="history-cache">--</strong>
+          <small id="history-cache-sub">命中 -- / 未命中 --</small>
+        </article>
+        <article class="metric">
+          <span>费用</span>
+          <strong class="tone-amber" id="history-cost">--</strong>
+          <small id="history-cost-sub">平均 -- / 次</small>
+        </article>
+      </div>
+      <div class="chart-wrap" id="history-chart-wrap">
+        <svg id="history-chart" viewBox="0 0 900 240" preserveAspectRatio="xMidYMid meet" role="img" aria-label="本机每日用量堆叠图"></svg>
+        <div class="chart-empty" id="history-empty" hidden>
+          <strong id="history-empty-title">正在读取本机转录…</strong>
+          <span id="history-empty-note">第一次扫描通常只需要一秒。</span>
+        </div>
+      </div>
+      <div class="legend history-legend" id="history-legend"></div>
+    </section>
+  </main>
+
   <main class="dashboard conversations-shell" id="conversations-shell">
     <section class="panel conversations-panel">
       <header class="panel-heading">

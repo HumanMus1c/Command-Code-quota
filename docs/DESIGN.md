@@ -261,6 +261,18 @@
   **绝不可用转录相邻记录的时间差当分母**——拿载体真值对过：**0.62×、3.86×、0.71×**
   （方向都不固定，连下界都不是），同一场对话把 gap 截到 5 秒就从 `1.1` 变 `269.9 tok/s`（×238）。
   这条否证是本轮做的实验，不是推测，见 §9。
+- **D-14 本机历史用量只由转录账本供给，且与计费数据永不合并**：
+  源与 D-13 同一份 `~/.commandcode/projects/**/*.jsonl`，但落**每请求**一行 `usage_ledger`
+  （session id、时间、模型、`tokens_in/out/cache_read/cache_write`、`cost_usd`），回答"哪一天、
+  哪个模型"；`conversation_usage` 仍是每对话合计，两者服务不同问题，**不互相求和**。
+  替换语义同样是整份文件重算后按 session 删除再插入（单事务），失败回滚保留上一版；
+  转录被改写成零调用时，合计与账本一起删除（`test_a_transcript_rewritten_without_calls_drops_its_rows`）。
+  `transcript_scan.ledger_at` 是独立检查点：升级前留下的文件 `ledger_at=0`，下一轮扫描重读一次补账本，
+  不需要用户点「重新计算」；补齐每轮最多 400 个文件，未扫过的优先（第 0 步修掉了"永远只读前 400 个"的饥饿）。
+  日桶按本机时区 `localtime`（与 `daily_stats` 同口径）；`at_ms<=0` 的记录只进总量，API 单列 `unknown`，
+  **不进日桶**。`/api/usage/history` 免登录；返回 `source:"local-transcripts"`，面板把这条来源写在区块说明里。
+  账本**永不自动清理**（`prune()` 只删快照），删掉也能由转录重建，所以它不是权威账本，是缓存。
+  费用沿用转录自带的 `costUsd`，**不引入价格表**（上游 2026-10-14 加过 `pricing.mjs`，次日 `1575655` 已删除）。
 - **D-8 诊断自述按账号隔离且不猜测**：`probe.json` 一类自述写入
   `%LOCALAPPDATA%\CommandCodeQuota\<accountHash>\`，哈希 = `sha256(userId)` 前 12 位。哈希隔离
   **不等于匿名化**（同哈希可跨文件关联，不许在 README 里写成隐私声明）；确认不了当前账号时**不猜、不写、
@@ -1878,3 +1890,81 @@
   （README / MODS-INJECTION / 本节）
 - 本行与上面两个 hash 的补正提交是下一条 `[docs] Backfill this round's hashes...`。
 - 回滚点 `e50bdf8`（本轮改动前的干净树）。
+
+## 17. 扫描上限修复与本机每请求账本（2026-10-21）
+
+### 17.1 动机与基线
+
+- 上游 `antigrative-dashboard`（`main` @ `e14e318`，v0.8.7，2026-10-15）与本仓库没有共同 git 历史；
+  以本仓库首个自有提交（2026-10-11 17:00）为界，上游当时最新是 `af370a0`（14:35），
+  因此"自 fork 以来"取 `af370a0..e14e318` = **40 个提交（33 非合并 + 7 合并）**。逐簇判定后，
+  只有"本地用量账本/回填""用量视图""增量长对话"三簇可移植，且账本的数据源在本机是现成的；
+  宿主发现/CDP/Teamwork/Sidebar/Sidecar、上下文压缩、TPS 质量排除均不可机械移植；
+  上游的 `pricing.mjs` 已于 `1575655` 删除，不照抄。
+- 先做两件不依赖上游宿主适配的事：修掉扫描器的 400 文件饥饿；把同一份转录折成每请求账本，
+  让"哪一天、哪个模型花了多少"不再只能靠计费接口（未登录时它没有答案）。
+
+### 17.2 做了什么（逐条点名）
+
+- **第 0 步：扫描上限**。`scan()` 先枚举全部 `*/*.jsonl`、stat 后把未扫过/大小或 mtime 变了的放进
+  `pending`，再只重读前 `MAX_REREADS_PER_SCAN=400` 个；排序是**从未扫过优先**，其余下一轮继续。
+  旧实现先切片再判断，第 401 个之后的转录永远读不到。新增 405 文件回归：第一次 `400/405`，
+  第二次 `5`，第三次 `0`，三遍后 405 个会话全部入库。
+- **账本**：`usage_ledger`（每请求一行，含 `at_ms/model/tokens_in/tokens_out/cache_read/cache_write/cost_usd`）；
+  `read_transcript()` 返回合计与逐条行，`aggregate_transcript()` 保留为兼容包装。
+  `replace_conversation_usage()` 在单事务内 upsert 合计 + 按 session 删除/重插账本；失败回滚。
+  转录被改写成零调用时 `remove_conversation_usage()` 同时删合计与账本
+  （旧实现会留下旧合计，这是本轮顺手修的正确性缺陷）。
+- **升级补齐**：`transcript_scan` 增加 `ledger_at`（旧库用 `ALTER TABLE` 迁移，默认 0）；
+  未补账本的文件即使 size/mtime 未变也会被重读一次，`ledger_at` 记完；扫描结果带
+  `ledger_backfill_remaining`。读文件失败（OSError）**不标记**，下一轮重试，绝不把读失败当成"没有调用"
+  去删旧数据。
+- **接口**：`GET /api/usage/history?range=7d|30d|90d|all`，免登录；按日、按模型聚合，
+  返回 `source:"local-transcripts"`、`days/models/totals/unknown/bounds/conversations/scanned_at`。
+  `at_ms<=0` 只进 `unknown`，不进日桶；`prune()` 不动账本。
+- **面板**：`#history-shell` 常驻在 `#conversations-shell` 上方（不在 `#dashboard` 的登录态门内），
+  7/30/90/全部、四个读数、按日按模型堆叠柱、可点选图例、币种换算、三态空态；
+  页面每 45 秒静默重取；「重新计算」同时刷新对话表与历史区块。
+- **明确没做**：热力图、周/月切换、24 小时日内图（第 2 步）；自更新器；上下文/压缩/回溯；
+  TPS 质量排除；上游已删除的价格表。
+
+### 17.3 效果验证
+
+- **单测**：`python -m unittest discover -s tests` ⇒ **Ran 330 tests ... OK**（44.5 s）。
+  新增 `tests/test_usage_history.py` 15 条：逐条合计对账、幂等替换、按日/模型过滤、无时间戳分离、
+  `prune` 不清账本、截断删行、升级补账本、免登录服务/路由；405 文件回归在 `test_conversations`。
+  `node --check app/web/app.js` 通过。
+- **隔离实例（demo，临时数据目录 + 临时转录 + 端口 18937）**：合成 12 个对话 / 72 次调用 / 1 条无时间戳；
+  页面读数 `72`、`130.0K`、`$1.71`、`10 天有记录`、`另有 1 条无时间戳`；20 根堆叠柱（2 模型 × 10 天）；
+  图例两条；切到近 7 天变为 8 天/16 柱；点掉一个模型后柱数 16→8、aria 文案同步；
+  切人民币后 `$1.71 → ¥12.31`。
+- **未登录路径（临时 `USERPROFILE`/`HOME`/`APPDATA`，不读宿主真实凭据）**：
+  `configured=false`、`#dashboard` 隐藏、引导页显示、历史区块仍可见并出数；币种切换仍能重绘。
+  ⚠ 第一次隔离实例没有改 `USERPROFILE`，`detect_source()` 读到了宿主的真实 API Key（`configured=true`）；
+  已立刻停掉该实例，随后用 `--demo` 与临时 home 两种方式重跑。这是本轮的验证边界，不是产品行为改动。
+- **打包**：onefile exe（12.4 MB，`12973983` bytes），`--selftest` 报 `widget=22 ok=True`，
+  冻结服务 `pid=16596 frozen=True port=4479`，插件安装三件套、自重启（16596 → 32488）、面板 smoke
+  （窗口 3.99 s / 页面 5.23 s）全部通过。SHA-256（Secure Hash Algorithm 256-bit）：
+  `FF888E1C6DA9C6F62338888B2356B1A0B8002E0878AA1B1F7F970B3DF0562FCD`。
+- **未做（诚实标注）**：内嵌浏览器视口为 0×0（`visibilityState=hidden`），截图与几何量取不可用；
+  本轮只断言了 DOM 值、柱数、图例与空态，**没有**据此声称视觉布局已验收——真实面板的截图由用户确认。
+  18927 上正在运行的旧服务未被重启；新路由与新区块要等它重启/换 exe 后才可见。
+
+### 17.4 本轮总结
+
+- **上限应该约束"工作量"，不是"枚举范围"**：先切片再过滤会让第 401 个文件永远轮不到；
+  把 400 从"只看前 400 个"改成"每轮最多重读 400 个"，再用"未扫描优先"排序，才既有界又不饥饿。
+- **两类"没有数据"必须分开**：文件读失败不能当成"没有调用"（否则删掉旧合计）；无时间戳不是 0，
+  只进总量不进日桶；升级前无账本不是"没有历史"，用 `ledger_at` 补一次。
+- **同一份转录、两个问题、两张表**：`conversation_usage` 回答"哪个对话"，`usage_ledger` 回答"哪一天/哪个模型"；
+  两者都不进计费表，接口带 `source`，面板写明"不合并"——这是本轮最容易被后来者破坏的约束。
+- **验证隔离要说清楚**：临时数据目录不等于隔离凭据；`detect_source()` 仍会读宿主真实配置。
+  以后起隔离实例，必须同时改 `USERPROFILE`/`HOME` 或走 `--demo`。
+
+### 17.5 commit
+
+- `[fix] Limit transcript re-reads instead of starving file 401`（第 0 步 + 405 文件回归）
+- `[feat] Record per-request usage from local transcripts`（schema/扫描/Store/API + 15 条测试）
+- `[feat] Show local usage history in the panel`（区块/图表/图例 + 面板契约测试 + README/DESIGN）
+- 本节的三个 hash 与验证产物由下一轮 `[docs] Backfill this round's hashes...` 回填。
+- 回滚点 `afbc48d`（本轮改动前的干净树）；本地检查点 tag `checkpoint-before-local-ledger-20261021`。
