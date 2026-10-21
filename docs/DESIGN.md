@@ -1942,10 +1942,10 @@
   `configured=false`、`#dashboard` 隐藏、引导页显示、历史区块仍可见并出数；币种切换仍能重绘。
   ⚠ 第一次隔离实例没有改 `USERPROFILE`，`detect_source()` 读到了宿主的真实 API Key（`configured=true`）；
   已立刻停掉该实例，随后用 `--demo` 与临时 home 两种方式重跑。这是本轮的验证边界，不是产品行为改动。
-- **打包**：onefile exe（12.4 MB，`12973983` bytes），`--selftest` 报 `widget=22 ok=True`，
-  冻结服务 `pid=16596 frozen=True port=4479`，插件安装三件套、自重启（16596 → 32488）、面板 smoke
-  （窗口 3.99 s / 页面 5.23 s）全部通过。SHA-256（Secure Hash Algorithm 256-bit）：
-  `FF888E1C6DA9C6F62338888B2356B1A0B8002E0878AA1B1F7F970B3DF0562FCD`。
+- **打包**：onefile exe（12.4 MB，`12973174` bytes），`--selftest` 报 `widget=22 ok=True`，
+  冻结服务 `pid=28248 frozen=True port=2705`，插件安装三件套、自重启（28248 → 43500）、面板 smoke
+  （窗口 3.39 s / 页面 4.75 s）全部通过。SHA-256（Secure Hash Algorithm 256-bit）：
+  `C0998A41B520CA4EEBCAC29ED9A7D39214471DA26947F104747CC9E0797827C3`。
 - **未做（诚实标注）**：内嵌浏览器视口为 0×0（`visibilityState=hidden`），截图与几何量取不可用；
   本轮只断言了 DOM 值、柱数、图例与空态，**没有**据此声称视觉布局已验收——真实面板的截图由用户确认。
   18927 上正在运行的旧服务未被重启；新路由与新区块要等它重启/换 exe 后才可见。
@@ -1963,8 +1963,11 @@
 
 ### 17.5 commit
 
-- `[fix] Limit transcript re-reads instead of starving file 401`（第 0 步 + 405 文件回归）
-- `[feat] Record per-request usage from local transcripts`（schema/扫描/Store/API + 15 条测试）
-- `[feat] Show local usage history in the panel`（区块/图表/图例 + 面板契约测试 + README/DESIGN）
-- 本节的三个 hash 与验证产物由下一轮 `[docs] Backfill this round's hashes...` 回填。
+- `bff6d4b` `[fix] Limit transcript re-reads instead of starving file 401`
+  （第 0 步 + 405 文件回归）
+- `88c85d2` `[feat] Record per-request usage from local transcripts`
+  （schema/扫描/Store/API + 15 条测试）
+- `f611c15` `[feat] Show local usage history in the panel`
+  （区块/图表/图例 + 面板契约测试 + README/DESIGN）
+- 本行与上面三个 hash 的补正提交是下一条 `[docs] Backfill this round's hashes...`。
 - 回滚点 `afbc48d`（本轮改动前的干净树）；本地检查点 tag `checkpoint-before-local-ledger-20261021`。
