@@ -176,8 +176,8 @@ that process lives.
 
 ## Credential lookup
 
-Command Code Quota uses either a signed-in Chrome session or an API key. For a browser
-session, the key is never handled manually. For API-key mode, it checks:
+Command Code Quota reads a **local API key first** and only falls back to an optional
+browser session for account-level detail. It checks:
 
 1. `COMMAND_CODE_API_KEY`
 2. `COMMANDCODE_API_KEY`
@@ -191,8 +191,9 @@ session, the key is never handled manually. For API-key mode, it checks:
 Step 5 only reads providers that actually point at Command Code, so keys that
 belong to other vendors in the same database are never used.
 
-If no key or browser session is available, the interface asks for an API key.
-It is validated before being saved. The key is never returned to the browser.
+The panel tries this local key at startup before touching a browser session. If no key
+or saved session exists, the connect screen asks for an API key. It is validated before
+being saved and is never returned to the browser.
 
 ### Staying signed in
 
@@ -213,20 +214,25 @@ now:
 
 Run the settings drawer's **自动检测** button to re-scan for a key.
 
-### API key plus browser session
+### API key plus optional browser session
 
-Command Code only exposes per-request usage records to a signed-in browser, so
-the two credentials cover different things:
+The two credentials no longer have equal weight:
 
 - The **API key** drives quota, credits, plan, and summary numbers. It does not
   expire the way a browser session does, so the dashboard always has live data.
-- The **browser session** powers per-request records, per-model breakdown,
-  cache hit rate, and the wider local ranges.
+  The per-conversation table and the local history are computed from this
+  machine's transcripts and need no credential at all.
+- The **browser session is optional**. Command Code exposes account-level
+  per-request records and aggregate buckets only to a signed-in browser; the
+  API key cannot read them (`usage-records-requires-browser-session`). Keep it
+  only if you want that account-wide detail (the records table, durations,
+  status, upstream cache costs). The local history already covers
+  day/model/cache/cost for this machine.
 
-When a key is available it stays the primary credential and the captured
-browser session is attached alongside it for the detail endpoints. If the
-browser session is missing, the dashboard still shows live quota and adds a
-note with a **登录 Chrome** button.
+The browser entry lives in **设置 → 浏览器会话（可选）**. It is no longer a
+dashboard banner. If the session is missing, quota, conversations and local
+history keep working; only the account-level records table is incomplete, and
+its note says so.
 
 ## Data
 

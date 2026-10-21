@@ -414,6 +414,32 @@ class PanelWindowTests(unittest.TestCase):
         self.assertIn('"local-transcripts"', server)
         self.assertIn("不合并", (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8"))
 
+    def test_the_onboarding_leads_with_local_credentials(self) -> None:
+        # The panel already reads ~/.commandcode/auth.json before anything else. Leading
+        # with "sign in to Chrome" made the optional detail path look mandatory.
+        html = (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("启动时会先检测本机已有的 Command Code 凭据", html)
+        self.assertIn("浏览器会话是可选的", html)
+        self.assertNotIn("推荐直接登录 Command Code", html)
+        self.assertLess(
+            html.index('id="connect-button"'),
+            html.index('id="chrome-login-button"'),
+            "the API-key path must come before the optional browser session",
+        )
+
+    def test_the_browser_session_is_demoted_to_a_settings_option(self) -> None:
+        html = (REPO / "app" / "web" / "index.html").read_text(encoding="utf-8")
+        script = (REPO / "app" / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn('id="browser-session-badge"', html)
+        self.assertIn('id="settings-chrome-login"', html)
+        self.assertIn("只影响账户级逐请求明细", html)
+        self.assertIn("逐条记录依赖可选的浏览器会话", html)
+        # The dashboard must not nag on every load; the entry point is the settings
+        # section, and the records note explains what is missing when it matters.
+        self.assertNotIn("模型明细、缓存命中与逐条记录需要", script)
+        self.assertNotIn('action: "chrome-login"', script)
+        self.assertIn("renderBrowserSessionBadge", script)
+
     def test_the_panel_window_is_not_debuggable(self) -> None:
         # A debugging port or --remote-allow-origins hands the window to any local
         # process; the panel only reads data. Judge the code, not the help block that

@@ -73,6 +73,7 @@ function bindEvents() {
   $("connect-button").addEventListener("click", connectFromOnboarding);
   $("detect-button").addEventListener("click", detectCredential);
   $("chrome-login-button").addEventListener("click", openChromeLogin);
+  $("settings-chrome-login").addEventListener("click", openChromeLogin);
   $("detect-key-button").addEventListener("click", detectCredential);
   $("save-key-button").addEventListener("click", saveKeyFromSettings);
   $("clear-key-button").addEventListener("click", clearCredential);
@@ -269,6 +270,7 @@ function handleState(state) {
 
   renderSettings(state.settings || {});
   renderConnectionBadge(configured);
+  renderBrowserSessionBadge();
   if (!configured) {
     setLiveState("unconfigured", "未连接");
     return;
@@ -817,7 +819,7 @@ async function connectFromOnboarding() {  const key = $("api-key").value.trim();
   const remember = $("remember-key").checked;
   const button = $("connect-button");
   if (!key) {
-    showToast("请先输入 Command Code API Key，或使用 Chrome 登录。", "warning");
+    showToast("请先填写 API Key，或先在设置里开启可选的浏览器会话。", "warning");
     $("api-key").focus();
     return;
   }
@@ -845,7 +847,7 @@ async function detectCredential() {
   try {
     const state = await api("/api/credentials/detect", { method: "POST", body: "{}" });
     handleState(state);
-    showToast("已检测到可用登录态");
+    showToast("已检测到可用本机凭据");
   } catch (error) {
     showToast(error.message, "error");
   } finally {
@@ -856,8 +858,13 @@ async function detectCredential() {
 async function openChromeLogin() {
   try {
     await api("/api/open-login", { method: "POST", body: "{}" });
-    $("connect-note").textContent = "已在专用 Chrome 窗口打开登录页，登录后会自动同步。";
-    showToast("已打开 Command Code 登录页");
+    $("connect-note").textContent =
+      "已打开浏览器登录页；它只用于账户级逐请求明细，完成后刷新面板即可。";
+    const badge = $("browser-session-badge");
+    if (badge) {
+      badge.textContent = "等待登录";
+    }
+    showToast("已打开浏览器登录页（可选）");
   } catch (error) {
     showToast(error.message, "error");
   }
@@ -1469,14 +1476,6 @@ function renderAlerts(meta, alerts) {
   if (meta.usage_error && !meta.last_error) {
     items.unshift({ level: "warning", message: `使用记录同步失败：${meta.usage_error}` });
   }
-  if (meta.browser_session_active === false) {
-    items.push({
-      level: "info",
-      message:
-        "额度已实时同步；模型明细、缓存命中与逐条记录需要在本机 Chrome 登录 Command Code 后自动补齐。",
-      action: "chrome-login",
-    });
-  }
   if (!items.length) {
     stack.hidden = true;
     stack.replaceChildren();
@@ -1491,14 +1490,6 @@ function renderAlerts(meta, alerts) {
       const text = document.createElement("span");
       text.textContent = item.message || "";
       node.append(text);
-      if (item.action === "chrome-login") {
-        const action = document.createElement("button");
-        action.type = "button";
-        action.className = "alert-action";
-        action.textContent = "登录 Chrome";
-        action.addEventListener("click", openChromeLogin);
-        node.append(action);
-      }
       return node;
     })
   );
@@ -1647,6 +1638,14 @@ function renderConnectionBadge(configured) {
   badge.textContent = configured ? "已连接" : "未连接";
 }
 
+function renderBrowserSessionBadge() {
+  const badge = $("browser-session-badge");
+  if (!badge) {
+    return;
+  }
+  badge.textContent = app.state?.meta?.browser_session_active ? "已连接" : "未连接（可选）";
+}
+
 function updateCountdowns() {
   const now = nowMs();
   document.querySelectorAll("[data-reset-at]").forEach((node) => {
@@ -1702,6 +1701,7 @@ const SERVICE_POLL_VISIBLE_MS = 15000;
 const SERVICE_POLL_HIDDEN_MS = 60000;
 
 function openSettings() {
+  renderBrowserSessionBadge();
   $("drawer-backdrop").hidden = false;
   $("settings-drawer").classList.add("open");
   $("settings-drawer").setAttribute("aria-hidden", "false");

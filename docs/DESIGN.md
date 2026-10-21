@@ -1971,3 +1971,63 @@
   （区块/图表/图例 + 面板契约测试 + README/DESIGN）
 - 本行与上面三个 hash 的补正提交是下一条 `[docs] Backfill this round's hashes...`。
 - 回滚点 `afbc48d`（本轮改动前的干净树）；本地检查点 tag `checkpoint-before-local-ledger-20261021`。
+
+## 18. 浏览器登录从"推荐"降级为"可选明细"（2026-10-21）
+
+### 18.1 背景
+
+- 本机 `~/.commandcode/auth.json` 里的 API Key 一直是**第一凭据**：启动时 `detect_source()` 先读它，
+  `detect_credentials()` 也是先扫本地 Key、扫不到才尝试浏览器会话。当前运行实例的实际来源是
+  `C:\Users\SilverT1ger\.commandcode\auth.json`（`credential_mode=api_key`）。
+- 但引导页仍写着"推荐直接登录 Command Code"，并把「打开 Chrome 登录」放在主按钮位；仪表盘在
+  `browser_session_active=false` 时每次加载都推一条"模型明细、缓存命中与逐条记录需要登录 Chrome"的提示。
+  浏览器路径本只服务**账户级逐请求明细**，被摆成了主路径。
+- 第 17 轮的本机账本已经覆盖按天/模型/缓存/费用；浏览器会话剩下的独特价值只有账户级逐请求明细
+  （含耗时、状态、上游缓存费用）与账户级聚合桶。引导必须说清楚这条边界。
+
+### 18.2 做了什么
+
+- **引导页**：标题从「使用 Chrome 登录」改为「连接 Command Code」；文案改为"启动时先检测本机已有的
+  `auth.json` / `config.json` / CC Switch 凭据，额度、本机历史与对话用量都不依赖浏览器登录"；
+  按钮顺序改为 **验证并连接（API Key，主）/ 检测本机凭据 / 浏览器会话（可选）**；
+  「检测登录态」改名为「检测本机凭据」（实现本来就先扫本地 Key）。
+- **设置抽屉**：新增「浏览器会话（可选）」小节，带 `browser-session-badge`（已连接 / 未连接（可选））
+  与「打开 Chrome 登录」按钮；说明写"只影响账户级逐请求明细；额度、本机历史与对话用量不依赖它"。
+- **仪表盘**：删除 `browser_session_active=false` 的常驻提示与其 `chrome-login` 动作分支，
+  不再每次加载都劝登录；只保留「使用记录」表下方的说明"逐条记录依赖可选的浏览器会话"。
+- **文案**：`openChromeLogin`、检测成功的 toast、空 Key 的提示同步改成"可选/账户级明细"口径；
+  README 的 Credential lookup 与 API key plus optional browser session 两节重写。
+- **没做**：没有改服务端凭据选择逻辑，没有删除 `chrome_mode.py`、`browser-session.bin`、
+  `fetch_usage_records/charts`、明细表或聚合桶；浏览器路径仍在，只是入口降级。
+- **为什么不能直接读宿主登录态**：本地 `auth.json` 是 API Key，不是网页 Cookie；宿主网页会话在
+  Electron 的 Chromium 配置里（加密且运行时占用），读取越过 N-2 的"不碰宿主安装/配置"边界。
+  专用 Chrome 配置仍是显式、可选、DPAPI 加密保存的路径。
+
+### 18.3 效果验证
+
+- **单测**：`python -m unittest discover -s tests` ⇒ **Ran 332 tests ... OK**（43.1 s）；
+  `node --check app/web/app.js` 通过。新增两条静态契约：引导页本地优先且 API Key 在浏览器按钮之前；
+  设置里存在可选的浏览器会话小节，仪表盘不再出现旧提示。
+- **真实面板（源码版 18927，只读 DOM 检查）**：`configured=true`；`#alert-stack` 不再有浏览器提示；
+  引导页 `hasLocalFirst=true / hasOptional=true / hasOldRec=false / connectBeforeChrome=true`；
+  设置徽标「未连接（可选）」；记录表说明含"逐条记录依赖可选的浏览器会话"；历史区块仍可见。
+- **打包**：onefile exe（12.4 MB，`12974140` bytes），`--selftest` 报 `widget=22 ok=True`，
+  冻结服务 `pid=14052 frozen=True port=11232`，自重启（14052 → 12312）、插件安装、面板 smoke
+  （窗口 3.57 s / 页面 4.81 s）全部通过。SHA-256（Secure Hash Algorithm 256-bit）：
+  `DB6E2DF489CA8F97BD454B959B536707F3239BAD3FE8E427927E79AEE6915960`。
+- **未做（诚实标注）**：内嵌浏览器视口仍为 0×0，未做截图/几何量取；视觉排版由用户最终确认。
+
+### 18.4 本轮总结
+
+- **"推荐"是会过期的**：当本地 Key、本机账本已经覆盖主路径后，旧的推荐文案变成了误导。入口的优先级
+  必须随能力边界更新，而不是一劳永逸。
+- **保留能力 ≠ 保留主位**：浏览器会话仍有独特价值（账户级逐请求明细），所以代码不删；把它移到
+  设置里的可选小节、把"缺什么"写在明细表旁边，比在仪表盘顶部反复劝登录更准确。
+- **同一句说明要写清边界**：本机历史是"这台机器"的转录；浏览器明细是"账户级"的上游记录。
+  两者不是一个池，不能互相替代，也不能相加。
+
+### 18.5 commit
+
+- `[feat] Demote the optional browser login out of the main path`（引导/设置/记录表/删除常驻提示 + 测试 + README/本节）
+- 本条 hash 由下一轮 `[docs] Backfill this round's hashes...` 回填。
+- 回滚点 `dac2b7b`（本轮改动前的干净树）。

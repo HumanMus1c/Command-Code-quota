@@ -100,8 +100,8 @@
       </div>
       <h1>把 Command Code GOAT 的额度放在眼前。</h1>
       <p>
-        连接 Command Code 账户后，5 小时、周和月额度会持续刷新。
-        快照仅保存在本机，API Key 在 Windows 上使用 DPAPI 加密。
+        本机检测到凭据后，5 小时、周和月额度会持续刷新。
+        快照与历史只保存在本机，API Key 在 Windows 上使用 DPAPI 加密。
       </p>
       <div class="feature-row">
         <div>
@@ -123,7 +123,7 @@
       <div class="panel-heading">
         <div>
           <span class="section-kicker">连接账户</span>
-          <h2>使用 Chrome 登录</h2>
+          <h2>连接 Command Code</h2>
         </div>
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <circle cx="7.5" cy="15.5" r="4.5"/>
@@ -131,9 +131,13 @@
         </svg>
       </div>
       <p class="form-note connect-intro">
-        推荐直接登录 Command Code，无需复制 API Key。也可以使用下面的 API Key 方式连接。
+        启动时会先检测本机已有的 Command Code 凭据（auth.json、config.json 或 CC Switch）；
+        检测到就直接连接，不需要复制 Key。额度、本机历史与对话用量都不依赖浏览器登录。
       </p>
-      <label class="field-label" for="api-key">API Key（可选）</label>
+      <p class="form-note connect-intro">
+        浏览器会话是可选的，只用于账户级逐请求明细；连接后可在「设置 → 浏览器会话」里开启。
+      </p>
+      <label class="field-label" for="api-key">API Key</label>
       <div class="key-field">
         <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="cc-...">
         <button class="text-button" id="toggle-key" type="button">显示</button>
@@ -143,12 +147,12 @@
         <span>在这台电脑上记住并加密保存</span>
       </label>
       <div class="form-actions">
-        <button class="button primary" id="chrome-login-button" type="button">打开 Chrome 登录</button>
-        <button class="button secondary" id="connect-button" type="button">验证并连接</button>
-        <button class="button secondary" id="detect-button" type="button">检测登录态</button>
+        <button class="button primary" id="connect-button" type="button">验证并连接</button>
+        <button class="button secondary" id="detect-button" type="button">检测本机凭据</button>
+        <button class="button secondary" id="chrome-login-button" type="button">浏览器会话（可选）</button>
       </div>
       <p class="form-note" id="connect-note">
-        Chrome 登录态仅在本机内存中使用；API Key 只发送到 commandcode.ai 官方接口。
+        API Key 只发送到 commandcode.ai 官方接口；浏览器会话仅用于账户级逐请求明细。
       </p>
     </section>
   </main>
@@ -391,6 +395,7 @@
       </header>
       <p class="records-note">
         上游只提供最近 100 条明细，此表为本地已同步的样本；上方汇总指标来自上游聚合，覆盖更完整。
+        逐条记录依赖可选的浏览器会话；额度、本机历史与对话用量不依赖它。
       </p>
       <div class="table-wrap">
         <table class="records-table">
@@ -525,7 +530,7 @@
         <div class="settings-title">
           <div>
             <h3>Command Code</h3>
-            <p>重新验证或更换 API Key</p>
+            <p>优先使用本机凭据；也可重新验证或更换 API Key</p>
           </div>
           <span class="connection-badge" id="settings-connection">--</span>
         </div>
@@ -538,6 +543,19 @@
           <button class="button primary" id="save-key-button" type="button">验证并保存</button>
           <button class="button secondary" id="detect-key-button" type="button">自动检测</button>
           <button class="button danger-text" id="clear-key-button" type="button">清除</button>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <div class="settings-title">
+          <div>
+            <h3>浏览器会话（可选）</h3>
+            <p>只影响账户级逐请求明细；额度、本机历史与对话用量不依赖它</p>
+          </div>
+          <span class="connection-badge" id="browser-session-badge">--</span>
+        </div>
+        <div class="form-actions compact">
+          <button class="button secondary" id="settings-chrome-login" type="button">打开 Chrome 登录</button>
         </div>
       </section>
 
