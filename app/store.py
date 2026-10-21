@@ -242,14 +242,39 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS idx_conversation_last
                     ON conversation_usage(last_ms DESC);
+                /* Per-request rows folded out of the same transcripts. A separate table
+                   on purpose: the billing records and the carrier's live rows already
+                   describe the same calls under their own identities, and a ledger that
+                   an aggregate summed would double-count. Stores only numbers, the
+                   session id and the model - never a prompt or a reply (D-5). Replace
+                   semantics are per session, matching conversation_usage. */
+                CREATE TABLE IF NOT EXISTS usage_ledger (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id TEXT NOT NULL,
+                    at_ms INTEGER NOT NULL DEFAULT 0,
+                    model TEXT NOT NULL DEFAULT '',
+                    tokens_in INTEGER NOT NULL DEFAULT 0,
+                    tokens_out INTEGER NOT NULL DEFAULT 0,
+                    cache_read INTEGER NOT NULL DEFAULT 0,
+                    cache_write INTEGER NOT NULL DEFAULT 0,
+                    cost_usd REAL NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_ledger_at
+                    ON usage_ledger(at_ms);
+                CREATE INDEX IF NOT EXISTS idx_ledger_session
+                    ON usage_ledger(session_id);
                 /* Which transcripts were already folded in, so a rescan costs one stat()
-                   per conversation instead of one re-read of every megabyte. */
+                   per conversation instead of one re-read of every megabyte. `ledger_at`
+                   is a separate checkpoint: a database upgraded from before the ledger
+                   has rows here but zero there, and the next scan re-reads those files
+                   once to backfill. */
                 CREATE TABLE IF NOT EXISTS transcript_scan (
                     path TEXT PRIMARY KEY,
                     size INTEGER NOT NULL,
                     mtime_ms INTEGER NOT NULL,
                     session_id TEXT NOT NULL DEFAULT '',
-                    scanned_at INTEGER NOT NULL
+                    scanned_at INTEGER NOT NULL,
+                    ledger_at INTEGER NOT NULL DEFAULT 0
                 );
                 """
             )
@@ -265,6 +290,15 @@ class Store:
             self._conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_usage_session ON usage_records(session_id, created_ms)"
             )
+            scan_columns = {
+                row["name"] for row in self._conn.execute("PRAGMA table_info(transcript_scan)")
+            }
+            if "ledger_at" not in scan_columns:
+                # A database from before the ledger keeps its conversation totals; the
+                # zero checkpoint makes the next scan re-read each file once.
+                self._conn.execute(
+                    "ALTER TABLE transcript_scan ADD COLUMN ledger_at INTEGER NOT NULL DEFAULT 0"
+                )
             for key, value in DEFAULT_SETTINGS.items():
                 self._conn.execute(
                     "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
@@ -364,7 +398,7 @@ class Store:
                 microsecond=0,
             )
             return int(start.timestamp() * 1000)
-        days = {"7d": 7, "30d": 30}.get(range_key, 1)
+        days = {"7d": 7, "30d": 30, "90d": 90}.get(range_key, 1)
         return int((time.time() - days * 86400) * 1000)
 
     def usage_totals(self, range_key: str = "today") -> dict[str, Any]:
@@ -862,58 +896,124 @@ class Store:
     # 按对话的用量（由转录重算）
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _conversation_row_values(row: dict[str, Any], now_ms: int) -> tuple[Any, ...] | None:
+        session_id = str(row.get("session_id") or "").strip()
+        if not session_id:
+            return None
+        return (
+            session_id,
+            str(row.get("project_slug") or "")[:120],
+            str(row.get("model") or "")[:120],
+            int(row.get("models") or 0),
+            int(row.get("requests") or 0),
+            int(row.get("tokens_in") or 0),
+            int(row.get("tokens_out") or 0),
+            int(row.get("cache_read") or 0),
+            int(row.get("cache_write") or 0),
+            float(row.get("cost_usd") or 0.0),
+            int(row.get("first_ms") or 0),
+            int(row.get("last_ms") or 0),
+            int(row.get("busy_ms") or 0),
+            int(row.get("transcript_bytes") or 0),
+            now_ms,
+        )
+
+    def _write_conversation_usage(self, row: dict[str, Any], now_ms: int) -> bool:
+        values = self._conversation_row_values(row, now_ms)
+        if values is None:
+            return False
+        self._conn.execute(
+            """
+            INSERT INTO conversation_usage (
+                session_id, project_slug, model, models, requests,
+                tokens_in, tokens_out, cache_read, cache_write, cost_usd,
+                first_ms, last_ms, busy_ms, transcript_bytes, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                project_slug = excluded.project_slug,
+                model = excluded.model,
+                models = excluded.models,
+                requests = excluded.requests,
+                tokens_in = excluded.tokens_in,
+                tokens_out = excluded.tokens_out,
+                cache_read = excluded.cache_read,
+                cache_write = excluded.cache_write,
+                cost_usd = excluded.cost_usd,
+                first_ms = excluded.first_ms,
+                last_ms = excluded.last_ms,
+                busy_ms = excluded.busy_ms,
+                transcript_bytes = excluded.transcript_bytes,
+                updated_at = excluded.updated_at
+            """,
+            values,
+        )
+        return True
+
     def upsert_conversation_usage(self, row: dict[str, Any]) -> None:
         """One conversation's totals, replaced wholesale from its own transcript.
 
         The aggregate is recomputed rather than accumulated, so a rescan of a file that
         shrank or was rewritten cannot leave stale tokens behind.
         """
+        now_ms = int(time.time() * 1000)
+        with self._lock:
+            if self._write_conversation_usage(row, now_ms):
+                self._conn.commit()
+
+    def replace_conversation_usage(
+        self, row: dict[str, Any], ledger_rows: list[dict[str, Any]] | None
+    ) -> None:
+        """Totals and per-request rows for one conversation, replaced in one transaction.
+
+        A file that grew is folded again from byte zero, so the delete is what makes the
+        ledger idempotent. A failure rolls back both halves: the previous revision stays
+        readable rather than leaving a conversation whose totals and rows disagree.
+        """
         session_id = str(row.get("session_id") or "").strip()
         if not session_id:
             return
+        values = [
+            (
+                session_id,
+                max(0, int(item.get("at_ms") or 0)),
+                str(item.get("model") or "")[:120],
+                max(0, int(item.get("tokens_in") or 0)),
+                max(0, int(item.get("tokens_out") or 0)),
+                max(0, int(item.get("cache_read") or 0)),
+                max(0, int(item.get("cache_write") or 0)),
+                round(max(0.0, float(item.get("cost_usd") or 0.0)), 6),
+            )
+            for item in (ledger_rows or [])
+        ]
         now_ms = int(time.time() * 1000)
         with self._lock:
-            self._conn.execute(
-                """
-                INSERT INTO conversation_usage (
-                    session_id, project_slug, model, models, requests,
-                    tokens_in, tokens_out, cache_read, cache_write, cost_usd,
-                    first_ms, last_ms, busy_ms, transcript_bytes, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(session_id) DO UPDATE SET
-                    project_slug = excluded.project_slug,
-                    model = excluded.model,
-                    models = excluded.models,
-                    requests = excluded.requests,
-                    tokens_in = excluded.tokens_in,
-                    tokens_out = excluded.tokens_out,
-                    cache_read = excluded.cache_read,
-                    cache_write = excluded.cache_write,
-                    cost_usd = excluded.cost_usd,
-                    first_ms = excluded.first_ms,
-                    last_ms = excluded.last_ms,
-                    busy_ms = excluded.busy_ms,
-                    transcript_bytes = excluded.transcript_bytes,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    session_id,
-                    str(row.get("project_slug") or "")[:120],
-                    str(row.get("model") or "")[:120],
-                    int(row.get("models") or 0),
-                    int(row.get("requests") or 0),
-                    int(row.get("tokens_in") or 0),
-                    int(row.get("tokens_out") or 0),
-                    int(row.get("cache_read") or 0),
-                    int(row.get("cache_write") or 0),
-                    float(row.get("cost_usd") or 0.0),
-                    int(row.get("first_ms") or 0),
-                    int(row.get("last_ms") or 0),
-                    int(row.get("busy_ms") or 0),
-                    int(row.get("transcript_bytes") or 0),
-                    now_ms,
-                ),
-            )
+            try:
+                self._write_conversation_usage(row, now_ms)
+                self._conn.execute("DELETE FROM usage_ledger WHERE session_id = ?", (session_id,))
+                if values:
+                    self._conn.executemany(
+                        """
+                        INSERT INTO usage_ledger (
+                            session_id, at_ms, model, tokens_in, tokens_out,
+                            cache_read, cache_write, cost_usd
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        values,
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def remove_conversation_usage(self, session_id: str) -> None:
+        """Drop a conversation whose transcript no longer holds any calls."""
+        clean = str(session_id or "").strip()
+        if not clean:
+            return
+        with self._lock:
+            self._conn.execute("DELETE FROM conversation_usage WHERE session_id = ?", (clean,))
+            self._conn.execute("DELETE FROM usage_ledger WHERE session_id = ?", (clean,))
             self._conn.commit()
 
     def conversation_usage_list(
@@ -994,6 +1094,132 @@ class Store:
             "scanned_at": int(row["scanned_at"] or 0),
         }
 
+    def usage_ledger_summary(self, *, since_ms: int | None = None) -> dict[str, Any]:
+        """Per-day, per-model totals folded out of the transcript ledger.
+
+        Undated rows (``at_ms <= 0``) cannot be placed on a day. They are reported
+        separately and never folded into ``totals``, so a day chart cannot silently
+        claim them.
+        """
+        where = ["at_ms > 0"]
+        params: list[Any] = []
+        if since_ms:
+            where.append("at_ms >= ?")
+            params.append(int(since_ms))
+        clause = " AND ".join(where)
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT strftime('%Y-%m-%d', at_ms / 1000, 'unixepoch', 'localtime') AS day,
+                       model,
+                       COUNT(*) AS requests,
+                       COALESCE(SUM(tokens_in), 0) AS tokens_in,
+                       COALESCE(SUM(tokens_out), 0) AS tokens_out,
+                       COALESCE(SUM(cache_read), 0) AS cache_read,
+                       COALESCE(SUM(cache_write), 0) AS cache_write,
+                       COALESCE(SUM(cost_usd), 0) AS cost_usd
+                FROM usage_ledger
+                WHERE {clause}
+                GROUP BY day, model
+                ORDER BY day ASC, model ASC
+                """,
+                tuple(params),
+            ).fetchall()
+            totals_row = self._conn.execute(
+                f"""
+                SELECT COUNT(*) AS requests,
+                       COALESCE(SUM(tokens_in), 0) AS tokens_in,
+                       COALESCE(SUM(tokens_out), 0) AS tokens_out,
+                       COALESCE(SUM(cache_read), 0) AS cache_read,
+                       COALESCE(SUM(cache_write), 0) AS cache_write,
+                       COALESCE(SUM(cost_usd), 0) AS cost_usd
+                FROM usage_ledger WHERE {clause}
+                """,
+                tuple(params),
+            ).fetchone()
+            unknown_row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS requests,
+                       COALESCE(SUM(tokens_in), 0) AS tokens_in,
+                       COALESCE(SUM(tokens_out), 0) AS tokens_out
+                FROM usage_ledger WHERE at_ms <= 0
+                """
+            ).fetchone()
+            bounds_row = self._conn.execute(
+                "SELECT MIN(at_ms) AS first_ms, MAX(at_ms) AS last_ms "
+                "FROM usage_ledger WHERE at_ms > 0"
+            ).fetchone()
+
+        days: dict[str, dict[str, Any]] = {}
+        model_totals: dict[str, int] = {}
+        for row in rows:
+            day = str(row["day"] or "")
+            if not day:
+                continue
+            model = str(row["model"] or "")
+            tokens_in = int(row["tokens_in"] or 0)
+            tokens_out = int(row["tokens_out"] or 0)
+            bucket = {
+                "requests": int(row["requests"] or 0),
+                "tokens_in": tokens_in,
+                "tokens_out": tokens_out,
+                "cache_read": int(row["cache_read"] or 0),
+                "cache_write": int(row["cache_write"] or 0),
+                "total": tokens_in + tokens_out,
+                "cost": round(float(row["cost_usd"] or 0.0), 6),
+            }
+            entry = days.setdefault(
+                day,
+                {
+                    "day": day,
+                    "models": {},
+                    "requests": 0,
+                    "tokens_in": 0,
+                    "tokens_out": 0,
+                    "cache_read": 0,
+                    "cache_write": 0,
+                    "total": 0,
+                    "cost": 0.0,
+                },
+            )
+            entry["models"][model] = bucket
+            entry["requests"] += bucket["requests"]
+            entry["tokens_in"] += bucket["tokens_in"]
+            entry["tokens_out"] += bucket["tokens_out"]
+            entry["cache_read"] += bucket["cache_read"]
+            entry["cache_write"] += bucket["cache_write"]
+            entry["total"] += bucket["total"]
+            entry["cost"] = round(entry["cost"] + bucket["cost"], 6)
+            model_totals[model] = model_totals.get(model, 0) + bucket["total"]
+
+        tokens_in = int(totals_row["tokens_in"] or 0) if totals_row else 0
+        tokens_out = int(totals_row["tokens_out"] or 0) if totals_row else 0
+        return {
+            "models": sorted(model_totals, key=lambda name: (-model_totals[name], name)),
+            "days": list(days.values()),
+            "totals": {
+                "requests": int(totals_row["requests"] or 0) if totals_row else 0,
+                "tokens_in": tokens_in,
+                "tokens_out": tokens_out,
+                "tokens_total": tokens_in + tokens_out,
+                "cache_read": int(totals_row["cache_read"] or 0) if totals_row else 0,
+                "cache_write": int(totals_row["cache_write"] or 0) if totals_row else 0,
+                "cost_usd": round(float(totals_row["cost_usd"] or 0.0), 6) if totals_row else 0.0,
+            },
+            "unknown": {
+                "requests": int(unknown_row["requests"] or 0) if unknown_row else 0,
+                "tokens_total": (
+                    int(unknown_row["tokens_in"] or 0) + int(unknown_row["tokens_out"] or 0)
+                    if unknown_row
+                    else 0
+                ),
+            },
+            "bounds": {
+                "first_ms": int(bounds_row["first_ms"] or 0) if bounds_row else 0,
+                "last_ms": int(bounds_row["last_ms"] or 0) if bounds_row else 0,
+            },
+        }
+
     def conversation_projects(self) -> list[str]:
         with self._lock:
             rows = self._conn.execute(
@@ -1001,29 +1227,47 @@ class Store:
             ).fetchall()
         return [str(row["project_slug"]) for row in rows]
 
-    def transcript_state(self, path: str) -> tuple[int, int] | None:
-        """(size, mtime_ms) of the last scan of this transcript, or None."""
+    def transcript_state(self, path: str) -> tuple[int, int, int] | None:
+        """(size, mtime_ms, ledger_at) of the last scan of this transcript, or None."""
         with self._lock:
             row = self._conn.execute(
-                "SELECT size, mtime_ms FROM transcript_scan WHERE path = ?", (path,)
+                "SELECT size, mtime_ms, ledger_at FROM transcript_scan WHERE path = ?", (path,)
             ).fetchone()
         if not row:
             return None
-        return int(row["size"]), int(row["mtime_ms"])
+        return int(row["size"]), int(row["mtime_ms"]), int(row["ledger_at"])
 
-    def transcript_mark(self, path: str, *, size: int, mtime_ms: int, session_id: str) -> None:
+    def transcript_mark(
+        self,
+        path: str,
+        *,
+        size: int,
+        mtime_ms: int,
+        session_id: str,
+        ledger_at: int | None = None,
+    ) -> None:
+        """Record a completed read; `ledger_at=0` leaves the ledger marked as missing."""
+        stamp = int(time.time() * 1000)
         with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO transcript_scan (path, size, mtime_ms, session_id, scanned_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO transcript_scan (path, size, mtime_ms, session_id, scanned_at, ledger_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(path) DO UPDATE SET
                     size = excluded.size,
                     mtime_ms = excluded.mtime_ms,
                     session_id = excluded.session_id,
-                    scanned_at = excluded.scanned_at
+                    scanned_at = excluded.scanned_at,
+                    ledger_at = excluded.ledger_at
                 """,
-                (path, int(size), int(mtime_ms), str(session_id or ""), int(time.time() * 1000)),
+                (
+                    path,
+                    int(size),
+                    int(mtime_ms),
+                    str(session_id or ""),
+                    stamp,
+                    stamp if ledger_at is None else int(ledger_at),
+                ),
             )
             self._conn.commit()
 

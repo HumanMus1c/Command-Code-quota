@@ -1642,6 +1642,34 @@ class QuotaService:
             "scan": last,
         }
 
+    def usage_history(self, *, range_key: str = "30d") -> dict[str, Any]:
+        """Per-day local usage, folded from transcripts; no credential is involved.
+
+        Deliberately separate from dashboard(): that one answers the billing API's
+        question and falls back to its aggregate. This one answers "what does this
+        machine's own log say", and the two are never added together.
+        """
+        valid = range_key if range_key in ("today", "7d", "30d", "90d", "all") else "30d"
+        summary = self.store.usage_ledger_summary(since_ms=self.store.usage_range_ms(valid))
+        conversations = self.store.conversation_usage_bounds()
+        with self._lock:
+            last = dict(self._conversations_last)
+        remaining = max(0, int(last.get("pending") or 0) - int(last.get("changed") or 0))
+        return {
+            "ok": True,
+            "range": valid,
+            "source": "local-transcripts",
+            "models": summary["models"],
+            "days": summary["days"],
+            "totals": summary["totals"],
+            "unknown": summary["unknown"],
+            "bounds": summary["bounds"],
+            "conversations": int(conversations["conversations"]),
+            "scanned_at": int(conversations["scanned_at"]),
+            "ledger_backfill_remaining": remaining,
+            "scan_ms": int(last.get("scan_ms") or 0),
+        }
+
     def _scan_conversations_safely(self) -> None:
         try:
             self.scan_conversations()
@@ -1987,6 +2015,12 @@ class QuotaHandler(BaseHTTPRequestHandler):
             # reason in the JSON is something it can log instead of an exception to retry.
             result = self.service.record_local_usage(_read_body(self))
             _json_response(self, result)
+            return
+
+        if path == "/api/usage/history" and method == "GET":
+            # Local transcripts, not the billing API: this route answers without a key.
+            range_key = (query.get("range") or ["30d"])[0]
+            _json_response(self, self.service.usage_history(range_key=range_key))
             return
 
         if path == "/api/conversations" and method == "GET":
