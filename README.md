@@ -1,112 +1,189 @@
+<div align="center">
+
 # Command Code Quota
 
-**English** | [简体中文](README.zh-CN.md)
+**Local-first usage dashboard for Command Code GOAT**
 
-Command Code Quota is a local-first usage dashboard for **Command Code GOAT**. It reads the
-same account and billing endpoints as the Command Code CLI, folds in the host's own
-conversation transcripts, and keeps everything on your machine: a loopback web service, a
-SQLite database, and an optional readout bar inside the Command Code desktop app.
+Quota, credits, costs, and history stay on your machine — plus a readout bar above the Command Code composer.
 
-It shows the rolling 5-hour, weekly, and monthly quota, reset countdowns, credit balances,
-billing-period statistics, per-model usage, daily trends, paged request records, local
-history by day/model, and per-conversation totals. The service binds `127.0.0.1`, stores
-history locally, and encrypts saved credentials with Windows DPAPI.
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-> An unofficial community project. Not affiliated with Command Code or its operators.
+[![License: MIT](https://img.shields.io/badge/License-MIT-8B5CF6?style=flat&logo=opensourceinitiative&logoColor=white)](LICENSE)
+[![GUI: Windows](https://img.shields.io/badge/GUI-Windows-0078D4?style=flat&logo=windows&logoColor=white)](#-quick-start)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
+[![Local-only](https://img.shields.io/badge/Local--only-127.0.0.1-10B981?style=flat)](#-security-and-privacy)
+[![Based on upstream](https://img.shields.io/badge/upstream-langjinusi985360%2Fgoat--gauge-F59E0B?style=flat&logo=github&logoColor=white)](https://github.com/langjinusi985360/goat-gauge)
 
-## Screenshots
+</div>
 
-| Dashboard (light) | Dashboard (dark) |
-|:---:|:---:|
-| ![Dashboard light](docs/screenshots/dashboard-light.png) | ![Dashboard dark](docs/screenshots/dashboard-dark.png) |
+<p align="center">
+  <a href="docs/screenshots/dashboard-light.png"><img src="docs/screenshots/dashboard-hero.png" alt="Command Code Quota console (light)" width="100%"></a>
+</p>
 
-| Local usage history | Per-conversation usage |
-|:---:|:---:|
-| ![Local usage history](docs/screenshots/history-usage.png) | ![Conversations](docs/screenshots/conversations.png) |
+<p align="center">
+  <sub>The console (light): quota rings, KPIs, model usage, daily trend, and usage records. Click for full size; the screenshot uses <code>--demo</code> data.</sub>
+</p>
 
-| Model usage by cost | Usage records |
-|:---:|:---:|
-| ![Model usage by cost](docs/screenshots/models-cost.png) | ![Usage records](docs/screenshots/records.png) |
+> This project is derived from [langjinusi985360/goat-gauge](https://github.com/langjinusi985360/goat-gauge).
+>
+> The upstream project provided the local-first dashboard, quota model, SQLite storage, and base interface. This repository adds the **WebView2 desktop panel**, a **single-file GUI exe**, the **Command Code readout-bar mod**, **local transcript history and per-conversation usage**, and the **service and plugin card**.
+>
+> This is an unofficial community tool, not affiliated with or endorsed by Command Code or its operators.
 
-| Service and plugin card | Readout bar in Command Code |
-|:---:|:---:|
-| ![Service and plugin card](docs/screenshots/service-panel.png) | ![Readout bar](docs/screenshots/readout-bar.png) |
+---
 
-All screenshots use synthetic data: the dashboard and history images come from `--demo` with
-synthetic transcripts, and the readout bar is the real Command Code composer with demo values
-substituted for the account fields. No real account, key, or usage history appears in them.
-The service card is from a fresh demo instance where the readout mod is not installed, so it
-is showing its "attention" state. The dashboard UI is currently Simplified Chinese; the
-injected readout follows the host's language (`zh-*` → Chinese, anything else → English, as in
-this capture).
+## 🎯 Project positioning
 
-## How it reads your account
+| Capability | Upstream GOAT Gauge | Command Code Quota |
+|---|---|---|
+| Local-first quota / cost dashboard | ✅ | ✅ Extended |
+| 5-hour / weekly / monthly windows and resets | ✅ | ✅ |
+| SQLite history and billing API | ✅ | ✅ |
+| Standalone WebView2 desktop panel | — | ✅ |
+| Single-file GUI exe | — | ✅ |
+| Readout bar in Command Code (mod) | — | ✅ No host debug port needed |
+| Local transcript history / per-conversation usage | — | ✅ No login needed |
+| Service, plugin, and host-carrier card | — | ✅ |
+| CC Switch credential discovery | — | ✅ |
 
-The dashboard uses the same endpoints as the Command Code CLI:
+The console does not add any private server API:
+
+- **Read-only** against the account and billing endpoints used by the Command Code CLI; per-request detail comes from an optional browser session.
+- **Local history** is recomputed from the host's own transcripts. It changes no protocol and uploads nothing.
+
+Endpoints read:
 
 - `GET /alpha/whoami`
 - `GET /alpha/billing/credits`
 - `GET /alpha/billing/subscriptions`
 - `GET /alpha/usage/summary`
+- `/internal/*` only when the optional browser session exists, for per-request records and cache buckets
 
-Account-level per-request records and cache buckets come from the `/internal/*` endpoints,
-which only answer for a signed-in browser session. Everything else works with an API key
-alone. The per-conversation table and local history are computed from transcripts on this
-machine and need no credential at all.
+---
 
-## Run
+## ✨ Features
 
-### Packaged exe (recommended)
+### 🖥️ A single-file desktop console
 
-Build it once, then double-click the result:
+- The product is `CommandCodeQuota.exe` in the repository root: a PyInstaller **onefile GUI-subsystem** build with no console flash.
+- Built on **pywebview + the system WebView2 runtime**; no frontend build step and no Node runtime dependency.
+- The backend runs windowless in `--service` mode, stays alive after the window closes, and the next launch only extracts the panel.
+- Only one panel exists at a time: a named mutex brings the existing window forward. The taskbar and title bar use their own icon and `CommandCodeQuota.Panel` identity.
+- A warm launch measured about 1.4 s to the window and 2.2 s to a usable page; a cold launch pays one extra onefile extraction.
+- The panel has no Python bridge (`js_api`) and no DevTools entry point; the page can only reach `127.0.0.1:18927`.
+
+### 📊 Quota, cost, and cache at a glance
+
+- Three quota cards: 5-hour / weekly / monthly, with remaining percent, used / cap, and a reset or period countdown.
+- Six KPIs: total cost, requests, total tokens, cache hit rate, cache read/write, and monthly balance.
+- The model donut switches between **TOKEN / cost / requests**; the daily trend switches between cost / requests / TOKEN.
+- The usage table pages through time, model, input/output, cache cost, total cost, and duration; it is a sample of the newest upstream records.
+- Cache accounting: hit rate = cache-read tokens / input tokens; miss = input - cache-read. When the bucket table is empty, the number falls back to transcript records, and the tooltip names the source and window.
+
+### 🧩 A readout bar above the composer
+
+- One row of chips above the composer: a real layout node in the composer's flex column, not an overlay, and it never covers the host's buttons.
+- **Conversation pool**: conversation tokens, conversation cost, requests, hit rate, throughput (`tok/s`), and context usage.
+- **Account pool**: remaining 5-hour / weekly / monthly quota, credit burn rate (`c/m`), and the account-level fallbacks used when the conversation has no data.
+- Mounted by a **mod the host loads itself**, so no Command Code debug port is needed and the host's install directory is untouched.
+- The bar follows the host's language and theme, uses two themes (light/dark), aligns numbers in monospace, and has no charts.
+
+### 🗂️ Local history and per-conversation usage
+
+- Reads `~/.commandcode/projects/**/*.jsonl` and recomputes each conversation's requests, input/output tokens, cost, and duration.
+- **No login required**: the transcripts are already on disk, so history works offline and without a browser session.
+- Independent `conversation_usage` and `usage_ledger` tables; `prune()` only clears quota snapshots, so history is never wiped automatically.
+- History covers 7 / 30 / 90 days and all time; daily TOKEN is stacked by model, and legend entries can be toggled.
+- Incremental scanning: only files whose size or mtime changed are re-read; every 45 seconds, at most 400 files per pass.
+- Duration is a lower bound: the gap between transcript records includes tool execution, so it is never used for `tok/s`.
+
+### ⚙️ Built-in service diagnostics
+
+- A permanent `服务与插件` card at the top, visible even with no account connected.
+- Six checks reported separately: backend service, account connection, quota sync, version, readout mod, and host carrier.
+- Four actions: **install / reload plugin**, **uninstall plugin**, **restart backend**, and **quit**.
+- When versions drift, the card names "service pushes vX / source on disk vY / installed vZ"; the fixes are restart backend, reload plugin, and start a new conversation respectively.
+
+### 🔐 Credentials and privacy
+
+- Uses a local API key first and falls back to an optional browser session only for account-level per-request detail.
+- Checks environment variables, the locally encrypted credential, `~/.commandcode` config, and the CC Switch database in order.
+- API key and browser session are encrypted with Windows DPAPI; the frontend only returns masked content.
+- Registers nothing at login; the readout follows Command Code's lifecycle.
+
+### 🛡️ Stability and data rules
+
+- **Absence is not zero**: a missing value shows a dash rather than a fabricated reading.
+- The local service binds `127.0.0.1` only; a second instance cannot take the same port.
+- The proxy opener is rebuilt per request; an unreachable proxy is retried once over a direct connection, and loopback traffic always bypasses it.
+- The upstream returns only the newest 100 records; 30-day / all-time views come from local history. Upstream aggregates and local samples are labelled separately and never added together.
+- The upstream returns no session identifier, so per-session cost is never guessed; per-conversation figures come only from this machine's transcripts.
+
+---
+
+## 📦 Upstream capabilities (still provided)
+
+| | Capability |
+|:---:|---|
+| ✅ | **Local-first dashboard** — quota, credits, cost, and history stay on this machine |
+| ✅ | **Quota windows** — 5-hour / weekly / monthly limits, reset countdowns, monthly balance |
+| ✅ | **Billing endpoints** — the account and usage endpoints used by the Command Code CLI |
+| ✅ | **Local history** — SQLite snapshots, usage records, and cache buckets |
+| ✅ | **Base interface** — quota rings, KPIs, model donut, daily trend, and usage records |
+| ✅ | **MIT license** — free to fork, modify, and distribute |
+
+This repository keeps the upstream data model and license; the additions are listed above. Upstream code can still be merged.
+
+---
+
+## 🚀 Quick start
+
+### Prerequisites
+
+- **Command Code desktop** for the readout bar and transcript history; demo mode does not require it.
+- **Windows 10 / 11** for the desktop panel and packaged service.
+- **WebView2 Runtime**: usually present on Windows 11; on Windows 10, install the Microsoft Edge WebView2 Evergreen Runtime if missing.
+- **Python 3.10+** only for running from source or building the exe; not needed to run the packaged build.
+- Optional: **Chrome** for browser-session capture; optional: **CC Switch** for local credential discovery.
+
+### Option A: run the packaged build (recommended)
+
+Build it once, then double-click:
 
 ```powershell
 python tools\build_exe.py
 .\CommandCodeQuota.exe
 ```
 
-`CommandCodeQuota.exe` is a GUI-subsystem, onefile PyInstaller build. Double-clicking it
-opens no console. It asks `127.0.0.1:18927` whether a backend is already running; if not, it
-starts one through its own `--service` mode (windowless), waits for `/api/state`, then opens
-the dashboard in the same process through `pywebview` on the system **WebView2 runtime**.
+On double-click:
 
-Onefile means the first launch extracts the bundle to `%TEMP%` before the window appears.
-The backend stays up after the window closes, so the next launch only extracts the panel.
-On the development machine a warm launch shows the window in about 1.4 s and the page in
-about 2.2 s; a cold first launch is a few seconds longer. The source helper measures about
-1.7 s / 2.4 s.
+1. It asks `GET /api/state` whether a backend is already serving `127.0.0.1:18927`.
+2. If not, it starts one through the same exe's `--service` mode and waits for the port to answer.
+3. It opens the panel in the same process with pywebview and loads `http://127.0.0.1:18927/`.
 
-The window is only a shell. It has no Python bridge (`js_api`) and no DevTools entry point,
-so the page cannot reach anything beyond the loopback service. Closing the panel does
-**not** stop the backend; use `服务与插件 → 退出` to stop it, or `重启后端` to replace it.
+If a **source backend** is already running on 18927, the exe reuses it and the card's backend row says `源码版`. Closing the panel does **not** stop the backend; use the card's `退出` to stop it.
 
-If the panel refuses to open, the reason is named rather than implied:
+When the window refuses to open, the reason is named:
 
 | Exit code | Meaning |
 |---|---|
-| 2 | `pywebview` is missing (run `pip install -r requirements.txt`) or the panel was given an invalid port |
+| 2 | `pywebview` is missing, or the panel received an invalid port |
 | 3 | No WebView2 runtime on this machine |
 | 4 | Nothing is serving the requested port |
-| 5 | The exe could not bring the backend up, or the window could not be created |
+| 5 | The exe could not start the backend, or the window could not be created |
 
-Details go to `%LOCALAPPDATA%\CommandCodeQuota\panel.log`, `watchdog.log`, or
-`service.err.log`.
+Details go to `%LOCALAPPDATA%\CommandCodeQuota\panel.log`, `watchdog.log`, or `service.err.log`.
 
-If a **source backend** is already running on 18927, the exe reuses it instead of starting a
-second one, and the service card's backend row says `源码版`. Use the card's `退出` once if
-you want the exe to own the backend.
-
-### From source
+### Option B: run from source
 
 ```powershell
+git clone https://github.com/HumanMus1c/Command-Code-quota.git
+cd Command-Code-quota
 python -m pip install -r requirements.txt
 python entry.py --serve --port 18927
 ```
 
-Then open <http://127.0.0.1:18927>. The backend refuses to share the port with a second
-instance.
-
-Useful source-side commands:
+Then open <http://127.0.0.1:18927>. Useful source-side commands:
 
 ```powershell
 python entry.py --panel --port 18927           # panel window only, against a running service
@@ -115,18 +192,6 @@ python entry.py --panel --port 18927           # panel window only, against a ru
 .\install.ps1                                  # create .venv, install dependencies, start once
 ```
 
-### Demo
-
-Preview the UI without an account or API key:
-
-```powershell
-python entry.py --serve --demo
-```
-
-Demo mode uses synthetic quota data and its own `demo.db` in the data directory. It never
-contacts the upstream API. Local transcripts are still read unless you point
-`COMMANDCODE_QUOTA_TRANSCRIPTS` at another directory.
-
 ### Build the exe
 
 ```powershell
@@ -134,378 +199,343 @@ python -m pip install -r requirements-build.txt
 python tools\build_exe.py
 ```
 
-The output is `CommandCodeQuota.exe` in the repository root: a PyInstaller onefile build
-with `console=False` (GUI subsystem). The script runs the unit tests and JavaScript syntax
-check first, verifies the PE subsystem, runs the frozen `--selftest`, and starts the bundled
-backend on an isolated port with a temporary data directory to prove the frozen service
-answers and quits cleanly. It never touches the service on 18927. Build artifacts stay out
-of Git (`build/` and the root exe).
+The build script runs the unit tests and JavaScript syntax check, verifies the PE subsystem, runs the frozen `--selftest`, and starts the bundled backend on an isolated port with a temporary data directory. Build artifacts stay out of Git.
 
-The bundle contains both the panel and the `--service` backend. The system **WebView2
-runtime** is the one external requirement.
+### First run
 
-### Optional browser session
+1. Double-click `CommandCodeQuota.exe` (or start it from source).
+2. Wait for the `服务与插件` card to show the backend and quota-sync state.
+3. Click `连接账户`, let it detect a local credential, or enter a Command Code API key.
+4. For account-wide per-request detail, enable `设置 → 浏览器会话（可选）`, or run `python entry.py --chrome`.
+5. Click `安装 / 重载插件`, then start a new conversation in Command Code to see the readout bar.
+6. Closing the panel does not affect the backend; use the card's `退出` to stop the service.
 
-Command Code only exposes per-request usage records and cache buckets to a signed-in
-browser. The capture path uses a dedicated Chrome profile and its own Chrome DevTools port
-(9333); this is the only debugging port left in the project, and it belongs to Chrome, not
-to Command Code:
-
-```powershell
-python entry.py --chrome
-```
-
-The first run opens that profile at the Command Code sign-in page. Sign in once; Command
-Code Quota captures the authenticated session over Chrome DevTools, saves it encrypted, and
-starts refreshing account-level detail. If you prefer not to use browser sign-in, the
-onboarding screen also accepts a Command Code API key, and the optional browser entry lives
-in `设置 → 浏览器会话（可选）`.
-
-## Desktop shortcut
+### Optional: desktop shortcut
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tools\make-shortcut.ps1
 ```
 
-This creates a **Command Code Quota** shortcut on the desktop and registers
-`assets/command-code-quota.ico`. It targets `CommandCodeQuota.exe` directly, with no hidden
-`powershell.exe` or `cmd.exe` shim, so there is no console flash and the shortcut keeps its
-own icon and taskbar identity when pinned. Right-click the shortcut and choose **Pin to
-taskbar** (on Windows 11, open *Show more options* first).
+This creates a **Command Code Quota** shortcut on the desktop and registers `assets/command-code-quota.ico`. It targets `CommandCodeQuota.exe` directly, with no hidden PowerShell or cmd shim, and keeps its own icon and `CommandCodeQuota.Panel` identity when pinned. The chosen theme is stored in `%LOCALAPPDATA%\CommandCodeQuota\webview-profile`, and nothing registers at login.
 
-The panel is its own process and names its taskbar identity with
-`SetCurrentProcessExplicitAppUserModelID` (`CommandCodeQuota.Panel`). The WebView2 profile
-sits at `%LOCALAPPDATA%\CommandCodeQuota\webview-profile`, so the chosen theme survives a
-restart. Nothing registers at login: the readout follows Command Code, so starting the
-service stays a deliberate action.
+### Demo mode
 
-## Credentials
-
-Command Code Quota reads a **local API key first** and only falls back to an optional
-browser session for account-level detail. It checks, in order:
-
-1. `COMMAND_CODE_API_KEY`
-2. `COMMANDCODE_API_KEY`
-3. The encrypted key saved by Command Code Quota
-4. Known values in `%USERPROFILE%\.commandcode\auth.json` or
-   `%USERPROFILE%\.commandcode\config.json`
-5. The Command Code provider stored by [CC Switch](https://github.com/farion1231/cc-switch)
-   in `%USERPROFILE%\.cc-switch\cc-switch.db`
-
-Step 5 only reads providers that actually point at Command Code, so keys belonging to other
-vendors in the same database are never used. Run the settings drawer's `自动检测` button to
-re-scan.
-
-### API key plus optional browser session
-
-The two credentials do not have equal weight:
-
-- The **API key** drives quota, credits, plan, and summary figures. It does not expire the
-  way a browser session does, so the dashboard always has live data.
-- The **browser session is optional**. It is required only for account-wide per-request
-  records, durations, status, and upstream cache costs. The per-conversation table and local
-  history are computed from this machine's transcripts and need no credential.
-
-### Staying signed in
-
-- A Command Code API key from CC Switch is reused when available, which does not expire like
-  a browser session.
-- A captured browser session is stored in `browser-session.bin`, encrypted with Windows
-  DPAPI, and restored at startup without needing Chrome.
-- Every `commandcode.ai` cookie is captured instead of a fixed list of names, so a renamed
-  sign-in cookie does not break detection.
-- Session cookies survive Chrome restarts by enabling `Continue where you left off` in the
-  dedicated profile.
-- A session rejected with `401`/`403` is cleared and the Command Code sign-in page is
-  reopened when the browser path is in use.
-
-## Data and storage
-
-Runtime data defaults to `%LOCALAPPDATA%\CommandCodeQuota`. Set
-`COMMANDCODE_QUOTA_DATA` to use a portable data directory.
-
-The SQLite database, saved API key, browser session, and logs live there. The dashboard
-stores quota snapshots, usage records, cache buckets, the local usage ledger, and
-per-conversation totals. The API key and browser session are encrypted with Windows DPAPI.
-
-### Currency
-
-The settings drawer can show costs in `USD` (default) or `CNY`. Costs are always fetched and
-stored in USD, so switching currency only changes display. In CNY mode an editable rate
-field controls the conversion (default `1 USD = 7.2 CNY`), which keeps the app working
-offline.
-
-Conversion applies to real cost fields only (`cost_total`, `cost_input`, `cost_output`,
-`cost_cache`, and average cost). Quota and credit figures such as `monthly_remaining` or
-window usage are Command Code credits, not dollars, and are never converted.
-
-### Proxy support
-
-Upstream requests follow the `*_proxy` environment variables and the Windows system proxy.
-The opener is rebuilt on every request, so a proxy client such as Clash or mihomo may start,
-stop, or change ports while Command Code Quota keeps running; the dashboard picks the change
-up without a restart. When a proxy is configured but unreachable, the request is retried once
-over a direct connection, and loopback traffic to the DevTools port always bypasses the
-proxy.
-
-This matters on machines where DNS resolves upstream hosts to a proxy-only fake IP range
-such as `198.18.0.0/15`: direct connections there time out, and a dashboard that cached the
-"no proxy" decision at startup would freeze until restarted.
-
-### Upstream limits
-
-Command Code's usage endpoint only exposes the newest bounded window (currently 1 day / 100
-entries) and ignores range query parameters. Command Code Quota therefore keeps every record
-it has seen in local SQLite, and the 7-day / 30-day / all views are assembled from that local
-history. Wider ranges fill in as the app runs.
-
-The same endpoint returns no session identifier, so upstream per-session cost is not
-available. The local transcript table does provide per-conversation totals for this machine.
-
-Per-request records and cache buckets come from the `/internal/*` endpoints, which only
-answer for a signed-in browser session. When that session is missing, the overview falls
-back to the billing-period aggregate that the API key can still read
-(`/alpha/usage/summary`) and labels those cards `本计费周期上游汇总`, so period totals are
-never mistaken for the selected range.
-
-### Cache metrics
-
-Cache tokens come from `/internal/usage/charts`, which accepts an explicit `from`/`to`
-window (roughly one day) and reports `cacheReadInputTokens` / `cacheCreationInputTokens` per
-model and time bucket. Command Code Quota stores those buckets locally and computes:
-
-- hit rate = cache read tokens / input tokens
-- miss tokens = input tokens - cache read tokens
-
-Aggregate KPIs prefer these upstream buckets because they cover the full upstream window;
-the record table is a narrower sample (the newest ~100 entries), and the dashboard labels the
-difference. When the bucket table is empty, the hit-rate chip falls back to the transcript
-side (`cache_read / (input + cache_read)`), first for today and then for the last 7 days,
-with the source and window in the tooltip.
-
-The browser-session capture uses Chrome DevTools port `9333` by default, so it can run
-alongside tools that use `9222`. Override it with `COMMANDCODE_QUOTA_CHROME_CDP_PORT`.
-
-## The readout bar in Command Code
-
-Besides the standalone panel, Command Code Quota can mount a compact readout directly above
-the Command Code input box (screenshot above; values are demo values). It is not an overlay:
-it is a real layout node in the composer's flex column, and it never covers the host's
-buttons. It has no charts, uses the host's own CSS variables and two themes (light/dark),
-aligns numbers in monospace, and follows the host's language.
-
-The chips are grouped into two pools, and the same-looking name in different pools is
-intentional:
-
-- **Conversation pool** (the conversation on screen; changes when you switch chats and is
-  kept for good): conversation tokens, conversation cost in USD, request count, hit rate,
-  throughput (`tok/s`), and context usage. Conversation tokens take the larger of the host's
-  `sessionStats.tokens` and the transcript-side total; both are the same accounting pool and
-  never move backwards. When neither source has a value, the chip shows a dash rather than a
-  fabricated zero.
-- **Account pool** (the whole billing period; does not change when switching chats):
-  remaining 5-hour / weekly / monthly quota with reset or period countdowns, credit burn
-  rate (`c/m`), and the account-level fallbacks used when the conversation has no data.
-
-Throughput is a window average. The carrier records `model_request_start` →
-`model_request_end`, which includes queueing and waiting, and the service normalises by
-`Σ duration_ms`. A single long request can therefore lower the whole window's `tok/s`; the
-figure is not a peak generation speed. The panel's own local-usage writer records those
-request timings via `POST /api/usage/local`; transcripts contain no per-request duration, so
-old conversations cannot be backfilled with a speed.
-
-### Installation and updates
-
-Command Code is an Electron app with a page CSP that blocks injected `<script>` tags. The
-readout therefore arrives as a **mod the host loads itself**. Install it from the
-`服务与插件` card, or from the command line:
+Preview the UI without an account or API key:
 
 ```powershell
-python entry.py --install-mod      # write the payload into ~/.commandcode/mods/ccq-gauge/
-python entry.py --mod-status       # check installation and version drift
-python entry.py --uninstall-mod    # remove only our directory
+python entry.py --serve --demo
 ```
 
-The files go to `~/.commandcode/mods/ccq-gauge/` (not the host's install directory, so app
-updates cannot wipe them). If a directory with that name was not created by this project
-(it has no matching `manifest.json`), it is refused and left untouched. Other mods are never
-touched.
+Demo mode uses synthetic quota data and its own `demo.db` in the data directory, and never contacts the upstream API.
 
-`重载` only rewrites the files on disk; it does **not** hot-swap a bar already mounted in the
-current conversation. The host reads the mod once per conversation, so a reload or install
-takes effect in the next new conversation, or after a host restart. The service card reports
-"service pushes vX / source on disk vY / installed vZ" separately, and the fix for each is
-restart backend, reload plugin, or start a new conversation respectively.
+### Optional browser session
 
-### Layout editor
-
-The gear at the end of the row enters edit mode. In edit mode the bar never clips; each chip
-gets a dashed outline and a `×`, and the row end shows three buttons:
-
-- **添加** — restore any hidden metric from a dropdown;
-- **取消** — discard the draft (the `order`/`hidden` snapshot taken on entry);
-- **保存** — write `localStorage` key `command-code-quota-layout-v2` and exit.
-
-Drag a chip left/right to reorder. The status dot is also a board member: it can be dragged
-and used as a drop target, but it is not a metric, so it has no `×`, never appears in the
-"add" list, and cannot be hidden. Older saved layouts without a `status` entry append it at
-the end, which is where it was already drawn, so an upgrade does not reorder the user's
-layout. A layout saved before a new metric existed appends that metric at the end rather
-than dropping it.
-
-Width only affects **presentation**, never *which* metrics are shown: single line →
-wrapped (up to three lines) → drop countdowns and progress bars, keep numbers → give up even
-the high-budget layout (`tall`). The whole bar is hidden (`visibility:hidden` plus `inert`)
-only when it would overlap the input or is too narrow for one chip.
-
-### Preview page
-
-To check placement, colours, and degradation without restarting the host, open the built-in
-preview. It reproduces Command Code's composer DOM and theme variables and runs the same
-`app/web/widget.js`:
+Command Code only exposes per-request records and cache buckets to a signed-in browser. Capture uses a dedicated Chrome profile and Chrome's own DevTools port (9333 by default):
 
 ```powershell
-python entry.py --serve --port 18927 --demo
-# then open http://127.0.0.1:18927/widget-preview.html
-# ?late=1 reproduces the real mount order (script before composer)
-# ?pace=1 advances the simulated output counter so the tok/s shape can be seen
+python entry.py --chrome
 ```
 
-The preview uses a synthetic host bridge and the real `/api/live` derived metrics. It is a
-visual harness, not the injection path.
+The first run opens the Command Code sign-in page; sign in once and the session is saved encrypted. This session is **optional**: quota, local history, and per-conversation usage do not depend on it.
 
-## Per-conversation usage
+---
 
-The panel's `对话用量` table has one row per conversation: project, dominant model, requests,
-input/output tokens, cost, duration, and last activity. It does not come from the billing
-API. The service recomputes it from the host's own append-only transcripts under
-`~/.commandcode/projects/<project>/<sessionId>.jsonl`.
+## 🖥️ Console page guide
 
-- **No login required.** The transcripts are already on disk. The table lives outside the
-  account-gated dashboard for exactly this reason.
-- **It is not cleared automatically.** Results go to an independent `conversation_usage`
-  table; `prune()` only removes quota snapshots.
-- **Rescans are idempotent.** A file is recomputed and its rows replaced, so scanning again
-  does not double-count.
-- **Duration is a lower bound.** Transcripts only carry the time each record was written;
-  the gap between records includes tool execution (median around 20 s), so this column is
-  called `耗时` and never used for `tok/s`.
-- **Incremental.** Only files whose size or mtime changed are re-read. A full rescan of 116
-  conversations takes about a second; steady state is about 10 ms. At most 400 files are
-  re-read per pass, with never-scanned files first.
-- Point `COMMANDCODE_QUOTA_TRANSCRIPTS` elsewhere to use a different tree.
-- The `重新计算` button calls `POST /api/conversations/scan`; the service also scans
-  incrementally every 45 seconds.
+| Area | What it shows |
+|---|---|
+| **Service and plugin** | PID, port, mode, source/frozen, uptime, six health checks, install / reload / uninstall, restart, and quit |
+| **Quota overview** | 5-hour / weekly / monthly: remaining percent, used / cap, reset or period countdown |
+| **Usage overview** | Total cost, requests, total tokens, cache hit rate, cache read/write, monthly balance |
+| **Model usage** | Donut and per-model detail by TOKEN / cost / requests |
+| **Daily trend** | Cost / requests / TOKEN chart |
+| **Usage records** | Newest upstream sample: time, model, input/output, cache cost, cost, duration; model filter and paging |
+| **Local history** | Local ledger: daily TOKEN stacked by model; 7 / 30 / 90 days and all time |
+| **Conversations** | Project, dominant model, requests, input/output, cost, duration, and last activity |
 
-## Local usage history
+### Service and plugin card
 
-The same transcripts are also folded **per call** into the `usage_ledger`, which answers
-"how much did a day or a model cost". The `历史用量` block sits above the conversation table
-and is also available without a login.
-
-- **Source:** `~/.commandcode/projects/**/*.jsonl` assistant records; the API returns
-  `source: "local-transcripts"`. Only numbers, model names, and session UUIDs are stored,
-  never message content.
-- **Separate from billing:** the dashboard KPIs and trend come from billing endpoints and
-  their aggregate buckets; this block reads the local ledger only. The two are not merged,
-  even when the numbers differ.
-- Ranges 7 / 30 / 90 days and all; the chart is stacked daily TOKEN by model, and legend
-  entries can be toggled.
-- **Absence is not drawn as zero.** Records without a timestamp go into an `unknown` total
-  above the chart, not into a day. Empty states distinguish "no readable transcripts yet",
-  "no records in range", and "history is still backfilling".
-- **Upgrades backfill automatically.** `transcript_scan.ledger_at` is a separate checkpoint,
-  so transcripts from an older database are re-read once, up to 400 files per pass, with
-  progress shown in the block.
-- The page refreshes quietly every 45 seconds, in step with the service's incremental scan;
-  `重新计算` refreshes both the conversation table and this block.
-
-## Daily use and the service card
-
-Double-click `CommandCodeQuota.exe`. It reuses a running backend or starts one, then opens
-the panel. There is no cmd window, no PowerShell window, and no second Python process. The
-backend stays in the background after the window closes, so the next launch only rebuilds
-the panel.
-
-The panel starts with a permanent `服务与插件` card, visible even when no account is
-connected. It refreshes `/api/backend` every 15 seconds (60 seconds when the page is hidden)
-and reports six checks separately instead of a single "offline":
+The card reads `/api/backend` every 15 seconds (60 seconds when the page is hidden) and reports six checks separately:
 
 | Check | What it reads | What to do when it fails |
-| --- | --- | --- |
+|---|---|---|
 | Backend service | PID, port, mode, source/frozen, uptime | Double-click `CommandCodeQuota.exe` again |
-| Account connection | API key or browser session configured | `连接账户` in settings |
+| Account connection | API key or browser session configured | Click `连接账户` |
 | Quota sync | Snapshot age, refresh interval, last error | Read the error or `watchdog.log` |
 | Version | Service version vs source on disk | Restart the backend when the service is old |
 | Readout mod | `~/.commandcode/mods/ccq-gauge/` installed and matching source | Install / reload plugin |
 | Host carrier | `mod.lock` PID, heartbeat, pushes, version | New conversation / restart host / restart backend |
 
-The card also has four actions:
+Card actions:
 
-- **安装 / 重载插件** — rewrite `app/web/widget.js` and `mod/index.ts` into
-  `~/.commandcode/mods/ccq-gauge/`. A foreign directory is refused. A reload only rewrites
-  disk files; the new version takes effect in a new conversation.
-- **卸载插件** — remove only our directory. A bar already mounted in the host disappears
-  after the host restarts or a new conversation starts. `uninstall.ps1` keeps the same
-  removal path.
-- **重启后端** — available only on Windows, in live mode, on `127.0.0.1:18927`. It delegates
-  to a restart helper, waits for the old PID to exit, and starts a new windowless instance;
-  the page waits up to 45 seconds and reloads. Demo instances and non-standard ports show
-  the reason instead.
-- **退出** — stop the backend. Closing the panel window does not.
+- **Install / reload plugin**: writes `app/web/widget.js` and `mod/index.ts` into `~/.commandcode/mods/ccq-gauge/`. A directory not created by this project is refused and left untouched; other mods are never touched.
+- **Uninstall plugin**: removes only our directory. A bar already mounted in the host disappears after a host restart or a new conversation.
+- **Restart backend**: available only on Windows, in live mode, on `127.0.0.1:18927`; the page waits up to 45 seconds and reloads automatically.
+- **Quit**: stops the backend. Closing the panel window does not.
 
-The backend runs without a terminal; stdout/stderr go to `service.*.log` in the data
-directory, and diagnostics land in `watchdog.log`. The panel has no debugging port and no
-Python bridge. For host bridge inspection after a host update, start the host yourself with
-`--remote-debugging-port` and run `tools\probe_host_bridge.py`; the readout's own mount path
-does not need it.
+### More screenshots
 
-`python entry.py --status` reports what is left: host processes, who is serving the port, and
-how long the carrier has been silent.
+| Dark console | Local usage history |
+|:---:|:---:|
+| ![Dark console](docs/screenshots/dashboard-dark.png) | ![Local usage history](docs/screenshots/history-usage.png) |
 
-## Tests
+| Per-conversation usage | Model usage by cost |
+|:---:|:---:|
+| ![Conversations](docs/screenshots/conversations.png) | ![Model usage by cost](docs/screenshots/models-cost.png) |
+
+| Usage records | Service and plugin card |
+|:---:|:---:|
+| ![Usage records](docs/screenshots/records.png) | ![Service and plugin card](docs/screenshots/service-panel.png) |
+
+> All screenshots use synthetic data: the console and history images come from `--demo` and synthetic transcripts; the readout bar is the real Command Code composer with account fields replaced by demo values. The service card is from a fresh demo instance without the readout mod, so it shows its "attention" state.
+
+---
+
+## 🧩 The readout bar in Command Code
+
+<p align="center">
+  <a href="docs/screenshots/readout-bar.png"><img src="docs/screenshots/readout-bar.png" alt="Readout bar above the Command Code composer" width="100%"></a>
+</p>
+
+<p align="center">
+  <sub>The real Command Code composer (dark theme) with demo values; <code>Ctx</code> shows a dash because a new conversation has no session stats yet.</sub>
+</p>
+
+### Two pools
+
+| Pool | Metrics | Meaning |
+|---|---|---|
+| **Conversation** | Conversation tokens, conversation cost, requests, hit rate, throughput, context usage | Only the conversation on screen; changes when switching chats and is kept for good |
+| **Account** | 5-hour / weekly / monthly quota, credit burn rate (`c/m`) | The whole account for the current period; unchanged when switching chats, and the tooltip says so |
+
+- Conversation tokens take the larger of the host's `sessionStats.tokens` and the transcript-side total. Neither source moves backwards; a dash is shown when neither has a value.
+- Throughput is a window average: the carrier records `model_request_start` → `model_request_end` wall time (including queueing and waiting), and the service normalises by `Σ duration_ms`. It is not a peak generation speed.
+- Transcripts have no per-request duration, so old conversations cannot be backfilled with a speed; the local writer records timings for later requests.
+
+### Installation and updates
+
+```powershell
+python entry.py --install-mod      # write into ~/.commandcode/mods/ccq-gauge/
+python entry.py --mod-status       # check installation and version drift
+python entry.py --uninstall-mod    # remove only our directory
+```
+
+The files live in `~/.commandcode/mods/ccq-gauge/`, not in the host's install directory, so app updates cannot wipe them. **Reload** only rewrites files on disk; it does **not** hot-swap a bar already mounted in the current conversation. The host reads the mod once per conversation, so a new conversation or a host restart is needed.
+
+### Layout editor
+
+The gear at the end of the row enters edit mode. In edit mode the bar never clips; each chip gets a dashed outline and a `×`, and the row end shows three buttons:
+
+- **Add**: restore a hidden metric from the dropdown;
+- **Cancel**: discard the draft;
+- **Save**: write `command-code-quota-layout-v2` to `localStorage` and exit.
+
+Drag chips left/right to reorder; the status dot can also be dragged but cannot be hidden. Older layouts without a `status` entry append it at the end, so an upgrade does not disturb a saved order. Width only affects presentation, never which metrics are shown: one line → wrapped → drop countdowns and bars → drop the high-budget layout; the whole bar is hidden only when it would overlap the input or cannot fit one chip.
+
+### Preview page
+
+```powershell
+python entry.py --serve --port 18927 --demo
+# then open http://127.0.0.1:18927/widget-preview.html
+# ?late=1 reproduces the real mount order; ?pace=1 advances the simulated output counter
+```
+
+The preview reproduces Command Code's composer DOM and theme variables and runs the same `app/web/widget.js`. It is a visual harness, not the injection path.
+
+---
+
+## 🔐 Security and privacy
+
+- Only reads **your own** local Command Code credentials and transcripts; the repository contains, embeds, and transmits no keys.
+- API key and browser session are encrypted with Windows DPAPI; the frontend only receives masked content, and the key is never returned to the browser.
+- The panel has no Python bridge (`js_api`) and no debug port; a second instance cannot take the same port.
+- The local service binds only `127.0.0.1:18927`; upstream requests go only to Command Code's official endpoints.
+- Local history stores numbers, model names, and session UUIDs only — never message content, and never the absolute paths from transcripts.
+- Browser capture uses a dedicated Chrome profile; port 9333 belongs to Chrome.
+- Nothing registers at login; the readout follows Command Code's lifecycle.
+
+### Credential lookup order
+
+1. `COMMAND_CODE_API_KEY`
+2. `COMMANDCODE_API_KEY`
+3. The encrypted key saved by Command Code Quota
+4. Known values in `%USERPROFILE%\.commandcode\auth.json` or `config.json`
+5. [CC Switch](https://github.com/farion1231/cc-switch) `cc-switch.db` (only providers that point at Command Code)
+
+The settings drawer's `自动检测` re-scans. The browser session is optional and only needed for account-level per-request detail.
+
+### Staying signed in
+
+- A Command Code API key from CC Switch is reused and does not expire like a browser session.
+- The browser session is stored in `browser-session.bin`, encrypted with DPAPI, and restored at startup without Chrome.
+- Every `commandcode.ai` cookie is captured, so a renamed sign-in cookie does not break detection.
+- `Continue where you left off` in the dedicated Chrome profile keeps session cookies across restarts.
+- A `401` / `403` clears the rejected session and reopens the sign-in page.
+
+---
+
+## 🔧 Configuration and data
+
+### Data directory
+
+Defaults to `%LOCALAPPDATA%\CommandCodeQuota`; set `COMMANDCODE_QUOTA_DATA` for a portable directory.
+
+```text
+%LOCALAPPDATA%\CommandCodeQuota\
+├── quota.db                 snapshots, usage records, cache buckets, ledger, conversations
+├── credential.bin           encrypted API key (optional)
+├── browser-session.bin      encrypted browser session (optional)
+├── mod.lock / mod.log       carrier heartbeat and log
+├── watchdog.log             startup, refresh, and restart log
+├── service.out.log          backend stdout
+├── service.err.log          backend stderr
+├── panel.log                panel window log
+├── restart.log              restart helper log
+├── webview-profile\         panel WebView2 profile (theme, etc.)
+└── chrome-profile\          browser-capture profile (optional)
+```
+
+### Environment variables
+
+<details>
+<summary><b>Data, credentials, and readout</b></summary>
+
+| Variable | Purpose |
+|---|---|
+| `COMMANDCODE_QUOTA_DATA` | Override the data directory |
+| `COMMAND_CODE_API_KEY` / `COMMANDCODE_API_KEY` | Provide an API key directly |
+| `COMMANDCODE_QUOTA_TRANSCRIPTS` | Point at another transcript tree (testing / diagnosis) |
+| `COMMANDCODE_QUOTA_CHROME_CDP_PORT` | Override Chrome DevTools port (default 9333) |
+| `COMMANDCODE_QUOTA_CHROME_PROFILE` / `COMMANDCODE_QUOTA_CHROME_EXE` | Set the browser-capture profile / Chrome executable |
+| `COMMANDCODE_QUOTA_PANEL_PROFILE` | Override the panel WebView2 profile |
+| `COMMANDCODE_QUOTA_PANEL_DEBUG` | Set to `1` for the read-only panel DOM probe |
+| `COMMANDCODE_QUOTA_PANEL_QUIET` | Reduce panel startup notices |
+| `*_proxy` | Standard proxy variables; loopback traffic always bypasses them |
+
+</details>
+
+### Currency
+
+The settings drawer switches between `USD` (default) and `CNY`. Costs are always fetched and stored in USD; switching only changes display. CNY uses an editable rate (default `1 USD = 7.2 CNY`) and works offline. Quota and credits are not dollars and are never converted.
+
+### Proxy
+
+Upstream requests follow `*_proxy` and the Windows system proxy. The opener is rebuilt per request, so Clash / mihomo can start, stop, or change ports without a restart; an unreachable proxy is retried once directly, and loopback traffic always bypasses it.
+
+### Upstream limits
+
+The usage endpoint exposes only the newest bounded window (currently 1 day / 100 entries) and ignores range parameters. Command Code Quota stores every record it sees in local SQLite, and the 7-day / 30-day / all views are assembled from that history; wider ranges fill in as the app runs.
+
+The same endpoint returns no session identifier, so upstream per-session cost is unavailable; the local transcript table provides per-conversation totals for this machine.
+
+### Cache metrics
+
+Cache tokens come from `/internal/usage/charts` (roughly a one-day window) and report `cacheReadInputTokens` / `cacheCreationInputTokens` per model and bucket. The dashboard computes:
+
+- hit rate = cache-read tokens / input tokens
+- miss = input tokens - cache-read tokens
+
+Aggregate KPIs prefer upstream buckets; the record table is a sample of the newest ~100 entries. When the bucket table is empty, the transcript side `cache_read / (input + cache_read)` is used, first for today and then for the last 7 days, with the source and window named in the tooltip.
+
+---
+
+## 🗂️ Project structure
+
+```text
+Command-Code-quota/
+├── entry.py                       # source entry: serve / panel / chrome / mod commands
+├── exe_entry.py                   # PyInstaller entry; modes live in app/exelaunch.py
+├── app/
+│   ├── server.py                  # local HTTP service and polling
+│   ├── store.py                   # SQLite store
+│   ├── commandcode_api.py         # upstream endpoints
+│   ├── credentials.py             # credential lookup and DPAPI
+│   ├── chrome_mode.py             # browser-session capture
+│   ├── panel.py                   # WebView2 panel shell
+│   ├── launcher.py / exelaunch.py # packaged launch and restart helper
+│   ├── mod_install.py             # readout mod installation
+│   ├── transcripts.py             # transcript recomputation
+│   ├── service_health.py          # six service-card checks
+│   ├── watchdog.py                # diagnostics, PID and carrier state
+│   └── web/                       # dashboard and readout frontend
+├── mod/index.ts                   # host-side mod payload
+├── tools/                         # build, shortcuts, probes, diagnostics
+├── tests/                         # unittest suite
+├── docs/                          # design notes, investigations, screenshots
+├── assets/                        # application icon
+├── install.ps1 / uninstall.ps1    # source install and uninstall
+├── open-panel.ps1                 # source-side launcher
+└── packaging/                     # PyInstaller spec
+```
+
+---
+
+## 🧪 Development and tests
+
+Run the full unit suite:
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-The suite covers API normalisation, storage, credentials, proxy handling, the panel, the
-launcher, service health, transcripts/history, the readout widget, and the mod carrier. The
-exe build script runs it before packaging.
+Build and verify the exe:
 
-## Project layout
+```powershell
+python tools\build_exe.py
+```
 
-| Path | Purpose |
-| --- | --- |
-| `entry.py` | Source entry: serve, panel, Chrome capture, status, mod install/uninstall |
-| `exe_entry.py` | PyInstaller entry point; the packaged modes live in `app/exelaunch.py` |
-| `app/` | Backend, SQLite store, panel shell, launcher, mod installer, transcripts, health, watchdog |
-| `app/web/` | Dashboard (`index.html`, `app.js`, `styles.css`) and readout (`widget.js`) |
-| `mod/index.ts` | Host-side mod payload that mounts the readout |
-| `tools/` | Build, shortcuts, host probes, diagnostics, and widget tests |
-| `tests/` | `unittest` suite |
-| `docs/` | Design notes, investigation records, and screenshots |
-| `assets/` | Application icon |
+More documentation:
 
-## Documentation
+- [Design and decisions](docs/DESIGN.md)
+- [Mod injection path](docs/MODS-INJECTION.md)
+- [MCP sidecar evaluation](docs/MCP-SIDECAR.md)
+- [Project-switch freeze investigation](docs/CHAT-SWITCH-FREEZE.en.md)
+- [Documentation index](docs/README.md)
 
-Start at [docs/README.md](docs/README.md). The main design record is
-[docs/DESIGN.md](docs/DESIGN.md); the injection history is in
-[docs/MODS-INJECTION.md](docs/MODS-INJECTION.md).
+---
 
-## Acknowledgements
+## 🩺 FAQ
 
-Command Code Quota is derived from **[GOAT Gauge](https://github.com/langjinusi985360/goat-gauge)**
-by **langjinusi985360**. The upstream project established the local-first dashboard, the quota
-model, and the local storage approach on which this repository builds. Many thanks to the
-upstream author and contributors.
+| Symptom | What to do |
+|---|---|
+| Double-click shows no window | Check that WebView2 is installed; read the exit code in `panel.log` (2 / 3 / 4 / 5) |
+| Service card says `源码版` | The exe reused a source backend; click `退出` in the card, then double-click the exe |
+| Quota / cost does not refresh | Check the API key, network, and proxy; read the upstream error in `watchdog.log` |
+| Per-request records are empty | They need the optional browser session; quota, local history, and conversations do not |
+| Usage records stop around 100 | The upstream returns only a sample; switch to 7 / 30 days for local totals |
+| The readout bar is missing | Install / reload the plugin in the card, then start a new conversation or restart the host |
+| The readout bar shows dashes | The service is not running or this conversation has no data; a zero is never fabricated |
+| `Ctx` stays a dash | A new conversation has no session stats yet; send a message and check again |
+| Port 18927 is taken | A service is already running; stop the old instance in the card or reuse it |
+| Requests time out behind a proxy | Check the system proxy; loopback bypasses it and direct retry is built in |
+| I want to move my data | Set `COMMANDCODE_QUOTA_DATA` to the new directory |
+| I want to remove the plugin completely | Use the card's uninstall action or `python entry.py --uninstall-mod`; only our directory is deleted |
 
-It also interoperates with [CC Switch](https://github.com/farion1231/cc-switch) for credential
-discovery.
+---
 
-## License
+## 🙏 Acknowledgements
 
-MIT. See [LICENSE](LICENSE). The upstream copyright notice is retained.
+- **Upstream author [langjinusi985360](https://github.com/langjinusi985360)**: this project is built on [langjinusi985360/goat-gauge](https://github.com/langjinusi985360/goat-gauge). The local-first dashboard, quota model, SQLite storage, and base interface came from upstream; without it, this project would not exist.
+- The upstream `LICENSE` and the upstream code retained here remain under the MIT license, so upstream updates can still be merged.
+- Thanks to **pywebview**, **Microsoft WebView2**, **PyInstaller**, and **Node.js** (build checks) for the runtime and build foundation.
+- Thanks to [CC Switch](https://github.com/farion1231/cc-switch) for local credential interoperability.
+- The added console, readout, history features, docs, and screenshots are maintained by [HumanMus1c](https://github.com/HumanMus1c).
 
-Command Code and GOAT are names or trademarks of their respective owners. This project is an
-independent, unofficial tool and is not affiliated with or endorsed by Command Code.
+If this project helps you, please star both the [upstream repository](https://github.com/langjinusi985360/goat-gauge) and [this repository](https://github.com/HumanMus1c/Command-Code-quota).
+
+---
+
+## 📄 License
+
+This project follows the upstream **MIT License**.
+
+- Upstream GOAT Gauge and the upstream code retained here: Copyright (c) 2026 [langjinusi985360](https://github.com/langjinusi985360)
+- The panel, readout, history features, docs, and screenshots added here are distributed under the MIT license.
+
+See [LICENSE](LICENSE) for the full text. You may use, modify, and distribute the project, including commercially, provided the copyright and license notices are retained.
+
+---
+
+## ⚠️ Disclaimer
+
+> This is an **unofficial** tool, not affiliated with Command Code, GOAT, or their operators. The quota and usage endpoints may change upstream without notice; use at your own risk. Follow the applicable terms of service and use it for personal purposes only.

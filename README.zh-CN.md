@@ -1,106 +1,222 @@
+<div align="center">
+
 # Command Code Quota
+
+**Command Code GOAT 的本地优先用量看板**
+
+额度、credits、费用与历史都留在本机，并可把一行读数条挂到 Command Code 输入框上方。
 
 [English](README.md) | **简体中文**
 
-Command Code Quota 是一个面向 **Command Code GOAT** 的本地优先用量看板。它读取与 Command Code
-CLI 相同的账户与计费接口，并结合宿主机自己写下的会话转录，把数据全部留在本机：一个只监听回环地址的
-本地服务、一个 SQLite 数据库，以及一条可选注入 Command Code 桌面端的读数条。
+[![License: MIT](https://img.shields.io/badge/License-MIT-8B5CF6?style=flat&logo=opensourceinitiative&logoColor=white)](LICENSE)
+[![GUI: Windows](https://img.shields.io/badge/GUI-Windows-0078D4?style=flat&logo=windows&logoColor=white)](#-快速开始)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/)
+[![Local-only](https://img.shields.io/badge/Local--only-127.0.0.1-10B981?style=flat)](#-安全与隐私)
+[![Based on upstream](https://img.shields.io/badge/upstream-langjinusi985360%2Fgoat--gauge-F59E0B?style=flat&logo=github&logoColor=white)](https://github.com/langjinusi985360/goat-gauge)
 
-它可以显示 5 小时、本周、本月的额度与重置倒计时、credits 余额、计费周期统计、按模型用量、每日趋势、
-分页请求明细、按天/按模型的本机历史，以及按对话的汇总。服务绑定 `127.0.0.1`，历史保存在本地，保存的
-凭据使用 Windows DPAPI 加密。
+</div>
 
-> 非官方社区项目，与 Command Code 及其运营方没有隶属关系。
+<p align="center">
+  <a href="docs/screenshots/dashboard-light.png"><img src="docs/screenshots/dashboard-hero.png" alt="Command Code Quota 控制台（浅色）" width="100%"></a>
+</p>
 
-## 截图
+<p align="center">
+  <sub>控制台（浅色）：额度环、KPI、模型用量、每日趋势与使用记录。点击图片查看原图；截图使用 <code>--demo</code> 合成数据。</sub>
+</p>
 
-| 控制台面板（浅色） | 控制台面板（深色） |
-|:---:|:---:|
-| ![控制台面板浅色](docs/screenshots/dashboard-light.png) | ![控制台面板深色](docs/screenshots/dashboard-dark.png) |
+> 本项目是 [langjinusi985360/goat-gauge](https://github.com/langjinusi985360/goat-gauge) 的衍生项目。
+>
+> 上游提供了本地优先看板、额度模型、SQLite 存储和基础界面；本仓库在其之上新增了 **WebView2 桌面面板**、**单文件 GUI exe**、**Command Code 输入框读数条 mod**、**本机转录历史与按对话用量**，以及**服务与插件卡片**。
+>
+> 本项目是非官方社区工具，与 Command Code 及其运营方没有隶属或背书关系。
 
-| 本机历史用量 | 按对话用量 |
-|:---:|:---:|
-| ![本机历史用量](docs/screenshots/history-usage.png) | ![按对话用量](docs/screenshots/conversations.png) |
+---
 
-| 按成本查看模型用量 | 使用记录 |
-|:---:|:---:|
-| ![按成本查看模型用量](docs/screenshots/models-cost.png) | ![使用记录](docs/screenshots/records.png) |
+## 🎯 项目定位
 
-| 服务与插件卡片 | Command Code 输入框上方的读数条 |
-|:---:|:---:|
-| ![服务与插件卡片](docs/screenshots/service-panel.png) | ![读数条](docs/screenshots/readout-bar.png) |
+| 能力 | 上游 GOAT Gauge | Command Code Quota |
+|---|---|---|
+| 本地优先额度 / 费用看板 | ✅ | ✅ 沿用并扩展 |
+| 5 小时 / 周 / 月额度与重置倒计时 | ✅ | ✅ |
+| SQLite 历史与计费接口读取 | ✅ | ✅ |
+| 独立 WebView2 桌面面板 | — | ✅ |
+| 单文件 GUI exe | — | ✅ |
+| Command Code 输入框读数条（mod） | — | ✅ 不需要宿主调试端口 |
+| 本机转录历史 / 按对话用量 | — | ✅ 不需要登录 |
+| 服务、插件与宿主载体状态卡片 | — | ✅ |
+| CC Switch 凭据发现 | — | ✅ |
 
-所有截图均使用合成数据：控制台与历史截图来自 `--demo` 演示模式和合成转录；读数条截图来自真实的
-Command Code 输入框，但账户字段已替换为演示值，不包含真实账户、Key 或用量历史。服务卡片截图来自一个
-尚未安装读数条插件的新演示实例，所以显示为「注意」状态。控制台界面目前为简体中文；注入宿主后的读数条
-跟随宿主语言（`zh-*` 显示中文，其余语言显示英文，本图为英文宿主）。
+控制台不新增对服务端的私有接口：
 
-## 它读取哪些数据
+- **只读** Command Code CLI 使用的账户与计费接口；逐请求明细来自可选的浏览器会话。
+- **本机历史**直接重算宿主自己写的会话转录，不修改接口协议，也不向服务端上传数据。
 
-看板使用与 Command Code CLI 相同的接口：
+读取的接口：
 
 - `GET /alpha/whoami`
 - `GET /alpha/billing/credits`
 - `GET /alpha/billing/subscriptions`
 - `GET /alpha/usage/summary`
+- `/internal/*` 仅在可选浏览器会话存在时用于逐请求明细与缓存桶
 
-账户级逐请求明细与缓存桶来自 `/internal/*` 接口，只有登录后的浏览器会话才能读取；其余数据仅凭 API
-Key 即可获得。按对话用量和本机历史完全由本机转录重算，不需要任何凭据。
+---
 
-## 运行
+## ✨ 功能
 
-### 打包版 exe（推荐）
+### 🖥️ 单文件桌面控制台
 
-构建一次，之后双击即可：
+- 产物为仓库根目录的 `CommandCodeQuota.exe`，PyInstaller **onefile + GUI 子系统**，双击不弹控制台窗口。
+- 基于 **pywebview + 系统 WebView2**；没有前端构建步骤，也没有 Node 运行时依赖。
+- 后端以 `--service` 模式无窗口运行，窗口关闭后继续存活，下次双击只解压面板这一份。
+- 同一时间只保留一个面板：命名互斥锁会把已有窗口带到前台；任务栏和标题栏使用自己的图标与 `CommandCodeQuota.Panel` 身份。
+- 暖启动实测约 1.4 秒出窗口、2.2 秒页面可用；冷启动多一次 onefile 解包。
+- 面板没有 Python 桥（`js_api`）和 DevTools 入口，页面只能访问 `127.0.0.1:18927`。
+
+### 📊 额度、费用与缓存一目了然
+
+- 顶部三张额度卡：5 小时 / 本周 / 本月，显示剩余百分比、已用 / 上限、重置或账期倒计时。
+- 六项 KPI：总费用、总请求、总 TOKEN、缓存命中率、缓存读写、月余额。
+- 模型用量环图支持 **TOKEN / 成本 / 请求** 三种口径；每日趋势支持费用 / 请求 / TOKEN。
+- 使用记录表分页展示时间、模型、输入 / 输出、缓存费用、费用与耗时；数据来自最近的上游样本。
+- 缓存口径：命中率 = 缓存读取 token / 输入 token；未命中 = 输入 - 缓存读取；桶表为空时退到本机转录重算，并在悬停提示里写明来源与窗口。
+
+### 🧩 输入框上方的读数条
+
+- 一行胶囊挂在输入框上方，是 composer flex 列里的真实布局节点，不是浮层，也不会盖住宿主按钮。
+- **本对话池**：本对话 token、对话费用、请求数、命中率、吞吐（`tok/s`）与上下文占用。
+- **账期池**：5 小时 / 本周 / 本月余量、credits 燃烧率（`c/m`），以及本场没有数据时的账户回落。
+- 由宿主自己加载的 **mod** 挂载，不需要给 Command Code 加调试端口；不修改宿主安装目录。
+- 读数条跟随宿主语言与主题；只保留两套主题（简洁浅色 / 简洁深色），数字等宽对齐，没有图表。
+
+### 🗂️ 本机历史与按对话用量
+
+- 直接读取 `~/.commandcode/projects/**/*.jsonl`，重算每个对话的请求数、输入 / 输出 token、费用与耗时。
+- **不需要登录**：转录就在本机磁盘上，断网或没有浏览器会话也能看历史。
+- 独立 `conversation_usage` 表与 `usage_ledger` 账本；`prune()` 只清理额度快照，历史不会自动清空。
+- 历史用量支持 7 / 30 / 90 天与全部；按日、按模型堆叠 TOKEN，可点图例隐藏模型。
+- 增量扫描：只重读大小或修改时间变化的文件；每 45 秒一轮，每轮最多 400 个文件。
+- 耗时是下界：转录记录之间的间隔包含工具执行时间，因此不参与 `tok/s` 计算。
+
+### ⚙️ 自带服务诊断
+
+- 面板顶部常驻「服务与插件」，未连接账户时也显示。
+- 六项检查分开报告：后端服务、账户连接、额度同步、版本、读数条插件、宿主载体。
+- 四个动作：**安装 / 重载插件**、**卸载插件**、**重启后端**、**退出**。
+- 版本不一致时会分别写出「服务在推 vX / 磁盘源码 vY / 已安装 vZ」，对应修法分别是重启后端、重载插件、新建对话。
+
+### 🔐 凭据与隐私
+
+- 优先使用本机 API Key；只有需要账户级逐请求明细时才回退到可选的浏览器会话。
+- 依次检查环境变量、本机加密凭据、`~/.commandcode` 配置、CC Switch 数据库。
+- API Key 与浏览器会话都使用 Windows DPAPI 加密；前端接口只返回脱敏内容。
+- 不注册登录自启；读数条跟随 Command Code 的启停。
+
+### 🛡️ 稳定性与数据规则
+
+- **缺席不画成 0**：没有数据时显示破折号，不用 0 伪造一个看似成立的读数。
+- 本机服务只监听 `127.0.0.1`，第二个实例不能抢同一个端口。
+- 代理每次请求重建；代理不可达时直连重试一次，回环流量始终绕过代理。
+- 上游只给最近 100 条样本，30 天 / 全部视图由本地历史拼出；上游聚合与本地样本分开标注，不相加。
+- 上游不返回会话标识，因此不猜按会话费用；按对话数字只来自本机转录。
+
+---
+
+## 📦 上游已有能力（本项目继续提供）
+
+| | 能力 |
+|:---:|---|
+| ✅ | **本地优先看板** —— 额度、credits、费用与历史保存在本机，不依赖云端服务 |
+| ✅ | **额度窗口** —— 5 小时 / 周 / 月额度、重置倒计时与月余额 |
+| ✅ | **计费接口读取** —— 使用 Command Code CLI 的账户与用量接口 |
+| ✅ | **本地历史** —— SQLite 保存快照、使用记录与缓存桶 |
+| ✅ | **基础界面** —— 额度环、KPI、模型环图、每日趋势与使用记录 |
+| ✅ | **MIT 许可** —— 可自由 fork、修改与分发 |
+
+本仓库保留上游的数据模型与许可，新增部分见上节。上游代码仍可继续合并。
+
+---
+
+## 🚀 快速开始
+
+### 前置条件
+
+- **Command Code 桌面端**：要使用读数条或本机转录时需要；只看演示数据可以不需要。
+- **Windows 10 / 11**：桌面面板与打包服务面向 Windows。
+- **WebView2 Runtime**：Windows 11 通常自带；Windows 10 若缺失，请安装 Microsoft Edge WebView2 Evergreen Runtime。
+- **Python 3.10+**：仅源码运行或构建 exe 时需要；只双击打包版时不需要。
+- 可选：**Chrome**，仅用于捕获浏览器会话；可选：**CC Switch**，用于发现本机 Command Code 凭据。
+
+### 方式 A：运行打包版（推荐）
+
+构建一次，然后双击：
 
 ```powershell
 python tools\build_exe.py
 .\CommandCodeQuota.exe
 ```
 
-`CommandCodeQuota.exe` 是 GUI 子系统（无控制台）的 PyInstaller onefile 构建。双击时它先询问
-`127.0.0.1:18927` 是否已有后端；没有就用自身的 `--service` 模式启动一个无窗口后端，等待
-`/api/state` 应答，然后在同一进程里通过 `pywebview` 承载系统 **WebView2 运行库**打开看板。
+双击后：
 
-onefile 的代价是首次启动需要先把包解压到 `%TEMP%`；后端在窗口关闭后继续运行，所以后续启动只需解压
-面板这一份。在开发机上，暖启动约 1.4 秒出现窗口、2.2 秒页面可用；冷启动会多几秒。源码侧启动器实测
-约 1.7 / 2.4 秒。
+1. 先通过 `GET /api/state` 询问 `127.0.0.1:18927` 是否已有后端。
+2. 没有就用同一个 exe 的 `--service` 模式启动无窗口后端，等待端口应答。
+3. 在同一个进程里用 pywebview 打开面板，加载 `http://127.0.0.1:18927/`。
 
-面板窗口只是一个壳：没有 Python 桥（`js_api`），也没有 DevTools 入口，页面除了本机回环服务外触达不了
-任何东西。关闭面板**不会**停止后端；要停止请用「服务与插件 → 退出」，要替换实例请用「重启后端」。
+如果 18927 上已有源码版后端，exe 会直接复用，服务卡片的后端一行会写「源码版」。关闭面板窗口**不会**停止后端；停止请用卡片里的「退出」。
 
-如果面板打不开，原因是明确给出的，而不是靠猜：
+窗口起不来时，原因是说出来的：
 
 | 退出码 | 含义 |
 |---|---|
-| 2 | 缺少 `pywebview`（运行 `pip install -r requirements.txt`），或面板收到了无效端口 |
+| 2 | 缺少 `pywebview`，或面板收到了无效端口 |
 | 3 | 本机没有 WebView2 运行库 |
 | 4 | 指定端口上没有服务应答 |
 | 5 | exe 没能拉起后端，或窗口创建失败 |
 
-细节会写入 `%LOCALAPPDATA%\CommandCodeQuota\panel.log`、`watchdog.log` 或
-`service.err.log`。
+细节写入 `%LOCALAPPDATA%\CommandCodeQuota\panel.log`、`watchdog.log` 或 `service.err.log`。
 
-如果 18927 上已经有一个**源码版后端**在运行，exe 会直接复用它，而不是再起一个；此时服务卡片的
-后端一行会写「源码版」。想让 exe 托管后端，用卡片里的「退出」停掉旧实例后再双击一次即可。
-
-### 源码运行
+### 方式 B：从源码运行
 
 ```powershell
+git clone https://github.com/HumanMus1c/Command-Code-quota.git
+cd Command-Code-quota
 python -m pip install -r requirements.txt
 python entry.py --serve --port 18927
 ```
 
-然后打开 <http://127.0.0.1:18927>。后端不会与第二个实例共享端口。
-
-常用源码侧命令：
+然后打开 <http://127.0.0.1:18927>。常用源码侧命令：
 
 ```powershell
-python entry.py --panel --port 18927           # 只开面板窗口，连接已在运行的服务
-.\open-panel.ps1 -BackendOnly                  # 启动一个无窗口的源码后端
-.\open-panel.ps1 -Restart                      # 替换一个残留的源码实例
+python entry.py --panel --port 18927           # 只开面板窗口，连接已运行的服务
+.\open-panel.ps1 -BackendOnly                  # 启动无窗口源码后端
+.\open-panel.ps1 -Restart                      # 替换残留的源码实例
 .\install.ps1                                  # 建 .venv、装依赖并启动一次
 ```
+
+### 构建 exe
+
+```powershell
+python -m pip install -r requirements-build.txt
+python tools\build_exe.py
+```
+
+构建脚本会先跑单元测试与 JavaScript 语法检查，再校验 PE 子系统、运行冻结后的 `--selftest`，并在隔离端口和临时数据目录上启动打包后端。构建产物不进入 Git。
+
+### 首次使用
+
+1. 双击 `CommandCodeQuota.exe`（或按方式 B 启动）。
+2. 等「服务与插件」卡片显示后端与额度同步状态。
+3. 点「连接账户」，让本机自动检测凭据，或手动填写 Command Code API Key。
+4. 如果需要账户级逐请求明细，在「设置 → 浏览器会话（可选）」里开启，或运行 `python entry.py --chrome`。
+5. 在卡片里点「安装 / 重载插件」，然后在 Command Code 里新建一个对话查看读数条。
+6. 关闭面板不会影响后端；要停止服务，用卡片里的「退出」。
+
+### 可选：桌面快捷方式
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\tools\make-shortcut.ps1
+```
+
+这会在桌面创建 **Command Code Quota** 快捷方式并注册 `assets/command-code-quota.ico`。快捷方式直接指向 `CommandCodeQuota.exe`，没有隐藏的 PowerShell / cmd 外壳；固定到任务栏后保留自己的图标与 `CommandCodeQuota.Panel` 身份。选过的主题保存在 `%LOCALAPPDATA%\CommandCodeQuota\webview-profile`，且项目不会注册登录自启。
 
 ### 演示模式
 
@@ -110,159 +226,93 @@ python entry.py --panel --port 18927           # 只开面板窗口，连接已�
 python entry.py --serve --demo
 ```
 
-演示模式使用合成额度数据和数据目录下独立的 `demo.db`，不会访问上游接口。除非把
-`COMMANDCODE_QUOTA_TRANSCRIPTS` 指向别处，否则仍会读取本机转录。
+演示模式使用合成额度数据和数据目录下独立的 `demo.db`，不会访问上游接口。
 
-### 构建 exe
+### 可选：浏览器会话
 
-```powershell
-python -m pip install -r requirements-build.txt
-python tools\build_exe.py
-```
-
-输出是仓库根目录的 `CommandCodeQuota.exe`：PyInstaller onefile 构建，`console=False`（GUI
-子系统）。脚本会先跑单元测试与 JavaScript 语法检查，再校验 PE 子系统、运行冻结后的 `--selftest`，
-并在隔离端口和临时数据目录上启动打包后端，证明冻结服务能应答并干净退出。它不会碰 18927 上的服务。
-构建产物不进入 Git（`build/` 与根目录 exe 已忽略）。
-
-包里同时包含面板与 `--service` 后端；唯一的外部依赖是系统 **WebView2 运行库**。
-
-### 可选的浏览器会话
-
-Command Code 只向登录后的浏览器暴露逐请求用量和缓存桶。捕获路径使用独立的 Chrome 配置目录和 Chrome
-自己的 DevTools 端口（9333）；这是项目里仅存的调试端口，它属于 Chrome，不属于 Command Code：
+Command Code 只向登录后的浏览器暴露逐请求明细和缓存桶。捕获路径使用独立的 Chrome 配置目录和 Chrome 自己的 DevTools 端口（默认 9333）：
 
 ```powershell
 python entry.py --chrome
 ```
 
-第一次运行会在该配置里打开 Command Code 登录页。登录一次后，Command Code Quota 会通过 Chrome
-DevTools 捕获登录态、加密保存在本机，并开始刷新账户级明细。不想用浏览器登录时，引导页也接受
-Command Code API Key；可选的浏览器入口位于「设置 → 浏览器会话（可选）」。
+第一次运行会打开 Command Code 登录页；登录一次后会加密保存会话。这个会话是**可选**的：额度、本机历史和对话用量都不依赖它。
 
-## 桌面快捷方式
+---
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\tools\make-shortcut.ps1
-```
+## 🖥️ 控制台页面说明
 
-这会在桌面创建 **Command Code Quota** 快捷方式，并注册 `assets/command-code-quota.ico`。快捷方式
-直接指向 `CommandCodeQuota.exe`，没有隐藏的 `powershell.exe` 或 `cmd.exe` 外壳，因此启动不会闪
-控制台，固定到任务栏后也保留自己的图标和身份。右键快捷方式选择「固定到任务栏」即可（Windows 11
-需要先点「显示更多选项」）。
+| 区域 | 内容 |
+|---|---|
+| **服务与插件** | PID、端口、模式、源码版 / 打包版、运行时长、六项健康检查、插件安装 / 重载 / 卸载、重启与退出 |
+| **配额总览** | 5 小时 / 本周 / 本月：剩余百分比、已用 / 上限、重置或账期倒计时 |
+| **用量概览** | 总费用、总请求、总 TOKEN、缓存命中率、缓存读写、月余额 |
+| **模型用量** | TOKEN / 成本 / 请求三种口径的环图与按模型明细 |
+| **每日趋势** | 费用 / 请求 / TOKEN 曲线 |
+| **使用记录** | 上游最近样本：时间、模型、输入 / 输出、缓存费用、费用、耗时；支持模型筛选和分页 |
+| **历史用量** | 本机账本：按天、按模型堆叠 TOKEN；7 / 30 / 90 天与全部 |
+| **对话用量** | 项目、主要模型、请求数、输入 / 输出、费用、耗时、最近活动 |
 
-面板属于它自己的进程，并用 `SetCurrentProcessExplicitAppUserModelID`
-（`CommandCodeQuota.Panel`）命名任务栏身份。WebView2 配置目录位于
-`%LOCALAPPDATA%\CommandCodeQuota\webview-profile`，所以选过的主题在重启后仍然保留。项目不注册任何
-登录自启：读数条跟随 Command Code，启动本地服务始终是一个明确动作。
+### 服务与插件卡片
 
-## 凭据
+卡片每 15 秒（页面隐藏时 60 秒）读取一次 `/api/backend`，把六件事分开报告：
 
-Command Code Quota **优先读取本机 API Key**，只有在需要账户级明细时才回退到可选的浏览器会话。查找
-顺序如下：
+| 检查 | 看什么 | 失败时怎么办 |
+|---|---|---|
+| 后端服务 | PID、端口、模式、源码版 / 打包版、运行时长 | 再双击一次 `CommandCodeQuota.exe` |
+| 账户连接 | 是否配置了 API Key / 浏览器会话 | 点「连接账户」 |
+| 额度同步 | 上游快照年龄、刷新间隔与上次错误 | 看具体错误或 `watchdog.log` |
+| 版本 | 服务内存里的版本 vs 磁盘源码 | 服务旧了 →「重启后端」 |
+| 读数条插件 | `~/.commandcode/mods/ccq-gauge/` 是否安装、载荷是否与源码一致 | 「安装 / 重载插件」 |
+| 宿主载体 | `mod.lock` 的 PID、心跳、push/injected 与版本 | 新建对话 / 重启宿主 / 重启后端 |
 
-1. `COMMAND_CODE_API_KEY`
-2. `COMMANDCODE_API_KEY`
-3. Command Code Quota 自己加密保存的 Key
-4. `%USERPROFILE%\.commandcode\auth.json` 或 `%USERPROFILE%\.commandcode\config.json` 中的已知值
-5. [CC Switch](https://github.com/farion1231/cc-switch) 保存在
-   `%USERPROFILE%\.cc-switch\cc-switch.db` 里的 Command Code provider
+卡片动作：
 
-第 5 步只读取确实指向 Command Code 的 provider，绝不会误用同一数据库里属于其他厂商的 Key。可在设置
-抽屉里点「自动检测」重新扫描。
+- **安装 / 重载插件**：把 `app/web/widget.js` 与 `mod/index.ts` 写进 `~/.commandcode/mods/ccq-gauge/`。同名目录若不是本插件创建的，会拒绝覆盖并原样保留；其它 mod 一律不碰。
+- **卸载插件**：只删除我们的目录；已挂在宿主里的读数条要等宿主重启或新建对话才消失。
+- **重启后端**：只在 Windows、真实数据、监听 `127.0.0.1:18927` 的实例上可用；页面最多等 45 秒并自动重载。
+- **退出**：停止后端；关闭面板窗口不会。
 
-### API Key 与可选浏览器会话
+### 更多截图
 
-两种凭据的权重不同：
+| 深色控制台 | 本机历史用量 |
+|:---:|:---:|
+| ![深色控制台](docs/screenshots/dashboard-dark.png) | ![本机历史用量](docs/screenshots/history-usage.png) |
 
-- **API Key** 驱动额度、credits、套餐和汇总数字。它不会像浏览器会话那样过期，所以看板始终有实时数据。
-- **浏览器会话是可选的**。只有账户级逐请求明细、耗时、状态和上游缓存费用需要它。按对话用量和本机历史
-  由本机转录重算，不需要任何凭据。
+| 按对话用量 | 按成本查看模型用量 |
+|:---:|:---:|
+| ![按对话用量](docs/screenshots/conversations.png) | ![按成本查看模型用量](docs/screenshots/models-cost.png) |
 
-### 保持登录
+| 使用记录 | 服务与插件卡片 |
+|:---:|:---:|
+| ![使用记录](docs/screenshots/records.png) | ![服务与插件卡片](docs/screenshots/service-panel.png) |
 
-- 存在 CC Switch 里的 Command Code API Key 会被复用，不会像浏览器会话那样过期；
-- 捕获的浏览器会话保存在 `browser-session.bin`，用 Windows DPAPI 加密，启动时无需 Chrome 即可恢复；
-- 捕获所有 `commandcode.ai` Cookie，而不是固定的几个名字，所以登录 Cookie 改名不会破坏检测；
-- 在独立 Chrome 配置里启用「继续浏览上次打开的网页」，让会话 Cookie 跨 Chrome 重启保留；
-- 浏览器路径下遇到 `401`/`403` 会清除被拒绝的会话，并重新打开 Command Code 登录页。
+> 截图全部使用合成数据：控制台与历史来自 `--demo` 和合成转录；读数条来自真实 Command Code 输入框，但账户字段已替换为演示值。服务卡片来自未安装读数条插件的新演示实例，所以显示「注意」状态。
 
-## 数据与存储
+---
 
-运行数据默认位于 `%LOCALAPPDATA%\CommandCodeQuota`。设置 `COMMANDCODE_QUOTA_DATA` 可以使用便携数据
-目录。
+## 🧩 Command Code 输入框读数条
 
-SQLite 数据库、加密后的 API Key、浏览器会话和日志都在这里。看板保存额度快照、使用记录、缓存桶、本机
-用量账本和按对话汇总；API Key 与浏览器会话使用 Windows DPAPI 加密。
+<p align="center">
+  <a href="docs/screenshots/readout-bar.png"><img src="docs/screenshots/readout-bar.png" alt="Command Code 输入框上方的读数条" width="100%"></a>
+</p>
 
-### 币种
+<p align="center">
+  <sub>真实 Command Code 输入框（深色主题），账户字段为演示值；<code>Ctx</code> 的破折号表示新对话还没有本会话统计。</sub>
+</p>
 
-设置抽屉可以在 `USD`（默认）和 `CNY` 之间切换显示币种。费用始终以 USD 获取和存储，切换币种只改变
-显示。CNY 模式下可编辑换算汇率（默认 `1 USD = 7.2 CNY`），因此离线也能工作，不依赖实时汇率接口。
+### 两个池
 
-换算只作用于真实费用字段（`cost_total`、`cost_input`、`cost_output`、`cost_cache` 和均价）。
-`monthly_remaining`、窗口用量等额度/credits 数字不是美元，永远不会被换算。
+| 池 | 指标 | 说明 |
+|---|---|---|
+| **本对话** | 本对话 token、对话费用、请求数、命中率、吞吐、上下文占用 | 只算屏幕上的会话；切对话会跟着变，永久留存 |
+| **账期** | 5 小时 / 本周 / 本月、credits 燃烧率（`c/m`） | 整个账户本期；切对话不会变，悬停会写明「账户本期合计」 |
 
-### 代理
-
-上游请求遵循 `*_proxy` 环境变量与 Windows 系统代理。每次请求都会重新构建 opener，所以 Clash、mihomo
-之类的代理客户端可以在 Command Code Quota 运行期间启停或更换端口，看板无需重启即可跟上。代理配置了
-但不可达时会直接连接重试一次；到 DevTools 端口的回环流量始终绕过代理。
-
-这在本机 DNS 把上游域名解析到仅代理可用的假 IP 段（例如 `198.18.0.0/15`）时尤其重要：直连会超时，
-而在启动时把「无代理」决定缓存下来的看板会一直卡到重启。
-
-### 上游限制
-
-Command Code 的 usage 接口只暴露最新的有界窗口（目前 1 天 / 100 条），并忽略范围查询参数。因此
-Command Code Quota 会把见过的每条记录存进本地 SQLite，7 天 / 30 天 / 全部视图都由本地历史拼出；
-更宽的区间会随着应用运行逐渐补齐。
-
-同一接口不返回会话标识，所以上游不提供按会话费用；本机的转录表可以给出这台机器上的按对话汇总。
-
-逐请求明细与缓存桶来自 `/internal/*`，只有登录后的浏览器会话才能读取。缺少该会话时，概览会回退到
-API Key 仍能读取的计费周期汇总（`/alpha/usage/summary`），并把对应卡片标为「本计费周期上游汇总」，
-避免把周期总数误认为所选区间的数字。
-
-### 缓存指标
-
-缓存 token 来自 `/internal/usage/charts`，它接受显式的 `from`/`to` 窗口（约一天），按模型和时间桶
-报告 `cacheReadInputTokens` / `cacheCreationInputTokens`。Command Code Quota 在本地保存这些桶并计算：
-
-- 命中率 = 缓存读取 token / 输入 token
-- 未命中 token = 输入 token - 缓存读取 token
-
-聚合 KPI 优先使用上游桶，因为它们覆盖完整的上游窗口；记录表只是较窄的样本（最新约 100 条），看板会
-标出差异。桶表为空时，命中率胶囊会退到转录侧
-（`cache_read / (input + cache_read)`），先取今天、再退近 7 天，并在悬停提示中写明来源与窗口。
-
-浏览器会话捕获默认使用 Chrome DevTools 端口 `9333`，可以与使用 `9222` 的工具并存。需要时用
-`COMMANDCODE_QUOTA_CHROME_CDP_PORT` 覆盖。
-
-## 注入到 Command Code 的读数条
-
-除了独立面板，Command Code Quota 还能把一行紧凑读数挂在 Command Code 输入框上方（见上方截图；
-其中数值为演示值）。它不是浮层，而是 composer flex 列里的真实布局节点，永远不会盖住宿主按钮。
-它没有图表，配色取自宿主自己的 CSS 变量，只跟随两套主题（浅色/深色），数字等宽对齐，并跟随宿主语言。
-
-胶囊按两个池分组；同名指标出现在不同池是故意的：
-
-- **本对话池**（只算屏幕上这一个会话，切对话会跟着变，且永久留存）：本对话 token 合计、对话费用
-  （美元）、请求数、命中率、吞吐（`tok/s`）与上下文占用。本对话 token 取宿主 `sessionStats.tokens`
-  与转录侧重算总量的较大者；两者是同一口径的两种记法，都不会往回走。两边都给不出数时显示破折号，
-  不会用 0 伪造一个看似成立的总数。
-- **账期池**（整个账户本期，切对话不会变）：5 小时 / 本周 / 本月余量与重置或账期倒计时、credits
-  燃烧率（`c/m`），以及本场没有数据时使用的账户级回落。
-
-吞吐是窗口均值。载体记录的是 `model_request_start` → `model_request_end` 的请求墙钟（含排队与等待），
-服务按 `Σ duration_ms` 归一。一次被拖长的调用会把整个窗口的 `tok/s` 压低，所以它不是峰值生成速度。
-面板侧的本地写入方会把这些请求耗时通过 `POST /api/usage/local` 落库；转录里没有任何逐请求时长字段，
-因此老对话的速度永远补不回来。
+- 本对话 token 取宿主 `sessionStats.tokens` 与转录侧重算总量的较大者；两者都不会往回走，两边都没有时显示破折号。
+- 吞吐是窗口均值：载体记录 `model_request_start` → `model_request_end` 的请求墙钟（含排队与等待），服务按 `Σ duration_ms` 归一。它不是峰值速度。
+- 转录里没有逐请求时长字段，因此老对话的速度无法补回；本地写入方会为之后的请求记时。
 
 ### 安装与更新
-
-Command Code 是 Electron 应用，页面 CSP 会拒绝注入的 `<script>`。读数条因此以**宿主自己加载的 mod**
-形式送达。可以在「服务与插件」卡片里安装，也可以用命令行：
 
 ```powershell
 python entry.py --install-mod      # 写入 ~/.commandcode/mods/ccq-gauge/
@@ -270,150 +320,222 @@ python entry.py --mod-status       # 查看安装状态与版本漂移
 python entry.py --uninstall-mod    # 只删除我们的目录
 ```
 
-文件写入 `~/.commandcode/mods/ccq-gauge/`（不在宿主安装目录里，所以应用更新不会抹掉）。如果同名目录
-不是本项目创建的（读不到匹配的 `manifest.json`），会拒绝覆盖并原样保留；其它 mod 一律不碰。
-
-「重载」只重写磁盘文件，**不会**热替换当前对话里已经挂载的读数条。宿主每个会话只读一次 mod 文件，
-所以安装或重载会在下一个新对话（或宿主重启后）生效。版本不一致时，服务卡片会分别写出「服务在推 vX /
-磁盘源码 vY / 已安装 vZ」，对应的修法分别是重启后端、重载插件、新建对话。
+文件写入 `~/.commandcode/mods/ccq-gauge/`，不在宿主安装目录里，应用更新不会抹掉。「重载」只重写磁盘文件，**不会**热替换当前对话里已挂载的读数条；宿主在下一个新对话（或重启后）才会加载新版本。
 
 ### 布局编辑
 
 行尾的齿轮进入编辑模式。编辑态下读数条永不裁剪；每颗胶囊出现虚线框和 `×`，行尾出现三个按钮：
 
-- **添加**：从下拉里放回任意被隐藏的指标；
-- **取消**：丢弃本次草稿（进入编辑时快照的 `order`/`hidden`）；
+- **添加**：从下拉里放回被隐藏的指标；
+- **取消**：丢弃本次草稿；
 - **保存**：写入 `localStorage` 的 `command-code-quota-layout-v2` 后退出。
 
-按住胶囊左右拖动可以排序。末端的状态点也是板面成员：可以拖动、可以当落点，但它不是指标，所以没有
-`×`、不出现在「添加」下拉里，也隐藏不掉。老存档没有 `status` 条目时按「缺的排末尾」接回来，正好是
-它本来被画着的位置，升级不会打乱已排好的顺序。保存的布局早于当前指标表时，新指标同样排在末尾，不会
-凭空消失。
-
-宽度只影响**呈现**，永远不改变**显示哪些指标**：单行 → 换行（最多三行）→ 依次舍弃额度表里的倒计时与
-进度条、只留数字 → 连高预算布局（`tall`）也放弃。只有与输入框重叠或窄到放不下一颗胶囊时，整条才会
-`visibility:hidden` 并置 `inert`。
+按住胶囊左右拖动可以排序；末端状态点也可以拖动，但不能隐藏。老存档没有 `status` 条目时按「缺的排末尾」接回来，升级不会打乱已排好的顺序。宽度只影响呈现，不改变显示哪些指标：单行 → 换行 → 舍弃倒计时与进度条 → 放弃高预算布局；只有与输入框重叠或窄到放不下一颗胶囊时才整体隐藏。
 
 ### 预览页
-
-想在不重启宿主的情况下确认位置、配色与降级行为，可以打开内置预览页。它复刻 Command Code 输入框的
-DOM 与主题变量，运行的就是同一份 `app/web/widget.js`：
 
 ```powershell
 python entry.py --serve --port 18927 --demo
 # 然后打开 http://127.0.0.1:18927/widget-preview.html
-# 加 ?late=1 复现真实挂载顺序（脚本先于 composer 执行）
-# 加 ?pace=1 让模拟的输出计数器逐轮前进，观察 tok/s 的形态
+# ?late=1 复现真实挂载顺序；?pace=1 让模拟输出计数器前进，观察 tok/s
 ```
 
-预览页使用模拟的宿主桥和真实的 `/api/live` 派生指标，只用于看效果，不是挂载通道。
+预览页复刻 Command Code 输入框的 DOM 与主题变量，运行同一份 `app/web/widget.js`；它只用于看效果，不是挂载通道。
 
-## 按对话的用量
+---
 
-面板底部的「对话用量」表每个对话一行：项目、主要模型、请求数、输入/输出 token、费用、耗时与最近活动
-时间。它不来自计费接口，而是由服务直接重算宿主自己写的追加式转录
-`~/.commandcode/projects/<项目>/<会话ID>.jsonl`。
+## 🔐 安全与隐私
 
-- **不需要登录。** 转录就在本机磁盘上；这张表也因此放在账户门控的 `#dashboard` 之外。
-- **不会自动清空。** 结果存在独立的 `conversation_usage` 表里，`prune()` 只清理额度快照。
-- **重算是幂等的。** 整份文件重算后整体替换，反复扫描不会翻倍。
-- **耗时是下界。** 转录里只有记录写完的时刻，相邻记录之间的间隔包含工具执行时间（中位数约 20 秒），
-  所以这一列叫「耗时」，不参与 `tok/s` 计算。
-- **增量扫描。** 只有大小或修改时间变过的文件会被重读；116 个对话全量重扫约 1 秒，稳态约 10 毫秒。
-  每轮最多重读 400 个文件，从未扫过的优先。
-- 用 `COMMANDCODE_QUOTA_TRANSCRIPTS` 可以指向别的转录目录。
-- 「重新计算」按钮调用 `POST /api/conversations/scan`；服务自己也每 45 秒增量扫描一次。
+- 只读取**你自己本机**的 Command Code 登录态与转录；仓库不含、不内嵌、不传输任何密钥。
+- API Key 与浏览器会话都使用 Windows DPAPI 加密；前端接口只返回脱敏内容，Key 不回传浏览器。
+- 面板没有 Python 桥（`js_api`），也没有调试端口；第二个实例不能抢同一个端口。
+- 本机服务只绑定 `127.0.0.1:18927`；上游请求只发往 Command Code 的官方接口。
+- 本机历史只存数值、模型名与会话 UUID，不存消息正文；转录里的绝对路径不会进入结果。
+- 浏览器会话捕获使用独立 Chrome 配置目录，端口 9333 只属于 Chrome。
+- 不注册登录自启；读数条跟随 Command Code 的启停。
 
-## 本机历史用量
+### 凭据查找顺序
 
-同一份转录还会**逐条**落进 `usage_ledger`，回答「哪一天、哪个模型花了多少」。「历史用量」区块位于
-对话表上方，同样不需要登录。
+1. `COMMAND_CODE_API_KEY`
+2. `COMMANDCODE_API_KEY`
+3. Command Code Quota 自己加密保存的 Key
+4. `%USERPROFILE%\.commandcode\auth.json` 或 `config.json`
+5. [CC Switch](https://github.com/farion1231/cc-switch) 的 `cc-switch.db`（只读取指向 Command Code 的 provider）
 
-- **来源：** `~/.commandcode/projects/**/*.jsonl` 的 assistant 记录；接口返回
-  `source: "local-transcripts"`。只存数值、模型名与会话 UUID，不存消息正文。
-- **与计费分开：** 上方 KPI 和趋势来自计费接口与聚合桶，这个区块只读本地账本；两者不合并，
-  数字不一致时先看来源。
-- 区间 7 / 30 / 90 天与全部；图是按日、按模型堆叠的 TOKEN，图例可点选隐藏模型。
-- **缺席不画成 0。** 没有时间戳的记录只进 `unknown` 总量，不进按天图；空态区分「还没有可读转录」
-  「区间内没有记录」「正在补齐历史」。
-- **升级后自动补账本。** `transcript_scan.ledger_at` 是独立检查点，旧数据库里的转录会在后续轮次重读
-  一次补账本，每轮最多 400 个文件，进度显示在区块右上角。
-- 页面每 45 秒静默重取一次，与服务端增量扫描同节拍；「重新计算」会同时刷新对话表和历史区块。
+设置抽屉里的「自动检测」可以重新扫描。浏览器会话是可选的，只有账户级逐请求明细需要它。
 
-## 日常使用与服务卡片
+### 保持登录
 
-双击 `CommandCodeQuota.exe`。它会复用正在运行的后端，或启动一个后端，然后打开面板。这条路上没有 cmd
-窗口、没有 PowerShell 窗口，也没有第二个 Python 进程。后端在窗口关闭后继续运行，所以下次启动只需
-重建面板。
+- CC Switch 里的 Command Code API Key 会被复用，不会像浏览器会话那样过期。
+- 浏览器会话保存在 `browser-session.bin`，用 DPAPI 加密，启动时无需 Chrome 即可恢复。
+- 捕获所有 `commandcode.ai` Cookie，登录 Cookie 改名不会破坏检测。
+- 在独立 Chrome 配置里启用「继续浏览上次打开的网页」，会话 Cookie 可跨 Chrome 重启保留。
+- 遇到 `401` / `403` 会清除被拒绝的会话，并重新打开登录页。
 
-面板顶部常驻「服务与插件」卡片，未连接账户时也显示。它每 15 秒（页面隐藏时 60 秒）读取一次
-`/api/backend`，把六件事分开报告，而不是只给一个「离线」：
+---
 
-| 检查 | 看什么 | 失败时怎么办 |
-| --- | --- | --- |
-| 后端服务 | PID、端口、模式、源码版/打包版、运行时长 | 再双击一次 `CommandCodeQuota.exe` |
-| 账户连接 | 是否配置了 API Key / 浏览器会话 | 在设置里点「连接账户」 |
-| 额度同步 | 上游快照年龄、刷新间隔与上次错误 | 看具体错误或 `watchdog.log` |
-| 版本 | 服务内存里的版本 vs 磁盘源码 | 服务旧了 →「重启后端」 |
-| 读数条插件 | `~/.commandcode/mods/ccq-gauge/` 是否安装、载荷是否与源码一致 | 「安装 / 重载插件」 |
-| 宿主载体 | `mod.lock` 的 PID、心跳、push/injected 与版本 | 新建对话 / 重启宿主 / 重启后端 |
+## 🔧 配置与数据
 
-卡片还有四个动作：
+### 数据目录
 
-- **安装 / 重载插件**：把 `app/web/widget.js` 与 `mod/index.ts` 重新写进
-  `~/.commandcode/mods/ccq-gauge/`。同名目录若不是本插件创建的，拒绝覆盖并原样保留。重载只重写磁盘
-  文件，当前对话里已挂载的读数条要等下一个新对话或宿主重启才会更新。
-- **卸载插件**：只删除我们的目录。已经挂在宿主里的读数条要等宿主重启或新建对话才消失；
-  `uninstall.ps1` 保留同一条清除路径。
-- **重启后端**：只在 Windows、真实数据、监听 `127.0.0.1:18927` 的实例上可用。它调用重启助手，等旧
-  PID 退出后启动新的无窗口实例；页面最多等 45 秒并自动重新加载。演示实例或非标准端口会显示原因。
-- **退出**：停止后端。关闭面板窗口不会。
+默认 `%LOCALAPPDATA%\CommandCodeQuota`；设置 `COMMANDCODE_QUOTA_DATA` 可以使用便携目录。
 
-后端不占终端窗口；stdout/stderr 落在数据目录的 `service.*.log`，诊断写入 `watchdog.log`。面板不带
-调试端口，也没有 Python 桥。宿主更新后要回读接口结构，可以自己带 `--remote-debugging-port` 启动一次
-宿主，再运行 `tools\probe_host_bridge.py`；读数条自己的挂载路径不需要这个端口。
+```text
+%LOCALAPPDATA%\CommandCodeQuota\
+├── quota.db                 额度快照、使用记录、缓存桶、历史账本与对话用量
+├── credential.bin           加密保存的 API Key（可选）
+├── browser-session.bin      加密保存的浏览器会话（可选）
+├── mod.lock / mod.log       宿主载体心跳与日志
+├── watchdog.log             服务启动、刷新与重启记录
+├── service.out.log          后端 stdout
+├── service.err.log          后端 stderr
+├── panel.log                面板窗口日志
+├── restart.log              重启助手日志
+├── webview-profile\         面板的 WebView2 配置（主题等）
+└── chrome-profile\          浏览器会话捕获配置（可选）
+```
 
-`python entry.py --status` 只回答还剩的问题：有几个宿主进程、谁在服务端口、载体多久没有心跳。
+### 环境变量
 
-## 测试
+<details>
+<summary><b>数据、凭据与读数条</b></summary>
+
+| 变量 | 作用 |
+|---|---|
+| `COMMANDCODE_QUOTA_DATA` | 覆盖数据目录 |
+| `COMMAND_CODE_API_KEY` / `COMMANDCODE_API_KEY` | 直接提供 API Key |
+| `COMMANDCODE_QUOTA_TRANSCRIPTS` | 指向别的会话转录目录（测试 / 排查用） |
+| `COMMANDCODE_QUOTA_CHROME_CDP_PORT` | 覆盖 Chrome DevTools 端口（默认 9333） |
+| `COMMANDCODE_QUOTA_CHROME_PROFILE` / `COMMANDCODE_QUOTA_CHROME_EXE` | 指定浏览器捕获使用的配置 / Chrome 可执行文件 |
+| `COMMANDCODE_QUOTA_PANEL_PROFILE` | 覆盖面板 WebView2 配置目录 |
+| `COMMANDCODE_QUOTA_PANEL_DEBUG` | 设为 `1` 时启用面板 DOM 探针（只读） |
+| `COMMANDCODE_QUOTA_PANEL_QUIET` | 面板启动时减少提示 |
+| `*_proxy` | 标准代理环境变量；回环流量始终绕过代理 |
+
+</details>
+
+### 币种
+
+设置抽屉可在 `USD`（默认）和 `CNY` 之间切换。费用始终以 USD 获取和存储，切换只改变显示；CNY 模式使用可编辑汇率（默认 `1 USD = 7.2 CNY`），离线可用。额度与 credits 不是美元，永不换算。
+
+### 代理
+
+上游请求遵循 `*_proxy` 与 Windows 系统代理。每次请求都会重建 opener，Clash / mihomo 启停或换端口不需要重启看板；代理不可达时直连重试一次，回环流量始终绕过代理。
+
+### 上游限制
+
+Command Code 的 usage 接口只暴露最新有界窗口（目前 1 天 / 100 条），并忽略范围参数。Command Code Quota 把见过的记录存进本地 SQLite，7 天 / 30 天 / 全部视图由本地历史拼出；更宽区间会随应用运行补齐。
+
+上游不返回会话标识，所以不提供上游按会话费用；本机转录表可以给出这台机器上的按对话汇总。
+
+### 缓存指标
+
+缓存 token 来自 `/internal/usage/charts`（约一天窗口），按模型和时间桶报告 `cacheReadInputTokens` / `cacheCreationInputTokens`。看板计算：
+
+- 命中率 = 缓存读取 token / 输入 token
+- 未命中 = 输入 token - 缓存读取 token
+
+聚合 KPI 优先使用上游桶；记录表只是最近约 100 条的样本。桶表为空时退到转录侧 `cache_read / (input + cache_read)`，先今天、再近 7 天，并在悬停提示里写明来源与窗口。
+
+---
+
+## 🗂️ 项目结构
+
+```text
+Command-Code-quota/
+├── entry.py                       # 源码入口：serve / panel / chrome / mod 命令
+├── exe_entry.py                   # PyInstaller 入口，模式在 app/exelaunch.py
+├── app/
+│   ├── server.py                  # 本地 HTTP 服务与轮询
+│   ├── store.py                   # SQLite 存储
+│   ├── commandcode_api.py         # 上游接口
+│   ├── credentials.py             # 凭据查找与 DPAPI
+│   ├── chrome_mode.py             # 浏览器会话捕获
+│   ├── panel.py                   # WebView2 面板壳
+│   ├── launcher.py / exelaunch.py # 打包版启动与重启助手
+│   ├── mod_install.py             # 读数条 mod 安装
+│   ├── transcripts.py             # 转录重算
+│   ├── service_health.py          # 服务卡片六项检查
+│   ├── watchdog.py                # 诊断、PID 与载体状态
+│   └── web/                       # 看板与读数条前端
+├── mod/index.ts                   # 宿主侧 mod 载荷
+├── tools/                         # 构建、快捷方式、探针与诊断
+├── tests/                         # unittest 测试套件
+├── docs/                          # 设计记录、排查记录与截图
+├── assets/                        # 应用图标
+├── install.ps1 / uninstall.ps1    # 源码安装与卸载
+├── open-panel.ps1                 # 源码侧启动器
+└── packaging/                     # PyInstaller spec
+```
+
+---
+
+## 🧪 开发与测试
+
+运行全部单元测试：
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-测试覆盖 API 归一化、存储、凭据、代理、面板、启动器、服务健康、转录/历史、读数条组件和 mod 载体。
-exe 构建脚本会在打包前运行整套测试。
+构建并校验 exe：
 
-## 项目结构
+```powershell
+python tools\build_exe.py
+```
 
-| 路径 | 用途 |
-| --- | --- |
-| `entry.py` | 源码入口：serve、panel、Chrome 捕获、状态、mod 安装/卸载 |
-| `exe_entry.py` | PyInstaller 入口；打包模式位于 `app/exelaunch.py` |
-| `app/` | 后端、SQLite 存储、面板壳、启动器、mod 安装器、转录、健康检查、watchdog |
-| `app/web/` | 看板（`index.html`、`app.js`、`styles.css`）与读数条（`widget.js`） |
-| `mod/index.ts` | 挂载读数条的宿主侧 mod 载荷 |
-| `tools/` | 构建、快捷方式、宿主探针、诊断与组件测试 |
-| `tests/` | `unittest` 测试套件 |
-| `docs/` | 设计记录、排查记录与截图 |
-| `assets/` | 应用图标 |
+更多文档：
 
-## 文档
+- [设计与决策记录](docs/DESIGN.md)
+- [Mod 注入通路](docs/MODS-INJECTION.md)
+- [MCP sidecar 评估](docs/MCP-SIDECAR.md)
+- [切换项目卡顿排查](docs/CHAT-SWITCH-FREEZE.zh.md)
+- [文档索引](docs/README.md)
 
-从 [docs/README.md](docs/README.md) 开始。主要设计记录是 [docs/DESIGN.md](docs/DESIGN.md)；
-注入通路的来龙去脉在 [docs/MODS-INJECTION.md](docs/MODS-INJECTION.md)。
+---
 
-## 致谢
+## 🩺 常见问题
 
-Command Code Quota 派生自 **langjinusi985360** 的
-**[GOAT Gauge](https://github.com/langjinusi985360/goat-gauge)**。上游项目奠定了本地优先看板、
-额度模型与本地存储的基础，本仓库在此基础上继续扩展。感谢上游作者与所有贡献者。
+| 现象 | 处理 |
+|---|---|
+| 双击 exe 没有窗口 | 确认 WebView2 Runtime 已安装；看 `panel.log` 的退出码（2 / 3 / 4 / 5） |
+| 服务卡片后端写「源码版」 | exe 复用了源码后端；先用卡片「退出」，再双击 exe |
+| 额度 / 费用不刷新 | 检查 API Key、网络与代理；看 `watchdog.log` 的上游错误 |
+| 逐请求明细为空 | 逐请求明细依赖可选的浏览器会话；额度、本机历史与对话用量不需要 |
+| 使用记录只有约 100 条 | 上游只给最近样本；切换到 7 天 / 30 天看本地汇总 |
+| 读数条没有出现 | 在卡片里安装 / 重载插件，然后新建对话或重启宿主 |
+| 读数条显示破折号 | 服务未运行或本场没有数据；不会用 0 伪造读数 |
+| `Ctx` 一直显示破折号 | 新对话还没有本会话统计；发一次消息后再看 |
+| 端口 18927 被占用 | 已有服务在运行；用卡片退出旧实例，或复用现有服务 |
+| 代理环境下请求超时 | 确认系统代理可用；回环流量不走代理，直连重试已内置 |
+| 想迁移数据 | 设置 `COMMANDCODE_QUOTA_DATA` 到新的目录 |
+| 想彻底卸载插件 | 卡片「卸载插件」或 `python entry.py --uninstall-mod`；卸载器也只删我们的目录 |
 
-项目还与 [CC Switch](https://github.com/farion1231/cc-switch) 互操作，用于发现本机凭据。
+---
 
-## 许可证
+## 🙏 致谢
 
-MIT，见 [LICENSE](LICENSE)。上游版权声明予以保留。
+- **上游作者 [langjinusi985360](https://github.com/langjinusi985360)**：本项目的基础来自 [langjinusi985360/goat-gauge](https://github.com/langjinusi985360/goat-gauge)。本地优先看板、额度模型、SQLite 存储与基础界面由上游完成；没有上游，就没有这个项目。
+- 上游 `LICENSE` 与本项目保留的上游代码继续沿用 MIT 许可，便于合并上游更新。
+- 感谢 **pywebview**、**Microsoft WebView2**、**PyInstaller** 与 **Node.js**（构建检查）提供运行 / 构建基础。
+- 感谢 [CC Switch](https://github.com/farion1231/cc-switch) 提供本机凭据互操作。
+- 本项目新增的控制台、读数条、历史功能、文档与截图由 [HumanMus1c](https://github.com/HumanMus1c) 维护。
 
-Command Code 与 GOAT 是其各自所有者的名称或商标。本项目是独立、非官方的工具，与 Command Code
-没有隶属或背书关系。
+如果这个项目对你有帮助，欢迎给[上游仓库](https://github.com/langjinusi985360/goat-gauge)和[本项目](https://github.com/HumanMus1c/Command-Code-quota)各点一个 ⭐。
+
+---
+
+## 📄 开源协议
+
+本项目沿用上游的 **MIT License**。
+
+- 上游 GOAT Gauge 及本项目保留的上游代码：Copyright (c) 2026 [langjinusi985360](https://github.com/langjinusi985360)
+- 本项目新增的面板、读数条、历史功能、文档与截图：在 MIT 许可下分发
+
+完整许可文本见 [LICENSE](LICENSE)。你可以自由使用、修改、分发，包括商业用途，但需保留版权声明和许可声明。
+
+---
+
+## ⚠️ 免责声明
+
+> 本项目为**非官方**工具，与 Command Code、GOAT 及其运营方均无任何隶属关系。额度与用量接口可能随上游更新而变化，且不另行通知；使用风险自负。请遵守相关服务条款，仅用于个人用途。
