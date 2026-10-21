@@ -4,7 +4,7 @@
 
 **Local-first usage dashboard for Command Code GOAT**
 
-Quota, credits, costs, and history stay on your machine — plus a readout bar above the Command Code composer.
+Quota, credits, costs, and history stay on your machine — and the composer readout is delivered as a Command Code MOD.
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
@@ -15,6 +15,22 @@ Quota, credits, costs, and history stay on your machine — plus a readout bar a
 [![Based on upstream](https://img.shields.io/badge/upstream-langjinusi985360%2Fgoat--gauge-F59E0B?style=flat&logo=github&logoColor=white)](https://github.com/langjinusi985360/goat-gauge)
 
 </div>
+
+## 🧩 The readout bar in Command Code (MOD)
+
+<p align="center">
+  <a href="docs/screenshots/readout-bar.png"><img src="docs/screenshots/readout-bar.png" alt="Readout bar above the Command Code composer" width="100%"></a>
+</p>
+
+<p align="center">
+  <sub>The real Command Code composer (dark theme) with demo values; <code>Ctx</code> is a dash because a new conversation has no session stats yet.</sub>
+</p>
+
+Command Code exposes an **official mod (plugin) extension surface that is still immature**. This project uses it directly: `ccq-gauge` is installed under `~/.commandcode/mods/ccq-gauge/`, loaded by the host itself, and mounts the readout in the host's main process through `executeJavaScript`.
+
+- **No host patch and no debug port.** The mod never touches the Command Code install directory and does not require `--remote-debugging-port`.
+- **Install / reload from the panel.** The `服务与插件` card writes the payload, or run `python entry.py --install-mod`. The host reads the mod once per conversation, so a new conversation or a host restart is needed to pick up a new version.
+- **Built around an experimental API.** The host's mod surface is not stable yet; when it changes, versions can drift. The service card reports "service pushes vX / source vY / installed vZ" and names the fix. The panel and local history keep working without the mod.
 
 <p align="center">
   <a href="docs/screenshots/dashboard-light.png"><img src="docs/screenshots/dashboard-hero.png" alt="Command Code Quota console (light)" width="100%"></a>
@@ -291,15 +307,9 @@ Card actions:
 
 ---
 
-## 🧩 The readout bar in Command Code
+## 🧩 Readout bar details: pools and controls
 
-<p align="center">
-  <a href="docs/screenshots/readout-bar.png"><img src="docs/screenshots/readout-bar.png" alt="Readout bar above the Command Code composer" width="100%"></a>
-</p>
-
-<p align="center">
-  <sub>The real Command Code composer (dark theme) with demo values; <code>Ctx</code> shows a dash because a new conversation has no session stats yet.</sub>
-</p>
+MOD delivery and the screenshot are at the top; this section covers the two pools, installation details, the layout editor, and the preview.
 
 ### Two pools
 
@@ -504,6 +514,7 @@ More documentation:
 | Per-request records are empty | They need the optional browser session; quota, local history, and conversations do not |
 | Usage records stop around 100 | The upstream returns only a sample; switch to 7 / 30 days for local totals |
 | The readout bar is missing | Install / reload the plugin in the card, then start a new conversation or restart the host |
+| The readout bar disappears or version drifts after a host update | The official mod surface is still immature; reload the plugin in the card, then start a new conversation or restart the host |
 | The readout bar shows dashes | The service is not running or this conversation has no data; a zero is never fabricated |
 | `Ctx` stays a dash | A new conversation has no session stats yet; send a message and check again |
 | Port 18927 is taken | A service is already running; stop the old instance in the card or reuse it |

@@ -4,7 +4,7 @@
 
 **Command Code GOAT 的本地优先用量看板**
 
-额度、credits、费用与历史都留在本机，并可把一行读数条挂到 Command Code 输入框上方。
+额度、credits、费用与历史都留在本机，输入框上方的读数条以 Command Code MOD 方式交付。
 
 [English](README.md) | **简体中文**
 
@@ -15,6 +15,22 @@
 [![Based on upstream](https://img.shields.io/badge/upstream-langjinusi985360%2Fgoat--gauge-F59E0B?style=flat&logo=github&logoColor=white)](https://github.com/langjinusi985360/goat-gauge)
 
 </div>
+
+## 🧩 Command Code 输入框读数条（MOD）
+
+<p align="center">
+  <a href="docs/screenshots/readout-bar.png"><img src="docs/screenshots/readout-bar.png" alt="Command Code 输入框上方的读数条" width="100%"></a>
+</p>
+
+<p align="center">
+  <sub>真实 Command Code 输入框（深色主题），账户字段为演示值；<code>Ctx</code> 的破折号表示新对话还没有本会话统计。</sub>
+</p>
+
+Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面**。本项目直接使用它：`ccq-gauge` 安装在 `~/.commandcode/mods/ccq-gauge/`，由宿主自己加载，并在宿主主进程里通过 `executeJavaScript` 把读数条挂进页面。
+
+- **不改宿主、不加调试端口。** 不碰 Command Code 安装目录，也不需要 `--remote-debugging-port`。
+- **在面板里安装 / 重载。** 「服务与插件」卡片负责写入载荷，也可以运行 `python entry.py --install-mod`；宿主每个会话只读一次 mod，所以要新建对话或重启宿主才能加载新版本。
+- **围绕实验性接口设计。** 宿主的 mod 扩展面还不稳定，接口变化时版本会漂移；服务卡片会写出「服务在推 vX / 磁盘源码 vY / 已安装 vZ」并给出修法。即使不装 mod，面板与本机历史也能正常工作。
 
 <p align="center">
   <a href="docs/screenshots/dashboard-light.png"><img src="docs/screenshots/dashboard-hero.png" alt="Command Code Quota 控制台（浅色）" width="100%"></a>
@@ -291,15 +307,9 @@ python entry.py --chrome
 
 ---
 
-## 🧩 Command Code 输入框读数条
+## 🧩 读数条细节：指标池与操作
 
-<p align="center">
-  <a href="docs/screenshots/readout-bar.png"><img src="docs/screenshots/readout-bar.png" alt="Command Code 输入框上方的读数条" width="100%"></a>
-</p>
-
-<p align="center">
-  <sub>真实 Command Code 输入框（深色主题），账户字段为演示值；<code>Ctx</code> 的破折号表示新对话还没有本会话统计。</sub>
-</p>
+MOD 交付方式与截图见页面顶部；本节展开两个指标池、安装细节、布局编辑与预览页。
 
 ### 两个池
 
@@ -504,6 +514,7 @@ python tools\build_exe.py
 | 逐请求明细为空 | 逐请求明细依赖可选的浏览器会话；额度、本机历史与对话用量不需要 |
 | 使用记录只有约 100 条 | 上游只给最近样本；切换到 7 天 / 30 天看本地汇总 |
 | 读数条没有出现 | 在卡片里安装 / 重载插件，然后新建对话或重启宿主 |
+| Command Code 更新后读数条消失或版本漂移 | 官方 mod 扩展面尚未稳定；在卡片里重载插件，然后新建对话或重启宿主 |
 | 读数条显示破折号 | 服务未运行或本场没有数据；不会用 0 伪造读数 |
 | `Ctx` 一直显示破折号 | 新对话还没有本会话统计；发一次消息后再看 |
 | 端口 18927 被占用 | 已有服务在运行；用卡片退出旧实例，或复用现有服务 |
