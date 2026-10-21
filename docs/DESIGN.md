@@ -2028,6 +2028,7 @@
 
 ### 18.5 commit
 
-- `[feat] Demote the optional browser login out of the main path`（引导/设置/记录表/删除常驻提示 + 测试 + README/本节）
-- 本条 hash 由下一轮 `[docs] Backfill this round's hashes...` 回填。
+- `169e91b` `[feat] Demote the optional browser login out of the main path`
+  （引导/设置/记录表/删除常驻提示 + 测试 + README/本节）
+- 本行与上面 hash 的补正提交是下一条 `[docs] Backfill this round's hashes...`。
 - 回滚点 `dac2b7b`（本轮改动前的干净树）。
