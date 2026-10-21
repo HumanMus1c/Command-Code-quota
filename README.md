@@ -28,15 +28,17 @@ history locally, and encrypts saved credentials with Windows DPAPI.
 |:---:|:---:|
 | ![Model usage by cost](docs/screenshots/models-cost.png) | ![Usage records](docs/screenshots/records.png) |
 
-| Service and plugin card | Readout bar preview |
+| Service and plugin card | Readout bar in Command Code |
 |:---:|:---:|
 | ![Service and plugin card](docs/screenshots/service-panel.png) | ![Readout bar](docs/screenshots/readout-bar.png) |
 
-All screenshots come from `--demo` with synthetic transcripts. No real account, key, or
-usage history appears in them. The service card is from a fresh demo instance where the
-readout mod is not installed, so it is showing its "attention" state. The dashboard UI is
-currently Simplified Chinese; the injected readout follows the host's language (`zh-*` →
-Chinese, anything else → English).
+All screenshots use synthetic data: the dashboard and history images come from `--demo` with
+synthetic transcripts, and the readout bar is the real Command Code composer with demo values
+substituted for the account fields. No real account, key, or usage history appears in them.
+The service card is from a fresh demo instance where the readout mod is not installed, so it
+is showing its "attention" state. The dashboard UI is currently Simplified Chinese; the
+injected readout follows the host's language (`zh-*` → Chinese, anything else → English, as in
+this capture).
 
 ## How it reads your account
 
@@ -287,10 +289,10 @@ alongside tools that use `9222`. Override it with `COMMANDCODE_QUOTA_CHROME_CDP_
 ## The readout bar in Command Code
 
 Besides the standalone panel, Command Code Quota can mount a compact readout directly above
-the Command Code input box. It is not an overlay: it is a real layout node in the composer's
-flex column, and it never covers the host's buttons. It has no charts, uses the host's own
-CSS variables and two themes (light/dark), aligns numbers in monospace, and follows the
-host's language.
+the Command Code input box (screenshot above; values are demo values). It is not an overlay:
+it is a real layout node in the composer's flex column, and it never covers the host's
+buttons. It has no charts, uses the host's own CSS variables and two themes (light/dark),
+aligns numbers in monospace, and follows the host's language.
 
 The chips are grouped into two pools, and the same-looking name in different pools is
 intentional:
