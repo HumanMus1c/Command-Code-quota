@@ -195,6 +195,24 @@ class ConversationScanTestCase(unittest.TestCase):
         self.assertEqual(rows[0]["requests"], 2)
         self.assertEqual(rows[0]["tokens_out"], 350, "the appended call, without double-counting")
 
+    def test_transcripts_past_the_first_page_are_not_starved(self) -> None:
+        # The cap limits re-reads, not the enumeration. Slicing the sorted glob first used
+        # to leave files 401+ unread forever, even when everything before them was settled.
+        root = Path(self._tmp.name) / "many" / "d-bulk"
+        root.mkdir(parents=True)
+        for index in range(405):
+            (root / f"c{index:04d}.jsonl").write_text(
+                usage("2026-10-18T01:00:10Z", model="m/x", out=index + 1) + "\n",
+                encoding="utf-8",
+            )
+        first = transcripts.scan(self.store, root=root.parent)
+        self.assertEqual((first["files"], first["pending"], first["changed"]), (405, 405, 400))
+        second = transcripts.scan(self.store, root=root.parent)
+        self.assertEqual((second["pending"], second["changed"], second["skipped"]), (5, 5, 400))
+        third = transcripts.scan(self.store, root=root.parent)
+        self.assertEqual((third["pending"], third["changed"], third["skipped"]), (0, 0, 405))
+        self.assertEqual(len(self.store.conversation_usage_list(limit=500)), 405)
+
     def test_the_root_can_be_pointed_at_a_fixture(self) -> None:
         with mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_TRANSCRIPTS": str(self.transcript.parent.parent)}):
             self.assertEqual(transcripts.transcript_root(), self.transcript.parent.parent)

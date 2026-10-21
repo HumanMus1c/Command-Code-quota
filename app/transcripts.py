@@ -25,7 +25,7 @@ from typing import Any, Iterator
 # A conversation's own project directory, e.g. "d-documents-git-hub-win-win". The absolute
 # cwd is deliberately not kept: the slug says which project it was without exporting a
 # path that may carry an account name.
-MAX_FILES_PER_SCAN = 400
+MAX_REREADS_PER_SCAN = 400
 # One assistant entry may legitimately sit minutes behind its parent (a long tool run).
 # Beyond this the gap is "the user was away", not "the model was writing".
 BUSY_GAP_MAX_MS = 30 * 60_000
@@ -144,7 +144,9 @@ def scan(store: Any, *, root: Path | str | None = None, force: bool = False) -> 
     """Fold every changed transcript into ``conversation_usage``.
 
     A file is re-read only when its size or mtime moved, so keeping 116 conversations
-    current costs a stat() per conversation plus the bytes of the ones that grew.
+    current costs a stat() per conversation plus the bytes of the ones that grew. At most
+    ``MAX_REREADS_PER_SCAN`` files are re-read per run; the rest stay pending and are
+    picked up by the next scan (never-scanned files first).
     """
     base = transcript_root(root)
     started = time.time()
@@ -155,16 +157,24 @@ def scan(store: Any, *, root: Path | str | None = None, force: bool = False) -> 
     requests = 0
     skipped = 0
     files = 0
-    for path in sorted(base.glob("*/*.jsonl"))[:MAX_FILES_PER_SCAN]:
+    pending: list[tuple[Path, tuple[int, int], bool]] = []
+    for path in sorted(base.glob("*/*.jsonl")):
         files += 1
         try:
             stat = path.stat()
         except OSError:
             continue
         stamp = (int(stat.st_size), int(stat.st_mtime * 1000))
-        if not force and store.transcript_state(str(path)) == stamp:
+        state = store.transcript_state(str(path))
+        if not force and state == stamp:
             skipped += 1
             continue
+        # Never-scanned files first. Slicing the sorted glob before this check used to
+        # starve every transcript past the cap forever; limiting the re-reads instead
+        # lets the next run pick up whatever this one did not reach.
+        pending.append((path, stamp, state is not None))
+    pending.sort(key=lambda item: item[2])
+    for path, stamp, _scanned_before in pending[:MAX_REREADS_PER_SCAN]:
         row = aggregate_transcript(path)
         if row:
             store.upsert_conversation_usage(row)
@@ -181,6 +191,7 @@ def scan(store: Any, *, root: Path | str | None = None, force: bool = False) -> 
         "ok": True,
         "root": str(base),
         "files": files,
+        "pending": len(pending),
         "changed": changed,
         "skipped": skipped,
         "sessions": sessions,
