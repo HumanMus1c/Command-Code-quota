@@ -5,6 +5,9 @@ const POLL_VISIBLE_MS = 2500;
 const POLL_HIDDEN_MS = 15000;
 const RESET_REFRESH_COOLDOWN_MS = 30000;
 const RECORDS_SYNC_THROTTLE_MS = 4000;
+// A loopback read that never answers must settle so the in-flight flags can clear.
+// Mutations opt in via timeoutMs; a slow refresh/scan is allowed to finish.
+const API_READ_TIMEOUT_MS = 15000;
 const MODEL_COLORS = [
   "#7c5cf6",
   "#4f8ef7",
@@ -215,16 +218,49 @@ function bindEvents() {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    cache: "no-store",
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
-  });
-  let payload = {};
+  const { timeoutMs, signal, headers, ...init } = options;
+  const method = String(init.method || "GET").toUpperCase();
+  const limit = timeoutMs === undefined
+    ? (method === "GET" ? API_READ_TIMEOUT_MS : 0)
+    : Number(timeoutMs);
+  if (signal) {
+    init.signal = signal;
+  } else if (limit > 0) {
+    init.signal = AbortSignal.timeout(limit);
+  }
+  const ownTimeout = !signal && limit > 0;
+  const timedOut = (error) =>
+    ownTimeout && error && (error.name === "TimeoutError" || error.name === "AbortError");
+  let response;
   try {
-    payload = await response.json();
+    response = await fetch(path, {
+      cache: "no-store",
+      headers: { "Content-Type": "application/json", ...(headers || {}) },
+      ...init,
+    });
+  } catch (error) {
+    if (timedOut(error)) {
+      throw new Error("本地服务响应超时");
+    }
+    throw error;
+  }
+  let text;
+  try {
+    text = await response.text();
+  } catch (error) {
+    if (timedOut(error)) {
+      throw new Error("本地服务响应超时");
+    }
+    throw error;
+  }
+  let payload;
+  try {
+    payload = JSON.parse(text);
   } catch {
-    payload = {};
+    throw new Error(`服务返回了无法解析的数据（HTTP ${response.status}）`);
+  }
+  if (!payload || typeof payload !== "object") {
+    throw new Error(`服务返回了无法解析的数据（HTTP ${response.status}）`);
   }
   if (!response.ok || payload.ok === false) {
     throw new Error(payload.error || `请求失败（HTTP ${response.status}）`);

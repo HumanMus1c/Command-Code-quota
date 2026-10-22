@@ -387,6 +387,15 @@ const METRICS = 13;
 const METRIC_IDS = new Set(["five", "week", "month", "ctx", "session", "chatcost", "burn",
   "cache", "rate", "requests", "tokens", "cost", "avg"]);
 const onlyMetrics = (ids) => ids.filter((id) => METRIC_IDS.has(id));
+// Values only: labels intentionally change with the host language, while every
+// number, bar and countdown must survive the switch untouched.
+const metricValues = (row) => row.children
+  .filter((chip) => chip.dataset && METRIC_IDS.has(chip.dataset.metric))
+  .map((chip) => {
+    const hit = /<em>([\s\S]*?)<\/em>/.exec(chip.innerHTML || "");
+    return `${chip.dataset.metric}=${hit ? hit[1] : ""}`;
+  })
+  .join("|");
 
 (async () => {
   // ---- 1. mounts directly above the composer, inside its flex column ----
@@ -681,9 +690,13 @@ const onlyMetrics = (ids) => ids.filter((id) => METRIC_IDS.has(id));
   await tick();
   const liveWidget = findById(live.doc.documentElement, "command-code-quota-widget");
   check("i18n: starts chinese", /<b>周<\/b>/.test(liveWidget.shadow.getElementById("row").innerHTML));
+  const liveValues = metricValues(liveWidget.shadow.getElementById("row"));
   live.doc.documentElement.lang = "en";
   liveRun.fireHeartbeat();
   await tick();
+  check("i18n: language switch leaves every value untouched",
+    liveValues === metricValues(liveWidget.shadow.getElementById("row")),
+    `${liveValues} -> ${metricValues(liveWidget.shadow.getElementById("row"))}`);
   check("i18n: heartbeat picks up the language switch",
     /<b>Week<\/b>/.test(liveWidget.shadow.getElementById("row").innerHTML) &&
       !/<b>周<\/b>/.test(liveWidget.shadow.getElementById("row").innerHTML),
@@ -1594,8 +1607,101 @@ const onlyMetrics = (ids) => ids.filter((id) => METRIC_IDS.has(id));
 """
 
 
+LOCALE_DRIVER = r"""
+const fs = require("fs");
+const vm = require("vm");
+const source = fs.readFileSync(process.argv[2], "utf8");
+const marker = "const LOCALES = {";
+const at = source.indexOf(marker);
+if (at < 0) {
+  console.log("FAIL could not locate LOCALES");
+  process.exit(1);
+}
+const start = source.indexOf("{", at);
+let depth = 0;
+let quote = null;
+let escape = false;
+let end = -1;
+for (let i = start; i < source.length; i += 1) {
+  const ch = source[i];
+  if (quote) {
+    if (escape) { escape = false; continue; }
+    if (ch === "\\") { escape = true; continue; }
+    if (ch === quote) quote = null;
+    continue;
+  }
+  if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
+  if (ch === "{") depth += 1;
+  else if (ch === "}") {
+    depth -= 1;
+    if (depth === 0) { end = i; break; }
+  }
+}
+if (end < 0) {
+  console.log("FAIL could not parse LOCALES");
+  process.exit(1);
+}
+const locales = vm.runInNewContext("(" + source.slice(start, end + 1) + ")");
+const keys = Object.keys(locales.en).sort();
+const params = (text) => [...String(text).matchAll(/\{(\w+)\}/g)].map((hit) => hit[1]).sort().join(",");
+const issues = [];
+for (const code of ["zh"]) {
+  const other = Object.keys(locales[code]).sort();
+  if (JSON.stringify(other) !== JSON.stringify(keys)) {
+    issues.push(`${code}: keys ${other.join(",")} != ${keys.join(",")}`);
+  }
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(locales[code], key)) continue;
+    if (params(locales[code][key]) !== params(locales.en[key])) {
+      issues.push(`${code}.${key}: {${params(locales[code][key])}} != {${params(locales.en[key])}}`);
+    }
+  }
+}
+if (issues.length) {
+  console.log(`FAIL\n${issues.join("\n")}`);
+  process.exit(1);
+}
+console.log(`PASS ${keys.length} keys aligned`);
+"""
+
+
 def node_available() -> bool:
     return shutil.which("node") is not None
+
+
+@unittest.skipUnless(node_available(), "node is not installed")
+class WidgetLocaleParityTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.driver = Path(self._tmp.name) / "locale_driver.js"
+        self.driver.write_text(LOCALE_DRIVER, encoding="utf-8")
+
+    def run_driver(self, target: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["node", str(self.driver), str(target)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+
+    def test_dictionaries_stay_aligned(self) -> None:
+        result = self.run_driver(WIDGET)
+        output = (result.stdout or "") + (result.stderr or "")
+        self.assertEqual(result.returncode, 0, output)
+        self.assertIn("PASS", output)
+
+    def test_the_alignment_guard_fires_on_a_missing_key(self) -> None:
+        source = WIDGET.read_text(encoding="utf-8")
+        broken = source.replace('      week: "周",\n', "", 1)
+        self.assertNotEqual(broken, source, "the sabotage anchor moved; update this test")
+        target = Path(self._tmp.name) / "widget-broken.js"
+        target.write_text(broken, encoding="utf-8")
+        result = self.run_driver(target)
+        self.assertNotEqual(result.returncode, 0, "a missing key must fail the parity guard")
+        self.assertIn("FAIL", (result.stdout or "") + (result.stderr or ""))
 
 
 @unittest.skipUnless(node_available(), "node is not installed")
