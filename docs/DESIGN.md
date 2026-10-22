@@ -2032,3 +2032,60 @@
   （引导/设置/记录表/删除常驻提示 + 测试 + README/本节）
 - 本行与上面 hash 的补正提交是下一条 `[docs] Backfill this round's hashes...`。
 - 回滚点 `dac2b7b`（本轮改动前的干净树）。
+
+## 19. 面板请求的结算与本地化守卫（2026-10-22）
+
+### 19.1 动机与基线
+
+- 上游 `antigrative-dashboard` 本轮（`e14e318..03a3794`，v0.8.8）只有 6 个提交：
+  繁体中文、3 条测试加固、1 条 RPC 结算修复、1 个合并。逐条评审后只采纳 `03a3794` 的
+  **失败路径必须结算**这一条；繁体词典、Node `--test-timeout` 均不移植（宿主只出 en/zh）。
+- 复核面板客户端时发现两个真实缺口：`api()` 把 **200 + 坏 JSON/空体**当成 `{}` 成功，
+  随后 `renderFreshness({})` 默认落到 `live`；`fetch` 没有超时，`pollLive`/`pollService`/
+  `loadHistory` 的 in-flight 标志只在 `finally` 清，一个永不落地的读会让轮询永久停摆。
+- 已有对照：载体侧早就有 `AbortSignal.timeout`（`mod/index.ts` 的 3s/2s），面板侧没有。
+
+### 19.2 做了什么
+
+- `app/web/app.js` 的 `api()`：
+  - 解析失败、空体、非对象一律 reject，错误带 HTTP 状态；不再把坏响应当空成功。
+  - GET 默认 `API_READ_TIMEOUT_MS=15000` 的 `AbortSignal.timeout`；变更类请求不设默认超时
+    （慢刷新/重扫允许完成），调用方可传 `timeoutMs` 覆盖。
+  - 超时映射统一为“本地服务响应超时”，**同时覆盖响应头等待和响应体读取两段**
+    （实测只回头不回体时，旧实现会误报“无法解析”）。
+  - 调用方传入的 `signal` 原样保留；`timeoutMs`/`signal` 不再混进 `fetch` init。
+- 新增 `tests/test_panel_api.py`：Node 驱动加载 `app.js` 到 `init()` 之前，用 fetch 桩 +
+  真实 loopback HTTP 夹具（有效/坏体/空体/只回头/只回体）验 12 条路径，服务端 socket 在
+  finally 关闭。
+- `tests/test_widget.py`：新增词典键位与 `{n}` 占位符对齐守卫（另有故意删掉 `zh.week`
+  的破坏副本，证明守卫会红）；语言切换断言只比较指标值 `<em>`，标签可以变、数值不能变。
+
+### 19.3 效果验证
+
+- **红**：未改 `api()` 时跑新回归 ⇒ 4 FAILED（GET 无超时信号、坏 JSON 被当成功、
+  空体被当成功、显式超时 `stalled`）。
+- **绿**：`python -m unittest tests.test_panel_api tests.test_widget -v` ⇒ 6 tests OK；
+  面板驱动 12/12；`node --check app/web/app.js`、`node --check app/web/widget.js` 通过。
+- **全量**：`python -m unittest discover -s tests` ⇒ Ran 335, 334 OK；唯一红是
+  `test_mod_carrier` 的“stall with switch off”断言（62 项中 61 通过）。用
+  `git archive HEAD`（本轮的 `cd727d8` 干净副本）跑同一工装，**红点与文案完全一致**
+  ⇒ 既有/环境性失败，不是本轮引入。
+- **未做（诚实标注）**：18927 当时未运行，未做 WebView2 面板实机点击；`app.js` 是静态
+  按请求读盘，下次打开面板即生效，无需重启服务。真实宿主里的视觉/交互仍由用户最终确认。
+
+### 19.4 本轮总结
+
+- **“解析失败 = 空成功”比报错更危险**：`{}` 会让新鲜度默认成 `live`，也就是假实时；
+  D-2 的“无假数据”同样适用于传输层。
+- **超时必须覆盖体读取**：只包 `fetch` 的 try/catch 不够，头到了、体不结束时错误从
+  `response.text()` 出来；两段都要映射。
+- **守卫要能被证明会红**：键位对齐测试配一份删键副本，避免它变成永远绿的装饰。
+- **展示层与数值层分开**：语言切换只允许改标签；数值断言从 `<em>` 取值，不拿整段 HTML 比较。
+
+### 19.5 commit
+
+- `98ca6dd` `[fix] Settle panel requests on timeout and malformed replies`
+  （`api()` 结算/超时 + 面板 API 回归 + 词典对齐与数值守卫）
+- 本行与上面 hash 的补正提交是下一条
+  `[docs] Backfill the settlement round's hash and evidence`。
+- 回滚点 `cd727d8`（本轮改动前的干净树）。
