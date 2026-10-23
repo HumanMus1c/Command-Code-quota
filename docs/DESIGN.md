@@ -2181,7 +2181,7 @@
 
 ### 20.6 commit
 
-- `COMMIT_FEATURE` `[feat] Monitor OpenCode in the console and pin the theme before the window`
+- `b1e10aa` `[feat] Monitor OpenCode in the console and pin the theme before the window`
   （OpenCode 发现/账本/SSE + 面板卡片 + 系统主题解析与注入 + 测试）
 - 本行与上面 hash 的补正提交是下一条 `[docs] Backfill the OpenCode round's hash and evidence`。
 - 回滚点 `b76ee9f`（本轮改动前的干净树）。
