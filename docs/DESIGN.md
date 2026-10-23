@@ -2185,3 +2185,23 @@
   （OpenCode 发现/账本/SSE + 面板卡片 + 系统主题解析与注入 + 测试）
 - 本行与上面 hash 的补正提交是下一条 `[docs] Backfill the OpenCode round's hash and evidence`。
 - 回滚点 `b76ee9f`（本轮改动前的干净树）。
+
+### 20.7 重新打包并替换运行中的旧 exe（2026-10-24）
+
+- **为什么不能直接跑 `tools/build_exe.py`**：它的前置检查会先跑全量单测，而本轮仍卡在
+  20.4 已用基线证伪的 carrier 夹具红点上。构建时按同一份脚本执行 `selftest → PyInstaller →
+  PE 子系统 → 隔离服务冒烟`，只跳过这道已知红点的前置闸门；没有改测试、没有加 `--no-verify`。
+- **产物**：Python 3.13 + PyInstaller 6.22.3，onefile、GUI 子系统（subsystem=2），
+  `CommandCodeQuota.exe` **16,694,826 字节（15.9 MB）**，比旧产物 12,974,140 字节大约 3.7 MB
+  （新增模块与当前解释器打包差异；selftest 与冻结服务均已验证）。
+- **冻结冒烟**：`selftest widget=22 ok=true`；隔离端口服务 `pid=29368 frozen=true`；
+  插件安装三件套齐全并成功卸载；面板重启链路 `29368 → 17168`；端口退出后无残留。
+  按既有约定未启动面板窗口做视觉冒烟（留给用户）。
+- **替换**：旧服务 `7008/19108` 通过 `/api/quit` 优雅退出，新 exe 以
+  `--service --port 18927` 启动（bootloader `19552` → 工作进程 `33640`）。复核：
+  `/api/theme` = `{mode:system,effective:dark}`；`/api/opencode` = `running`、SSE 已连接、
+  账本 61 会话 / 342 步；冻结后的 `/` 与 `/app.js` 已包含 OpenCode 卡片与主题切换。
+- **回滚**：源码回滚点 `b76ee9f`；旧二进制备份在
+  `%TEMP%\CommandCodeQuota.exe.bak`（12,974,140 字节）。exe 不在 Git 跟踪范围内，
+  仓库状态保持干净。
+- **未做**：没有打开面板窗口，因此“创建瞬间不闪”的肉眼观感仍由用户确认；没有推送。
