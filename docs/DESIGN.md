@@ -2200,7 +2200,11 @@
 - **替换**：旧服务 `7008/19108` 通过 `/api/quit` 优雅退出，新 exe 以
   `--service --port 18927` 启动（bootloader `19552` → 工作进程 `33640`）。复核：
   `/api/theme` = `{mode:system,effective:dark}`；`/api/opencode` = `running`、SSE 已连接、
-  账本 61 会话 / 342 步；冻结后的 `/` 与 `/app.js` 已包含 OpenCode 卡片与主题切换。
+  账本 61 会话 / 341 轮 / 6,422 步；冻结后的 `/` 与 `/app.js` 已包含 OpenCode 卡片与主题切换。
+- **冻结页面（无头，非面板窗口）**：对 18927 的 `/` 做 `--dump-dom`，得到
+  `data-theme="dark" data-theme-mode="system"`、`OpenCode 运行中`、`v2.1.4`、
+  `127.0.0.1:28894 · 18872`、`61` 会话、`6,422` 步、`95%` 命中、14 根活动柱与 8 行会话；
+  证明页面资源确实来自新 exe，而不是磁盘上的旧副本。面板窗口本身仍未打开，视觉观感由用户确认。
 - **回滚**：源码回滚点 `b76ee9f`；旧二进制备份在
   `%TEMP%\CommandCodeQuota.exe.bak`（12,974,140 字节）。exe 不在 Git 跟踪范围内，
   仓库状态保持干净。
