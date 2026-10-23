@@ -127,6 +127,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "api_base": "https://api.commandcode.ai",
     "currency": "USD",
     "usd_to_cny": 7.2,
+    "theme_mode": "system",
 }
 
 

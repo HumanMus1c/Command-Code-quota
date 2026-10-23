@@ -87,6 +87,7 @@ Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面*
 - 同一时间只保留一个面板：命名互斥锁会把已有窗口带到前台；任务栏和标题栏使用自己的图标与 `CommandCodeQuota.Panel` 身份。
 - 暖启动实测约 1.4 秒出窗口、2.2 秒页面可用；冷启动多一次 onefile 解包。
 - 面板没有 Python 桥（`js_api`）和 DevTools 入口，页面只能访问 `127.0.0.1:18927`。
+- 控制台默认跟随 Windows 应用主题。保存的 `跟随系统 / 浅色 / 深色` 会在 **`create_window` 之前**解析完成，WebView2 的预绘制底色与页面首帧从第一帧起就是同一套主题。
 
 ### 📊 额度、费用与缓存一目了然
 
@@ -119,6 +120,14 @@ Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面*
 - 六项检查分开报告：后端服务、账户连接、额度同步、版本、读数条插件、宿主载体。
 - 四个动作：**安装 / 重载插件**、**卸载插件**、**重启后端**、**退出**。
 - 版本不一致时会分别写出「服务在推 vX / 磁盘源码 vY / 已安装 vZ」，对应修法分别是重启后端、重载插件、新建对话。
+
+### 🔭 OpenCode 监控
+
+- 第二张本机卡片直接读 OpenCode 自己的 CLI：进程/端口发现、`~/.config/opencode/service.json` 的 Basic 鉴权、`/api/info` 与整本账本。
+- 累计指标：会话、轮次、步数、费用、活跃日/连续天数、输入/输出/思考 token、缓存读/写、缓存命中率、工具成功/失败，以及最近 14 天的步数活动。
+- 实时监控订阅 OpenCode 的 `/api/event`：当前（或最近）一轮的 `tok/s`、首字时间、步数、本轮生成 token、请求耗时、本轮费用，并列出最近会话。
+- 只读：不写配置、不改宿主、不上传凭据或转录。`opencode-cli` 没启动时卡片会明确写出，并保持轻量轮询。
+- 指标口径与 opencode-readout 读数条一致：`tok/s` 的分母是每步请求跨度，不是墙钟；缓存命中率的分母是五类 token 之和。
 
 ### 🔐 凭据与隐私
 
@@ -232,7 +241,7 @@ python tools\build_exe.py
 powershell -ExecutionPolicy Bypass -File .\tools\make-shortcut.ps1
 ```
 
-这会在桌面创建 **Command Code Quota** 快捷方式并注册 `assets/command-code-quota.ico`。快捷方式直接指向 `CommandCodeQuota.exe`，没有隐藏的 PowerShell / cmd 外壳；固定到任务栏后保留自己的图标与 `CommandCodeQuota.Panel` 身份。选过的主题保存在 `%LOCALAPPDATA%\CommandCodeQuota\webview-profile`，且项目不会注册登录自启。
+这会在桌面创建 **Command Code Quota** 快捷方式并注册 `assets/command-code-quota.ico`。快捷方式直接指向 `CommandCodeQuota.exe`，没有隐藏的 PowerShell / cmd 外壳；固定到任务栏后保留自己的图标与 `CommandCodeQuota.Panel` 身份。选过的主题（`跟随系统 / 浅色 / 深色`）保存在 `quota.db` 的设置里，并在创建面板窗口前解析完成，因此窗口首帧不会先闪错底色。项目不会注册登录自启。
 
 ### 演示模式
 
@@ -261,6 +270,7 @@ python entry.py --chrome
 | 区域 | 内容 |
 |---|---|
 | **服务与插件** | PID、端口、模式、源码版 / 打包版、运行时长、六项健康检查、插件安装 / 重载 / 卸载、重启与退出 |
+| **OpenCode 监控** | CLI 版本/端口/PID、事件流状态、账本年龄、累计 KPI、当前轮次速度、近 14 天活动与最近会话 |
 | **配额总览** | 5 小时 / 本周 / 本月：剩余百分比、已用 / 上限、重置或账期倒计时 |
 | **用量概览** | 总费用、总请求、总 TOKEN、缓存命中率、缓存读写、月余额 |
 | **模型用量** | TOKEN / 成本 / 请求三种口径的环图与按模型明细 |
@@ -401,7 +411,7 @@ python entry.py --serve --port 18927 --demo
 ├── service.err.log          后端 stderr
 ├── panel.log                面板窗口日志
 ├── restart.log              重启助手日志
-├── webview-profile\         面板的 WebView2 配置（主题等）
+├── webview-profile\         面板的 WebView2 配置（列选择、页面状态）
 └── chrome-profile\          浏览器会话捕获配置（可选）
 ```
 
@@ -467,6 +477,8 @@ Command-Code-quota/
 │   ├── transcripts.py             # 转录重算
 │   ├── service_health.py          # 服务卡片六项检查
 │   ├── watchdog.py                # 诊断、PID 与载体状态
+│   ├── opencode.py                # 只读的 OpenCode 发现、账本与 SSE 归约
+│   ├── system_theme.py            # Windows 应用主题解析
 │   └── web/                       # 看板与读数条前端
 ├── mod/index.ts                   # 宿主侧 mod 载荷
 ├── tools/                         # 构建、快捷方式、探针与诊断

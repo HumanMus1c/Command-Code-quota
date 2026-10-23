@@ -5,6 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#7c5cf6">
+  <!-- 首帧主题在样式表之前定稿：服务端已把 mode/effective 写进 <html>，这里只按
+       系统偏好复核一次。手动模式完全以服务端写入值为准，避免启动瞬间反色一次。 -->
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var mode = root.getAttribute("data-theme-mode");
+      if (mode !== "system" && mode !== "light" && mode !== "dark") mode = "system";
+      var dark = mode === "dark";
+      var injected = root.getAttribute("data-theme");
+      if (mode === "system" && (injected === "light" || injected === "dark")) {
+        // 服务端和面板底色用的是同一次注册表读数，首帧必须和它一致。
+        dark = injected === "dark";
+      } else if (mode === "system") {
+        try {
+          dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        } catch (error) {
+          dark = false;
+        }
+      }
+      root.setAttribute("data-theme", dark ? "dark" : "light");
+      root.setAttribute("data-theme-mode", mode);
+      root.style.colorScheme = dark ? "dark" : "light";
+    })();
+  </script>
   <title>Command Code Quota</title>
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
@@ -89,6 +113,110 @@
         <summary>后端日志（watchdog.log）</summary>
         <pre class="backend-log" id="backend-log" aria-label="最近日志"></pre>
       </details>
+    </section>
+  </main>
+
+  <main class="dashboard opencode-shell" id="opencode-shell">
+    <section class="panel opencode-panel" aria-labelledby="opencode-title">
+      <header class="panel-heading service-head">
+        <div>
+          <span class="section-kicker">本机指标</span>
+          <div class="heading-line">
+            <h2 id="opencode-title">OpenCode 监控</h2>
+            <span class="connection-badge service-badge" id="opencode-state">检测中</span>
+          </div>
+          <p class="service-summary" id="opencode-summary" aria-live="polite">正在读取 OpenCode 指标…</p>
+        </div>
+        <div class="service-head-actions">
+          <button class="button secondary" id="opencode-refresh" type="button">刷新指标</button>
+        </div>
+      </header>
+
+      <div class="service-facts opencode-facts">
+        <div><span>CLI</span><strong id="opencode-version">--</strong></div>
+        <div><span>端口 / PID</span><strong id="opencode-endpoint">--</strong></div>
+        <div><span>事件流</span><strong id="opencode-sse">--</strong></div>
+        <div><span>账本刷新</span><strong id="opencode-ledger-age">--</strong></div>
+      </div>
+
+      <section class="metric-grid opencode-kpis" aria-label="OpenCode 累计指标">
+        <article class="metric">
+          <span>会话</span>
+          <strong class="tone-violet" id="opencode-sessions">--</strong>
+          <small id="opencode-sessions-sub">活跃 -- 天</small>
+        </article>
+        <article class="metric">
+          <span>轮次</span>
+          <strong class="tone-blue" id="opencode-prompts">--</strong>
+          <small id="opencode-prompts-sub">子代理 --</small>
+        </article>
+        <article class="metric">
+          <span>步数</span>
+          <strong class="tone-violet" id="opencode-steps">--</strong>
+          <small id="opencode-steps-sub">今日 --</small>
+        </article>
+        <article class="metric">
+          <span>费用</span>
+          <strong class="tone-amber" id="opencode-cost">--</strong>
+          <small id="opencode-cost-sub">连续 -- 天</small>
+        </article>
+        <article class="metric">
+          <span>TOKEN</span>
+          <strong class="tone-cyan" id="opencode-tokens">--</strong>
+          <small id="opencode-tokens-sub">入 -- / 出 --</small>
+        </article>
+        <article class="metric">
+          <span>缓存命中率</span>
+          <strong class="tone-green" id="opencode-hit">--</strong>
+          <small id="opencode-hit-sub">读 -- / 写 --</small>
+        </article>
+      </section>
+
+      <div class="opencode-body">
+        <article class="opencode-live" aria-label="OpenCode 当前轮次">
+          <header class="opencode-subhead">
+            <h3>当前轮次</h3>
+            <span class="connection-badge" id="opencode-turn-state">无活动</span>
+          </header>
+          <dl class="detail-list opencode-turn-facts">
+            <div><dt>会话</dt><dd id="opencode-turn-session">--</dd></div>
+            <div><dt>模型</dt><dd id="opencode-turn-model">--</dd></div>
+            <div><dt>tok/s</dt><dd id="opencode-turn-tps">--</dd></div>
+            <div><dt>首字</dt><dd id="opencode-turn-ttft">--</dd></div>
+            <div><dt>步数</dt><dd id="opencode-turn-steps">--</dd></div>
+            <div><dt>本轮生成</dt><dd id="opencode-turn-tokens">--</dd></div>
+            <div><dt>请求耗时</dt><dd id="opencode-turn-seconds">--</dd></div>
+            <div><dt>本轮费用</dt><dd id="opencode-turn-cost">--</dd></div>
+          </dl>
+        </article>
+
+        <article class="opencode-activity" aria-label="OpenCode 近 14 天活动">
+          <header class="opencode-subhead">
+            <h3>近 14 天步数</h3>
+            <span class="table-note" id="opencode-activity-note">--</span>
+          </header>
+          <div class="activity-bars" id="opencode-activity"></div>
+        </article>
+      </div>
+
+      <div class="table-wrap opencode-sessions">
+        <table class="records-table">
+          <thead>
+            <tr>
+              <th>会话</th>
+              <th>模型</th>
+              <th class="num">TOKEN</th>
+              <th class="num">费用</th>
+              <th>最近活动</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody id="opencode-session-body"></tbody>
+        </table>
+      </div>
+      <p class="form-note" id="opencode-note">
+        只读本机 OpenCode 的台账与事件流；不写配置、不改宿主。会话数据由 OpenCode 自己持久化。
+      </p>
     </section>
   </main>
 
@@ -556,6 +684,20 @@
         </div>
         <div class="form-actions compact">
           <button class="button secondary" id="settings-chrome-login" type="button">打开 Chrome 登录</button>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <div class="settings-title">
+          <div>
+            <h3>主题</h3>
+            <p>跟随系统时会在 Windows 切换亮/暗后立即重绘；面板底色在窗口创建前就已确定</p>
+          </div>
+        </div>
+        <div class="segmented full trio" id="theme-segment" aria-label="主题模式">
+          <button type="button" data-theme-mode="system">跟随系统</button>
+          <button type="button" data-theme-mode="light">浅色</button>
+          <button type="button" data-theme-mode="dark">深色</button>
         </div>
       </section>
 

@@ -21,11 +21,8 @@ const fs = require("fs");
 const vm = require("vm");
 const http = require("http");
 const source = fs.readFileSync(process.argv[2], "utf8");
-const cut = source.indexOf("\nasync function init()");
-if (cut < 0) {
-  console.log("FAIL could not locate init()");
-  process.exit(1);
-}
+// The whole file is safe to evaluate: the only top-level side effect is registering
+// DOMContentLoaded, and that listener is a no-op in this context.
 
 const results = [];
 function check(name, condition, detail) {
@@ -46,7 +43,8 @@ const context = {
   String, Object, Array, Boolean, RegExp, Error, TypeError, isFinite: Number.isFinite,
   document: {
     getElementById: () => null, addEventListener() {}, querySelectorAll: () => [],
-    querySelector: () => null, documentElement: null,
+    querySelector: () => null,
+    documentElement: { dataset: {}, style: {}, setAttribute() {} },
   },
   window: {
     setTimeout, clearTimeout, addEventListener() {},
@@ -58,7 +56,7 @@ const context = {
 };
 context.globalThis = context;
 vm.createContext(context);
-vm.runInContext(source.slice(0, cut), context, { filename: "app.js" });
+vm.runInContext(source, context, { filename: "app.js" });
 if (typeof context.api !== "function") {
   console.log("FAIL api() was not defined");
   process.exit(1);
@@ -136,6 +134,19 @@ if (typeof context.api !== "function") {
   await context.api("/api/live", { signal: controller.signal });
   check("a caller signal is preserved", seen && seen.signal === controller.signal,
     String(seen && seen.signal));
+
+  context.applyThemeMode("dark", { persist: false });
+  check("a manual mode paints the dark theme", context.document.documentElement.dataset.theme === "dark",
+    context.document.documentElement.dataset.theme);
+  check("a manual mode is remembered on the root", context.document.documentElement.dataset.themeMode === "dark",
+    context.document.documentElement.dataset.themeMode);
+  context.applyThemeMode("system", { persist: false });
+  check("system mode follows a light host", context.document.documentElement.dataset.theme === "light",
+    context.document.documentElement.dataset.theme);
+  context.window.matchMedia = () => ({ matches: true, addEventListener() {} });
+  context.applyThemeMode("system", { persist: false });
+  check("system mode follows a dark host", context.document.documentElement.dataset.theme === "dark",
+    context.document.documentElement.dataset.theme);
 
   const server = http.createServer((request, response) => {
     const send = (status, body) => {

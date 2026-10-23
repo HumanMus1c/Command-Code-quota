@@ -17,6 +17,7 @@ Two constraints come from how WebView2 behaves on this machine, and both are loa
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import sys
 import threading
@@ -25,15 +26,18 @@ import traceback
 import urllib.request
 from pathlib import Path
 
+from . import system_theme
 from .store import data_dir, setting
 
 WINDOW_TITLE = "Command Code Quota"
 APP_USER_MODEL_ID = "CommandCodeQuota.Panel"
 MIN_SIZE = (760, 520)
 DEFAULT_SIZE = (1280, 860)
-# The dashboard's own light background. WebView2 paints this before the page loads, so
-# it is the difference between a neutral flash and a black one.
-BACKGROUND = "#f7f6f4"
+# The dashboard's own backgrounds. WebView2 paints one of these before the page loads,
+# so choosing it after the window exists is already one frame too late - the decision is
+# made from the same registry read the page gets, before create_window().
+BACKGROUND_LIGHT = "#f7f6f4"
+BACKGROUND_DARK = "#14121a"
 # WebView2's "Evergreen" runtime registers itself under this GUID; Edge alone is not
 # enough to answer the question, and a missing runtime is the one failure a double-click
 # cannot recover from on its own.
@@ -283,7 +287,7 @@ def _notify(title: str, text: str) -> None:
         pass
 
 
-def window_options() -> dict[str, object]:
+def window_options(background_color: str = BACKGROUND_LIGHT) -> dict[str, object]:
     """How the shell window is built - no bridge, no DevTools entry point."""
     return {
         "width": DEFAULT_SIZE[0],
@@ -291,8 +295,29 @@ def window_options() -> dict[str, object]:
         "min_size": MIN_SIZE,
         # Operators copy numbers out of the panel; a browser window gave them that.
         "text_select": True,
-        "background_color": BACKGROUND,
+        "background_color": background_color,
     }
+
+
+def service_theme(url: str, *, timeout: float = 1.0) -> dict[str, str]:
+    """Resolve the theme the service will serve, before any window exists.
+
+    A service from before this endpoint still answers /api/version, so a missing
+    /api/theme falls back to the registry rather than holding the window closed.
+    """
+    try:
+        with _local_opener().open(
+            url.rstrip("/") + "/api/theme", timeout=timeout
+        ) as response:
+            data = json.loads(response.read().decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        return system_theme.resolve("system")
+    mode = str(data.get("mode") or "system")
+    return system_theme.resolve(mode)
+
+
+def background_for(theme: dict[str, str]) -> str:
+    return BACKGROUND_DARK if theme.get("effective") == "dark" else BACKGROUND_LIGHT
 
 
 def start_options(profile: Path, icon: Path) -> dict[str, object]:
@@ -386,7 +411,15 @@ def main(*, host: str = "127.0.0.1", port: int = 18927, open_window: bool = True
     _set_app_user_model_id()
     profile = storage_dir()
     profile.mkdir(parents=True, exist_ok=True)
-    window = webview.create_window(WINDOW_TITLE, url, **window_options())
+    theme = service_theme(url)
+    background = background_for(theme)
+    log(
+        "theme before create_window: mode=%s effective=%s background=%s"
+        % (theme.get("mode"), theme.get("effective"), background)
+    )
+    window = webview.create_window(
+        WINDOW_TITLE, url, **window_options(background)
+    )
     if window is None:
         log("create_window returned nothing")
         return 5

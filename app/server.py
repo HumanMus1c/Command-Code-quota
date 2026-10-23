@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__
+from . import __version__, system_theme
 from .commandcode_api import (
     CommandCodeAPIError,
     fetch_browser_snapshot,
@@ -36,6 +36,7 @@ from .credentials import (
     validate_key,
 )
 from .mod_install import ModManager
+from .opencode import OpencodeMonitor
 from .service_health import evaluate as evaluate_health
 from .store import DEFAULT_SETTINGS, Store
 
@@ -534,6 +535,9 @@ class QuotaService:
         # The console installs the host's own mod from here. The paths are injectable so
         # a test can point at a temporary home instead of the operator's ~/.commandcode.
         self.mod_manager = mod_manager or ModManager()
+        # OpenCode's own metrics live outside Command Code; a demo instance has no
+        # business reading the operator's real host, so it reports "disabled" instead.
+        self.opencode = OpencodeMonitor(enabled=not demo)
         self._mod_lock = threading.Lock()
         self._restart_lock = threading.Lock()
         self._restart_requested_at = 0.0
@@ -622,6 +626,19 @@ class QuotaService:
             "last_error": last_error,
             "usage_error": usage_error,
         }
+
+    def theme(self) -> dict[str, str]:
+        """The stored theme mode resolved against Windows, for the page and the panel.
+
+        The panel asks this before ``create_window`` so WebView2's pre-paint background
+        is already the operator's theme; the page reads the same answer injected into
+        ``index.html`` so its first frame does not wait for JavaScript to sync.
+        """
+        mode = str(self.store.get_settings().get("theme_mode") or "system")
+        return system_theme.resolve(mode)
+
+    def opencode_snapshot(self) -> dict[str, Any]:
+        return self.opencode.snapshot()
 
     def backend_status(self) -> dict[str, Any]:
         """Everything the terminal used to show, plus what the console can act on.
@@ -1376,6 +1393,10 @@ class QuotaService:
                 rate = None
             if rate is not None and 0.1 <= rate <= 20:
                 clean["usd_to_cny"] = round(rate, 4)
+        if "theme_mode" in values:
+            mode = str(values["theme_mode"]).strip().lower()
+            if mode in system_theme.MODES:
+                clean["theme_mode"] = mode
         return self.store.save_settings(clean)
 
     def set_key(self, api_key: str, *, remember: bool = True) -> dict[str, Any]:
@@ -1719,9 +1740,11 @@ class QuotaService:
             name="ccq-background",
         )
         self._background_thread.start()
+        self.opencode.start()
 
     def stop(self) -> None:
         self._stop_event.set()
+        self.opencode.stop()
         thread = self._background_thread
         if thread and thread.is_alive():
             thread.join(timeout=2)
@@ -1832,13 +1855,44 @@ def _static_response(handler: BaseHTTPRequestHandler, relative: str) -> None:
         handler.send_error(404)
         return
     content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-    body = path.read_bytes()
+    if relative.replace("\\", "/").endswith("index.html"):
+        body = _index_html(handler).encode("utf-8")
+        content_type = "text/html; charset=utf-8"
+    else:
+        body = path.read_bytes()
     handler.send_response(200)
     handler.send_header("Content-Type", content_type)
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Cache-Control", "no-cache")
     handler.end_headers()
     handler.wfile.write(body)
+
+
+def _index_html(handler: BaseHTTPRequestHandler) -> str:
+    """The dashboard, with the pre-window theme already decided server-side.
+
+    Doing it here rather than in a script means the very first style calculation already
+    has the operator's theme, even before ``app.js`` loads. Manual modes come from the
+    settings table; "system" comes from the same registry read the panel uses.
+    """
+    html = _resource_path("index.html").read_text(encoding="utf-8")
+    service = getattr(handler.server, "service", None)
+    theme = service.theme() if service is not None else system_theme.resolve("system")
+    html = re.sub(
+        r"<html\b[^>]*>",
+        '<html lang="zh-CN" data-theme="{}" data-theme-mode="{}">'.format(
+            theme["effective"], theme["mode"]
+        ),
+        html,
+        count=1,
+    )
+    color = "#14121a" if theme["effective"] == "dark" else "#7c5cf6"
+    return re.sub(
+        r'<meta name="theme-color" content="[^"]*">',
+        f'<meta name="theme-color" content="{color}">',
+        html,
+        count=1,
+    )
 
 
 def _read_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
@@ -1912,6 +1966,14 @@ class QuotaHandler(BaseHTTPRequestHandler):
     ) -> None:
         if path == "/api/version" and method == "GET":
             _json_response(self, {"version": __version__})
+            return
+
+        if path == "/api/theme" and method == "GET":
+            _json_response(self, self.service.theme())
+            return
+
+        if path == "/api/opencode" and method == "GET":
+            _json_response(self, self.service.opencode_snapshot())
             return
 
         if path == "/api/state" and method == "GET":

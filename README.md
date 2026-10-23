@@ -87,6 +87,7 @@ Endpoints read:
 - Only one panel exists at a time: a named mutex brings the existing window forward. The taskbar and title bar use their own icon and `CommandCodeQuota.Panel` identity.
 - A warm launch measured about 1.4 s to the window and 2.2 s to a usable page; a cold launch pays one extra onefile extraction.
 - The panel has no Python bridge (`js_api`) and no DevTools entry point; the page can only reach `127.0.0.1:18927`.
+- The console follows the Windows app theme by default. A stored `system / light / dark` choice is resolved **before `create_window`**, so WebView2's pre-paint background and the page's first frame already match the chosen theme.
 
 ### 📊 Quota, cost, and cache at a glance
 
@@ -119,6 +120,14 @@ Endpoints read:
 - Six checks reported separately: backend service, account connection, quota sync, version, readout mod, and host carrier.
 - Four actions: **install / reload plugin**, **uninstall plugin**, **restart backend**, and **quit**.
 - When versions drift, the card names "service pushes vX / source on disk vY / installed vZ"; the fixes are restart backend, reload plugin, and start a new conversation respectively.
+
+### 🔭 OpenCode monitoring
+
+- A second local card reads OpenCode's own CLI: process/port discovery, `~/.config/opencode/service.json` Basic auth, `/api/info`, and the whole-machine ledger.
+- Cumulative metrics: sessions, prompts, steps, cost, active days/streak, input/output/reasoning tokens, cache read/write, cache hit rate, tool success/failure, and the last 14 days of step activity.
+- Live monitoring subscribes to OpenCode's `/api/event` stream: the current (or last) turn's `tok/s`, time to first token, steps, generated tokens, request time, and turn cost, plus the recent sessions list.
+- Read-only by design: no config writes, no host patches, no credentials or transcripts leave the machine. Without `opencode-cli` running the card says so and keeps polling quietly.
+- The same metric definitions as the opencode-readout band: `tok/s` divides by per-step request spans, not wall clock, and cache hit rate divides cache reads by all five token buckets.
 
 ### 🔐 Credentials and privacy
 
@@ -232,7 +241,7 @@ The build script runs the unit tests and JavaScript syntax check, verifies the P
 powershell -ExecutionPolicy Bypass -File .\tools\make-shortcut.ps1
 ```
 
-This creates a **Command Code Quota** shortcut on the desktop and registers `assets/command-code-quota.ico`. It targets `CommandCodeQuota.exe` directly, with no hidden PowerShell or cmd shim, and keeps its own icon and `CommandCodeQuota.Panel` identity when pinned. The chosen theme is stored in `%LOCALAPPDATA%\CommandCodeQuota\webview-profile`, and nothing registers at login.
+This creates a **Command Code Quota** shortcut on the desktop and registers `assets/command-code-quota.ico`. It targets `CommandCodeQuota.exe` directly, with no hidden PowerShell or cmd shim, and keeps its own icon and `CommandCodeQuota.Panel` identity when pinned. The chosen theme (`system / light / dark`) is stored in `quota.db` settings and resolved before the panel window is created, so the window's first frame does not flash the wrong background. Nothing registers at login.
 
 ### Demo mode
 
@@ -261,6 +270,7 @@ The first run opens the Command Code sign-in page; sign in once and the session 
 | Area | What it shows |
 |---|---|
 | **Service and plugin** | PID, port, mode, source/frozen, uptime, six health checks, install / reload / uninstall, restart, and quit |
+| **OpenCode monitoring** | CLI version/port/PID, event-stream state, ledger age, cumulative KPIs, live turn speed, 14-day activity, and recent sessions |
 | **Quota overview** | 5-hour / weekly / monthly: remaining percent, used / cap, reset or period countdown |
 | **Usage overview** | Total cost, requests, total tokens, cache hit rate, cache read/write, monthly balance |
 | **Model usage** | Donut and per-model detail by TOKEN / cost / requests |
@@ -401,7 +411,7 @@ Defaults to `%LOCALAPPDATA%\CommandCodeQuota`; set `COMMANDCODE_QUOTA_DATA` for 
 ├── service.err.log          backend stderr
 ├── panel.log                panel window log
 ├── restart.log              restart helper log
-├── webview-profile\         panel WebView2 profile (theme, etc.)
+├── webview-profile\         panel WebView2 profile (column choices, page state)
 └── chrome-profile\          browser-capture profile (optional)
 ```
 
@@ -467,6 +477,8 @@ Command-Code-quota/
 │   ├── transcripts.py             # transcript recomputation
 │   ├── service_health.py          # six service-card checks
 │   ├── watchdog.py                # diagnostics, PID and carrier state
+│   ├── opencode.py                # read-only OpenCode discovery, ledger and SSE reducer
+│   ├── system_theme.py            # Windows app theme resolution
 │   └── web/                       # dashboard and readout frontend
 ├── mod/index.ts                   # host-side mod payload
 ├── tools/                         # build, shortcuts, probes, diagnostics

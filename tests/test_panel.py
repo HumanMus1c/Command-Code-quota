@@ -129,8 +129,9 @@ class ServiceProbeTests(IsolatedDataTests):
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _VersionHandler)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
-        self.addCleanup(self.server.shutdown)
+        # Cleanups run LIFO: close must be added first so shutdown runs before it.
         self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
 
     def test_it_accepts_a_service_that_answers_as_ours(self) -> None:
         self.assertTrue(panel.service_reachable(panel.panel_url("127.0.0.1", self.port)))

@@ -2057,3 +2057,158 @@ select:focus {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ---------- OpenCode 监控 ---------- */
+.service-shell ~ .opencode-shell {
+  padding-top: 18px;
+  padding-bottom: 28px;
+}
+
+.opencode-panel {
+  padding: 18px 20px 16px;
+}
+
+.service-badge[data-level="ok"] {
+  background: color-mix(in srgb, var(--green) 14%, var(--surface));
+  color: var(--green);
+}
+
+.opencode-facts {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 14px 0 0;
+}
+
+.metric-grid.opencode-kpis {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin: 10px 0 0;
+}
+
+.opencode-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.opencode-live,
+.opencode-activity {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.opencode-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.opencode-subhead h3 {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.opencode-subhead .connection-badge {
+  height: 20px;
+  background: var(--surface);
+  color: var(--text-3);
+}
+
+.opencode-subhead .connection-badge[data-level="ok"] {
+  background: color-mix(in srgb, var(--green) 14%, var(--surface));
+  color: var(--green);
+}
+
+.opencode-turn-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 20px;
+}
+
+.opencode-turn-facts > div {
+  grid-template-columns: 64px minmax(0, 1fr);
+  padding: 6px 0;
+}
+
+.activity-bars {
+  display: flex;
+  height: 92px;
+  align-items: flex-end;
+  gap: 5px;
+  padding-top: 4px;
+}
+
+.activity-bar {
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.activity-bar > span {
+  width: 100%;
+  min-height: 4px;
+  border-radius: 3px 3px 1px 1px;
+  background: color-mix(in srgb, var(--accent) 55%, var(--surface));
+}
+
+.activity-bar.today > span {
+  background: var(--accent);
+}
+
+.activity-bar small {
+  color: var(--text-3);
+  font-size: 9px;
+  white-space: nowrap;
+}
+
+.opencode-sessions {
+  margin-top: 12px;
+}
+
+.opencode-sessions .records-table td:first-child {
+  max-width: 380px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.segmented.full.trio {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+@media (max-width: 1180px) {
+  .metric-grid.opencode-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 920px) {
+  .opencode-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .opencode-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 680px) {
+  .metric-grid.opencode-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .opencode-turn-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

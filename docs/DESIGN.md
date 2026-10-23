@@ -2089,3 +2089,99 @@
 - 本行与上面 hash 的补正提交是下一条
   `[docs] Backfill the settlement round's hash and evidence`。
 - 回滚点 `cd727d8`（本轮改动前的干净树）。
+
+## 20. 控制台接入 OpenCode 指标与窗口创建前的系统主题（2026-10-23）
+
+### 20.1 需求与落点
+
+- 需求两条：把 **opencode 的指标状态读取与监控** 移植进控制台面板；面板 **自动跟随系统主题**，
+  且主题必须在 **窗口创建之前** 确定，避免创建瞬间还是旧主题再同步的割裂感。
+- 目标面板是当前仓库的控制台（`app/panel.py` + `app/web`），不是 Auto-Claim 或 opencode-readout。
+  Auto-Claim 只作为做法参照：它在 `create_window` 之前读注册表、用结果决定原生底色与首帧图标。
+- 现状：控制台只有手动明暗切换（`localStorage`），WebView2 预绘制底色固定为浅色 `#f7f6f4`；
+  深色系统上双击面板，会先出现一块浅色窗口再被页面纠正。
+
+### 20.2 OpenCode 监控（只读移植）
+
+数据腿从 `opencode-readout/src/collector.mjs` 移植到 `app/opencode.py`，不引入 Node 进程，
+也不依赖姊妹仓库必须在运行：
+
+- **发现**：`tasklist` 找 `opencode-cli.exe` → `netstat` 找该 PID 的 127.0.0.1 监听口 →
+  `GET /api/info` 验 Basic 口令。两个控制台探针都走 `watchdog.hidden_flags()`，不闪黑窗；
+  只有“当前没有任何已绑定服务”时才重新发现，避免定时 tasklist/netstat。
+- **鉴权**：`~/.config/opencode/service.json` 的 `password`，用户名为 `opencode`；
+  口令只在模块内组装 Basic 头，`/api/opencode` 的快照里没有口令、没有路径。
+- **整本账本**：`GET /api/experimental/session/stats`，30 秒一轮。展示会话、轮次、步数、费用、
+  活跃日/连续天数、五类 token、缓存读/写、工具成功/失败、最近 14 天活动。
+- **会话列表**：`GET /api/session`，20 秒一轮；按更新时间倒序取 8 条，运行态由 SSE 覆盖。
+- **实时轮次**：每个已绑定监听器一条 `GET /api/event` SSE；归约逻辑与读数条一致：
+  `session.execution.started` 开轮，`session.step.*` 开步/结算步，`text|reasoning.delta` 记首字，
+  `usage.updated` 更新会话 token/费用，`execution.succeeded|failed|interrupted` 收轮。
+  `tok/s` 的分母是 **每步请求跨度之和**，不是墙钟；缓存命中率 = 缓存读 / 五类 token 之和。
+- **状态机**：`disabled`（演示实例）/ `no-auth`（找不到 service.json）/ `stopped`（没有监听器）/
+  `running`（已绑定）。SSE 断线只进入“重连中”，不会立刻卸载绑定；连续 15 秒无接触且 SSE 未连，
+  才用 `/api/info` 做一次活性探测，失败才解绑。
+- **接口**：`GET /api/opencode`。监控线程随 `QuotaService.start_background()` 启停，演示实例不读
+  本机 OpenCode；所有状态有界（64 会话、300 步、5 条错误），错误只在同一消息 30 秒内去重。
+- **不做的**：不改 OpenCode 配置、不代理它的 Web UI、不启动/停止宿主、不把口令交给页面。
+
+### 20.3 主题在窗口创建前定稿
+
+- `app/system_theme.py`：读
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`，
+  把 `system / light / dark` 解析成 `mode + effective + system`。面板与服务共用这一份解析。
+- `quota.db` 的 settings 新增 `theme_mode`（默认 `system`），`PUT /api/settings` 校验白名单；
+  演示/旧库通过 `INSERT OR IGNORE` 自动得到默认值。
+- 服务端 `_index_html()` 在返回 `index.html` 时把 `data-theme` / `data-theme-mode` 和
+  `theme-color` **直接注入 HTML**：首个样式计算前就已经是正确主题，不依赖任何异步 bridge。
+  页面头部另有一段内联脚本，只在“直接打开静态文件”等没有注入值的场景回退到 `matchMedia`。
+- 面板 `service_theme(url)` 在 `create_window` 之前请求 `/api/theme`（1 秒超时；旧服务没有该路由时
+  回退注册表），用 `effective` 选择 `background_color`：深色 `#14121a`、浅色 `#f7f6f4`。
+  pywebview 的 edgechromium 后端会把它写成 WebView2 的 `DefaultBackgroundColor`，
+  因此预绘制底色、页面首帧与主题三者同源，不再出现“先浅后深”。
+- 页面默认跟随系统：`matchMedia('(prefers-color-scheme: dark)')` 变化时，只有 `system` 模式会重绘；
+  顶部按钮仍可手动切明暗，设置抽屉新增「跟随系统 / 浅色 / 深色」三态，选择即时写入服务端。
+
+### 20.4 效果验证
+
+- **真实 OpenCode（本机 2.1.4）**：`/api/opencode` ⇒ `state=running`、`v2.1.4`、端口 `28894`、
+  PID `18872`、SSE 已连接；账本 60 会话 / 340 轮 / 6374 步 / `$10.38`；会话与最近轮次均返回。
+  一次真实事件流恰好捕获到运行中的轮次，页面显示 `tok/s 106`、1 步，说明 SSE 归约与前端渲染是通的。
+- **无头浏览器 DOM**：`--dump-dom` 输出中 `data-theme="dark" data-theme-mode="system"`；
+  OpenCode 卡片显示 `v2.1.4`、`127.0.0.1:28894 · 18872`、`已连接`、`60` 会话、`6,390` 步、
+  `$10.38`、`95%` 命中率、14 根活动柱与 8 行会话；主题按钮标题为「主题：跟随系统」。
+- **手动主题**：把 `theme_mode=light` 写入隔离实例后，`index.html` 立即变为 `data-theme="light"`、
+  `/api/theme` 返回 `{mode:light,effective:light,system:dark}`，`panel.service_theme()` 选到
+  `#f7f6f4`；恢复 `system` 后又回到深色。证明“系统深色 + 手动浅色”不会被注册表覆盖。
+- **单元测试**：新增 `tests/test_opencode.py`（发现/鉴权/归约/密码不外泄）与
+  `tests/test_theme.py`（解析/设置/HTML 注入/面板前置顺序/底色），`tests/test_panel_api.py`
+  的 Node 驱动追加明暗与系统模式断言。两项新测试 23 条全绿；全量 358 条 ⇒ **357 OK**。
+- **唯一失败（已用基线证伪）**：`test_mod_carrier` 的 “stall with the switch off” 在
+  `git worktree` 的改动前快照 `b76ee9f` 上同样 61/62（同一文案、同一 `LOOP_STALL` 观测），
+  是环境/既有问题。另有 `test_store` 两条在午夜后前 10 分钟会因 “today” 边界失败
+  （夹具使用固定 `minutes_ago=5/10`；同文件 `inside_today()` 的注释已记录过这类 flake），
+  00:10 后复跑通过，不计入本轮回归。
+- **测试隔离事故与修复**：`python -m unittest discover -s tests` 把测试模块按顶层导入，
+  `tests/__init__.py` 的沙箱不会执行；新的主题测试一度把 `theme_mode=dark` 写进真实
+  `%LOCALAPPDATA%\CommandCodeQuota\quota.db`。已删除该行恢复默认 `system`，并在
+  `ServiceThemeTests` 内显式 `COMMANDCODE_QUOTA_DATA` 到临时目录。**这是测试基建的既有缺口，
+  不是本轮功能行为**，但后续新增依赖环境数据的测试也必须自己钉目录。
+- **未做（诚实标注）**：没有关闭用户正在运行的面板/服务去点一次真窗口；WebView2 面板实机视觉
+  仍由用户确认。无头 DOM 能证明数值与主题属性，不能证明窗口出现那一瞬间的肉眼观感。
+
+### 20.5 本轮总结
+
+- **“移植”不是复制一个 Node 进程**：同一个口径、同一组分母、同一套事件归约搬进 Python，
+  控制台才能在不开 opencode-readout 的情况下独立读出整本与实时轮次。
+- **主题要在写第一块像素之前定**：页面注入解决首帧，`background_color` 解决窗口底色；
+  只做其中一半仍会闪。
+- **只读边界要写进状态机**：口令不进快照、监控失败不拖垮服务、宿主未启动时安静降级。
+- **测试会写用户目录**：`discover -s tests` 不执行包的 `__init__`，任何依赖环境沙箱的测试都应
+  自己钉 `COMMANDCODE_QUOTA_DATA`。
+
+### 20.6 commit
+
+- `COMMIT_FEATURE` `[feat] Monitor OpenCode in the console and pin the theme before the window`
+  （OpenCode 发现/账本/SSE + 面板卡片 + 系统主题解析与注入 + 测试）
+- 本行与上面 hash 的补正提交是下一条 `[docs] Backfill the OpenCode round's hash and evidence`。
+- 回滚点 `b76ee9f`（本轮改动前的干净树）。

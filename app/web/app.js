@@ -3,6 +3,8 @@ const $ = (id) => document.getElementById(id);
 const RING_CIRCUMFERENCE = 2 * Math.PI * 52;
 const POLL_VISIBLE_MS = 2500;
 const POLL_HIDDEN_MS = 15000;
+const OPENCODE_POLL_VISIBLE_MS = 2500;
+const OPENCODE_POLL_HIDDEN_MS = 15000;
 const RESET_REFRESH_COOLDOWN_MS = 30000;
 const RECORDS_SYNC_THROTTLE_MS = 4000;
 // A loopback read that never answers must settle so the in-flight flags can clear.
@@ -32,6 +34,22 @@ const FRESH_LABELS = {
   offline: "服务无响应",
 };
 
+const OPENCODE_STATE_TEXT = {
+  running: "运行中",
+  stopped: "未启动",
+  "no-auth": "缺少凭据",
+  disabled: "演示模式",
+  offline: "读取失败",
+};
+
+const OPENCODE_STATE_LEVEL = {
+  running: "ok",
+  stopped: "info",
+  "no-auth": "warn",
+  disabled: "info",
+  offline: "error",
+};
+
 
 const app = {
   state: null,
@@ -52,6 +70,10 @@ const app = {
   serviceStarted: false,
   servicePollHandle: null,
   serviceInFlight: null,
+  opencode: null,
+  opencodeStarted: false,
+  opencodePollHandle: null,
+  opencodeInFlight: null,
   snapshotFetchedAt: 0,
   serverOffset: 0,
   clockDriftWarned: false,
@@ -82,6 +104,7 @@ function bindEvents() {
   $("clear-key-button").addEventListener("click", clearCredential);
   $("quit-button").addEventListener("click", quitApp);
   $("service-refresh").addEventListener("click", () => refreshServiceStatus());
+  $("opencode-refresh").addEventListener("click", () => refreshOpenCode(false));
   $("mod-install").addEventListener("click", () => modAction("install"));
   $("mod-uninstall").addEventListener("click", () => modAction("uninstall"));
   $("backend-restart").addEventListener("click", restartBackend);
@@ -194,6 +217,10 @@ function bindEvents() {
     );
   });
 
+  document.querySelectorAll("#theme-segment button").forEach((button) => {
+    button.addEventListener("click", () => setThemeMode(button.dataset.themeMode || "system"));
+  });
+
   const rateInput = $("rate-input");
   rateInput.addEventListener("change", () => saveCurrencyRate(rateInput.value));
   rateInput.addEventListener("keydown", (event) => {
@@ -207,6 +234,7 @@ function bindEvents() {
     if (!document.hidden) {
       scheduleLivePoll(0);
       scheduleServicePoll(0);
+      scheduleOpenCodePoll(0);
     }
   });
 
@@ -269,11 +297,13 @@ async function api(path, options = {}) {
 }
 
 async function init() {
-  applyInitialTheme();
+  bindTheme();
   bindEvents();
   // The service card is also the place to install the carrier, and that must work
   // before (or without) an account: start it outside the credential-gated flow.
   startServiceLoop();
+  // OpenCode's ledger is on this disk and does not depend on Command Code at all.
+  startOpenCodeLoop();
   try {
     const state = await api("/api/state");
     handleState(state);
@@ -1663,6 +1693,12 @@ function renderSettings(settings) {
   if (app.state?.meta?.data_dir) {
     $("settings-datadir").textContent = app.state.meta.data_dir;
   }
+  const themeMode = String(settings.theme_mode || "system");
+  if (currentThemeMode() !== themeMode) {
+    applyThemeMode(themeMode, { persist: false });
+  } else {
+    renderThemeControls(themeMode);
+  }
 }
 
 function renderConnectionBadge(configured) {
@@ -1758,6 +1794,258 @@ function openCredentialSettings() {
  * drawer is open, because "the plugin is missing" has to be visible before an account is
  * connected. The slower cadence while the page is hidden keeps a background tab from
  * waking this Python process for nothing. */
+function startOpenCodeLoop() {
+  if (app.opencodeStarted) {
+    return;
+  }
+  app.opencodeStarted = true;
+  scheduleOpenCodePoll(300);
+}
+
+function opencodeDelay() {
+  return document.hidden ? OPENCODE_POLL_HIDDEN_MS : OPENCODE_POLL_VISIBLE_MS;
+}
+
+function scheduleOpenCodePoll(delay) {
+  if (app.opencodePollHandle) {
+    window.clearTimeout(app.opencodePollHandle);
+  }
+  app.opencodePollHandle = window.setTimeout(pollOpenCode, Math.max(0, delay));
+}
+
+function pollOpenCode() {
+  if (app.opencodeInFlight) {
+    scheduleOpenCodePoll(opencodeDelay());
+    return;
+  }
+  app.opencodeInFlight = refreshOpenCode(true).finally(() => {
+    app.opencodeInFlight = null;
+  });
+  scheduleOpenCodePoll(opencodeDelay());
+}
+
+async function refreshOpenCode(quiet) {
+  try {
+    const snapshot = await api("/api/opencode");
+    renderOpenCode(snapshot);
+  } catch (error) {
+    renderOpenCodeOffline(error);
+    if (!quiet) {
+      showToast(error.message, "error");
+    }
+  }
+}
+
+function opencodeTokens(tokens) {
+  const value = tokens && typeof tokens === "object" ? tokens : {};
+  const cache = value.cache && typeof value.cache === "object" ? value.cache : {};
+  const input = Number(value.input) || 0;
+  const output = Number(value.output) || 0;
+  const reasoning = Number(value.reasoning) || 0;
+  const read = Number(cache.read) || 0;
+  const write = Number(cache.write) || 0;
+  return { input, output, reasoning, read, write, gross: input + output + reasoning + read + write };
+}
+
+function renderOpenCode(snapshot) {
+  app.opencode = snapshot;
+  const state = String(snapshot.state || "stopped");
+  const status = snapshot.status || {};
+  const ledger = snapshot.ledger || null;
+  const tokens = opencodeTokens(ledger && ledger.tokens);
+  const servers = Array.isArray(status.servers) ? status.servers : [];
+  const server = servers[0] || {};
+  const badge = $("opencode-state");
+  badge.dataset.level = OPENCODE_STATE_LEVEL[state] || "info";
+  badge.textContent = OPENCODE_STATE_TEXT[state] || "未知";
+
+  const errors = Array.isArray(status.errors) ? status.errors : [];
+  const lastError = errors.length ? errors[errors.length - 1].message : "";
+  if (state === "running") {
+    if (!ledger) {
+      $("opencode-summary").textContent =
+        `已连接 OpenCode ${server.version ? `v${server.version}` : ""} · 正在读取账本…`;
+    } else {
+      const ledgerAge = ` · 账本 ${formatAgo(ledger.age_ms || 0)}`;
+      $("opencode-summary").textContent =
+        `已连接 OpenCode ${server.version ? `v${server.version}` : ""} · ` +
+        `${opencodeInteger(ledger.sessions)} 会话 / ${opencodeInteger(ledger.prompts)} 轮` +
+        ledgerAge;
+    }
+  } else if (state === "stopped") {
+    $("opencode-summary").textContent =
+      "未连接到 opencode-cli；启动 OpenCode 后会自动绑定。若已启动，检查 service.json 口令。";
+  } else if (state === "no-auth") {
+    $("opencode-summary").textContent =
+      "找到 OpenCode 进程，但读不到 ~/.config/opencode/service.json 里的口令。";
+  } else if (state === "disabled") {
+    $("opencode-summary").textContent = "演示实例不读取本机 OpenCode 数据。";
+  } else {
+    $("opencode-summary").textContent = "OpenCode 监控当前不可用。";
+  }
+
+  $("opencode-version").textContent = server.version ? `v${server.version}` : "--";
+  $("opencode-endpoint").textContent = server.port
+    ? `127.0.0.1:${server.port}${server.pid ? ` · ${server.pid}` : ""}`
+    : "--";
+  $("opencode-sse").textContent = status.sse ? "已连接" : servers.length ? "重连中" : "--";
+  $("opencode-ledger-age").textContent = ledger ? formatAgo(ledger.age_ms || 0) : "--";
+
+  $("opencode-sessions").textContent = opencodeInteger(ledger && ledger.sessions);
+  $("opencode-sessions-sub").textContent = `活跃 ${opencodeInteger(ledger && ledger.activeDays)} 天`;
+  $("opencode-prompts").textContent = opencodeInteger(ledger && ledger.prompts);
+  $("opencode-prompts-sub").textContent = `子代理 ${opencodeInteger(ledger && ledger.subagents)}`;
+  $("opencode-steps").textContent = opencodeInteger(ledger && ledger.steps);
+  $("opencode-steps-sub").textContent = `今日 ${opencodeInteger(ledger && ledger.today_steps)}`;
+  $("opencode-cost").textContent = ledger ? formatMoney(ledger.cost) : "--";
+  $("opencode-cost-sub").textContent = `连续 ${opencodeInteger(ledger && ledger.streak)} 天`;
+  $("opencode-tokens").textContent = ledger ? formatCompact(tokens.gross) : "--";
+  $("opencode-tokens-sub").textContent =
+    `入 ${formatCompact(tokens.input)} / 出 ${formatCompact(tokens.output)} / 思考 ${formatCompact(tokens.reasoning)}`;
+  const hit = tokens.gross > 0 ? tokens.read / tokens.gross : null;
+  $("opencode-hit").textContent = hit === null ? "--" : `${Math.round(hit * 100)}%`;
+  $("opencode-hit-sub").textContent =
+    `读 ${formatCompact(tokens.read)} / 写 ${formatCompact(tokens.write)}`;
+
+  renderOpenCodeTurn(snapshot.turns || []);
+  renderOpenCodeActivity(ledger ? ledger.activity : []);
+  renderOpenCodeSessions(snapshot.sessions || []);
+
+  let note = "只读本机 OpenCode 的台账与事件流；不写配置、不改宿主。会话数据由 OpenCode 自己持久化。";
+  if (lastError) {
+    note = `最近一次读取错误：${lastError}（目标 ${server.base || "本机"}）。`;
+  }
+  $("opencode-note").textContent = note;
+}
+
+function opencodeInteger(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.round(number).toLocaleString("zh-CN") : "--";
+}
+
+function renderOpenCodeTurn(turns) {
+  const badge = $("opencode-turn-state");
+  const turn = turns.find((item) => item.running) || turns[0] || null;
+  if (!turn) {
+    badge.textContent = "无活动";
+    badge.dataset.level = "info";
+    ["session", "model", "tps", "ttft", "steps", "tokens", "seconds", "cost"].forEach((key) => {
+      $(`opencode-turn-${key}`).textContent = "--";
+    });
+    return;
+  }
+  const view = turn.turn || {};
+  badge.textContent = turn.running ? "运行中" : "已结束";
+  badge.dataset.level = turn.running ? "ok" : "info";
+  $("opencode-turn-session").textContent = turn.title || String(turn.id || "").slice(0, 18) || "--";
+  $("opencode-turn-model").textContent =
+    `${turn.model || "--"}${turn.agent ? ` · ${turn.agent}` : ""}`;
+  $("opencode-turn-tps").textContent =
+    Number.isFinite(view.tps) && view.tps > 0 ? view.tps.toFixed(0) : "--";
+  $("opencode-turn-ttft").textContent =
+    Number.isFinite(view.ttft_ms) && view.ttft_ms > 0
+      ? `${(view.ttft_ms / 1000).toFixed(2)}s`
+      : "--";
+  $("opencode-turn-steps").textContent = view.steps ? String(view.steps) : "--";
+  $("opencode-turn-tokens").textContent = view.generated ? formatCompact(view.generated) : "--";
+  $("opencode-turn-seconds").textContent =
+    Number.isFinite(view.request_seconds) && view.request_seconds > 0
+      ? `${view.request_seconds.toFixed(1)}s`
+      : "--";
+  $("opencode-turn-cost").textContent = Number.isFinite(view.cost) ? formatMoney(view.cost) : "--";
+}
+
+function renderOpenCodeActivity(rows) {
+  const wrap = $("opencode-activity");
+  const list = (Array.isArray(rows) ? rows : []).slice(-14);
+  if (!list.length) {
+    wrap.replaceChildren();
+    $("opencode-activity-note").textContent = "暂无活动";
+    return;
+  }
+  const max = Math.max(1, ...list.map((row) => Number(row.steps) || 0));
+  const today = new Date().toISOString().slice(0, 10);
+  $("opencode-activity-note").textContent = `${list.length} 天`;
+  wrap.replaceChildren(
+    ...list.map((row) => {
+      const steps = Number(row.steps) || 0;
+      const item = document.createElement("div");
+      item.className = "activity-bar";
+      item.classList.toggle("today", row.date === today);
+      item.title = `${row.date}：${steps} 步`;
+      const bar = document.createElement("span");
+      bar.style.height = `${Math.max(4, Math.round((steps / max) * 100))}%`;
+      const label = document.createElement("small");
+      label.textContent = String(row.date || "").slice(5);
+      item.append(bar, label);
+      return item;
+    })
+  );
+}
+
+function renderOpenCodeSessions(rows) {
+  const body = $("opencode-session-body");
+  if (!rows.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = "muted";
+    td.textContent = "还没有可显示的 OpenCode 会话。";
+    tr.append(td);
+    body.replaceChildren(tr);
+    return;
+  }
+  body.replaceChildren(
+    ...rows.map((row) => {
+      const tr = document.createElement("tr");
+      const title = document.createElement("td");
+      title.className = "strong";
+      title.textContent = row.title || String(row.id || "").slice(0, 18) || "--";
+      title.title = row.id || "";
+      const model = document.createElement("td");
+      model.className = "muted";
+      model.textContent = row.model || "--";
+      const tokens = opencodeTokens(row.tokens);
+      const tokenCell = document.createElement("td");
+      tokenCell.className = "num";
+      tokenCell.textContent = formatCompact(tokens.gross);
+      const cost = document.createElement("td");
+      cost.className = "num";
+      cost.textContent = formatMoney(row.cost);
+      const updated = document.createElement("td");
+      updated.className = "muted";
+      const age = row.updated ? Date.now() - Number(row.updated) : null;
+      updated.textContent = age === null ? "--" : formatAgo(Math.max(0, age));
+      const status = document.createElement("td");
+      status.textContent = row.running ? "运行中" : "空闲";
+      tr.append(title, model, tokenCell, cost, updated, status);
+      return tr;
+    })
+  );
+}
+
+function renderOpenCodeOffline(error) {
+  app.opencode = null;
+  const message = error?.message || "请求失败";
+  const badge = $("opencode-state");
+  badge.dataset.level = "error";
+  badge.textContent = OPENCODE_STATE_TEXT.offline;
+  $("opencode-summary").textContent = `读不到本地服务：${message}。`;
+  ["version", "endpoint", "sse", "ledger-age"].forEach((key) => {
+    $(`opencode-${key}`).textContent = "--";
+  });
+  ["sessions", "prompts", "steps", "cost", "tokens", "hit"].forEach((key) => {
+    $(`opencode-${key}`).textContent = "--";
+  });
+  ["sessions-sub", "prompts-sub", "steps-sub", "cost-sub", "tokens-sub", "hit-sub"].forEach((key) => {
+    $(`opencode-${key}`).textContent = "--";
+  });
+  renderOpenCodeTurn([]);
+  renderOpenCodeActivity([]);
+  renderOpenCodeSessions([]);
+  $("opencode-note").textContent = "后端不可达时 OpenCode 指标也不可读；服务恢复后会自动继续。";
+}
+
 function startServiceLoop() {
   if (app.serviceStarted) {
     return;
@@ -2142,26 +2430,78 @@ function showToast(message, level = "success") {
   }, level === "error" ? 5200 : 3000);
 }
 
-function applyInitialTheme() {
-  const THEME_KEY = "command-code-quota-theme-v2";
-  let saved = localStorage.getItem(THEME_KEY);
-  if (saved !== "light" && saved !== "dark") {
-    // The project was GOAT Gauge before 2026-10-14: keep the theme the user picked
-    // instead of silently dropping them back to light on the first run of the new name.
-    const previous = localStorage.getItem("goat-gauge-theme-v2");
-    if (previous === "light" || previous === "dark") {
-      saved = previous;
-      localStorage.setItem(THEME_KEY, previous);
-    }
+function themeMedia() {
+  try {
+    return window.matchMedia("(prefers-color-scheme: dark)");
+  } catch (error) {
+    return null;
   }
-  const theme = saved === "light" || saved === "dark" ? saved : "light";
-  document.documentElement.dataset.theme = theme;
+}
+
+const THEME_LABELS = { system: "跟随系统", light: "浅色", dark: "深色" };
+
+function currentThemeMode() {
+  const mode = document.documentElement.dataset.themeMode;
+  return mode === "light" || mode === "dark" ? mode : "system";
+}
+
+function updateThemeMeta(dark) {
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    meta.setAttribute("content", dark ? "#14121a" : "#7c5cf6");
+  }
+}
+
+function renderThemeControls(mode) {
+  document.querySelectorAll("#theme-segment button").forEach((button) => {
+    const active = button.dataset.themeMode === mode;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  const button = $("theme-button");
+  if (button) {
+    button.title = `主题：${THEME_LABELS[mode] || THEME_LABELS.system}（点击切换明暗）`;
+    button.setAttribute("aria-label", button.title);
+  }
+}
+
+function applyThemeMode(mode, { persist = true } = {}) {
+  const next = mode === "light" || mode === "dark" ? mode : "system";
+  const media = themeMedia();
+  const dark = next === "dark" || (next === "system" && Boolean(media && media.matches));
+  const root = document.documentElement;
+  root.dataset.theme = dark ? "dark" : "light";
+  root.dataset.themeMode = next;
+  root.style.colorScheme = dark ? "dark" : "light";
+  updateThemeMeta(dark);
+  renderThemeControls(next);
+  if (persist) {
+    // The service persists it so the panel can pick the same theme before create_window.
+    updateSetting("theme_mode", next);
+  }
+}
+
+function setThemeMode(mode) {
+  applyThemeMode(mode);
+}
+
+function bindTheme() {
+  const media = themeMedia();
+  if (media && media.addEventListener) {
+    media.addEventListener("change", () => {
+      // A manual choice stays put; only "跟随系统" follows Windows.
+      if (currentThemeMode() === "system") {
+        applyThemeMode("system", { persist: false });
+      }
+    });
+  }
+  renderThemeControls(currentThemeMode());
+  updateThemeMeta(document.documentElement.dataset.theme === "dark");
 }
 
 function toggleTheme() {
   const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  document.documentElement.dataset.theme = next;
-  localStorage.setItem("command-code-quota-theme-v2", next);
+  applyThemeMode(next);
 }
 
 function numberOrNull(value) {
