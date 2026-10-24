@@ -2209,3 +2209,81 @@
   `%TEMP%\CommandCodeQuota.exe.bak`（12,974,140 字节）。exe 不在 Git 跟踪范围内，
   仓库状态保持干净。
 - **未做**：没有打开面板窗口，因此“创建瞬间不闪”的肉眼观感仍由用户确认；没有推送。
+
+## 21. 控制台增加 Command Code / OpenCode 侧边栏切换（2026-10-24）
+
+### 21.1 需求与现状
+
+- 需求：把 Command Code 与 OpenCode 两个监控面从“纵向堆叠”改成 **Auto-Claim 控制台那样的左侧页签切换**。
+- 现状：`app/web/index.html` 里六个 `<main>` 依次排列（服务与插件、OpenCode、引导、配额总览、本机历史、对话用量），
+  没有导航；窗口宽 1280 时，OpenCode 要看就得先滚过服务卡片，反过来也一样。
+- 参照边界：只借鉴 Auto-Claim 的 **sidebar / side-tab / side-dot / side-foot** 形态与“记住上次页”的做法；
+  数据读取、页面内容、主题与面板外壳都仍是本仓库自己的。
+
+### 21.2 实施
+
+- **结构**：`index.html` 在顶栏后加 `.shell`，里面是固定的 `.sidebar` 与 `.pages`；
+  六个 `<main>` 不搬家，只加 `data-page-view="commandcode|opencode"`。显隐由
+  `body[data-page="…"] [data-page-view="…"] { display:none }` 决定，
+  `#onboarding/#dashboard` 原有的 `hidden` 凭证门保持不变（两组显隐互不覆盖）。
+- **侧边栏**：宽 200px（176px 会把 “Command Code” 截成 “Command C…”）；两个页签各带字母徽标、
+  副标题与状态点，底部两行状态值；`setPage()` 写 `body.dataset.page`、切 `active/aria-current`、
+  按页保存/恢复 `window.scrollY`，并用 `localStorage["ccqPage"]` 记住上次页。
+  页面正文在 `<body>` 开头用一段内联脚本先定稿，避免上次停在 OpenCode 时首帧闪一屏 Command Code。
+- **状态点**：不新增数据源。Command Code 点接现有 `setLiveState()`（`live/refreshing/stale/error/offline/unconfigured`），
+  OpenCode 点接现有 `renderOpenCode()` / `renderOpenCodeOffline()` 的状态机；CSS 用
+  `data-state=ok|warn|err|busy|idle` 上色，写入前比较，避免每次轮询都记一条属性变更。
+- **窄窗**：面板最小 760px；`max-width: 860px` 时 200px 竖栏折叠成顶栏下方的固定横条，
+  `.pages` 归零左边距并补足横条高度；`max-width: 680px` 再对齐 54px 顶栏。
+- **顶栏避让**：OpenCode 独立成页后不能再靠上方服务卡片“垫高”，改用
+  `.service-shell ~ .opencode-shell` 的 88px（窄窗 70px）顶部留白；宽窗实测面板顶部回到 88px。
+
+### 21.3 顺带修正：`/api/opencode` 的 `ok:false` 是状态不是传输失败
+
+- `OpencodeMonitor.snapshot()` 用 `ok = state == "running"` 表达“当前没在跑”，
+  而前端 `api()` 把 HTTP 200 + `ok:false` 一律当失败。结果是 OpenCode 未启动/演示实例时，
+  页面与新的侧边栏状态点都会显示“读取失败”，而不是“未启动/演示模式”。
+- 修法：`api()` 增加显式 `allowNotOk` 选项，仅 `/api/opencode` 传入；
+  HTTP 非 2xx 仍照常抛错，其余接口的 `ok:false` 语义不变。Node 驱动新增两条断言：
+  显式 opt-in 能拿到 `state=stopped`，默认仍拒绝 `ok:false`。
+
+### 21.4 效果验证
+
+- **单元测试**：`tests.test_backend_panel`、`tests.test_panel_api`、`tests.test_theme` 共 **52 项全绿**；
+  新增侧边栏结构断言与 `allowNotOk` 两条驱动断言。
+- **全量**：`unittest discover -s tests -t .` 共 **358 项，357 通过**；唯一失败仍是文档 20.4 已用基线证伪的
+  `test_mod_carrier` “stall with the switch off”（62 项 61 过），与本轮前端改动无关。
+- **隔离无头浏览器（源码页面，1280×764）**：`.sidebar` 为 `200×708 @ (0,56)`，`.pages` 从 x=200 开始；
+  Command Code 页 `[data-page-view=commandcode]` 可见 4 块、OpenCode 隐藏；切到 OpenCode 后
+  Command Code 0 块、OpenCode 可见且面板顶部 88px；`overflowX=0`；状态点 `cc=ok / opencode=idle`，
+  底部状态为“实时更新 / 演示模式”。800×700 时侧栏折叠为 `800×61 @ (0,56)` 横条，仍 `overflowX=0`。
+- **冻结 exe**：PyInstaller 6.22.3 onefile、GUI 子系统；`selftest widget=22 ok=True`，
+  隔离冻结服务与 mod 安装/重启链路全过；产物 **13,004,861 字节**，
+  SHA-256 `0bd3db0760e049f2853db776e02a6d3b628c9397e52715b3961fa201bd3c09ae`。
+  归档清单确认 `pythonnet/runtime/Python.Runtime.dll`、`webview/lib/Microsoft.Web.WebView2.*.dll`、
+  `WebView2Loader.dll`、`clr_loader` 均在包内（包体小于上一版是构建差异，不是漏打面板依赖）。
+- **替换 18927**：旧服务 PID 19552/33640 经 `/api/quit` 优雅退出；新 exe 的 launcher 39468、
+  工作进程 7392 监听 18927，`/api/state` 报 `frozen=true`，端口只有一个监听者。
+  读回冻结页面：两个页签、两个状态点 ID、两组 `data-page-view`、`setPage()` 与
+  `allowNotOk:true` 全部存在。对真实 18927 再做一次无头只读核验：侧栏 200px、`.pages` x=200、
+  OpenCode 面板顶部 88px、切页往返后 `localStorage=commandcode`、`overflowX=0`。
+- **未做（诚实标注）**：没有打开面板窗口做肉眼验收（按既有约定留给用户）；没有 push。
+  临时无头浏览器 profile 与截图已删除，未留下工装进程或监听端口。
+
+### 21.5 本轮总结
+
+- **两个面拆页不等于搬家**：用 `data-page-view` 做显示分组，既避免了移动大段 HTML，也让
+  `#onboarding/#dashboard` 的凭证门保持原来的唯一语义。
+- **状态点必须接既有状态机**：侧边栏只是第二个显示面；如果另起一套“是否健康”的判断，必然与卡片打架。
+- **`ok` 字段要先问它是什么意思**：`ok:false` 在本项目里既可能是错误，也可能是“未运行”；
+  不加显式选项就修，会把真正的失败也放行，反之则把正常状态误报成失败。
+- **冻结产物的交付边界**：源码提交不会自动进入正在跑的面板；必须重建、替换服务，再用 `/` 与 `/app.js`
+  的读回证据证明页面确实来自新 exe。
+
+### 21.6 commit
+
+- `9cb767c` `[feat] Switch the console between Command Code and OpenCode from a sidebar`
+  （侧边栏 + 两页显隐 + 状态点 + `allowNotOk` 契约修正 + 测试）
+- 本行与上面 hash 的补正提交是下一条 `[docs] Backfill the sidebar round's hash and evidence`。
+- 回滚点 `daf15ec`（本轮改动前的干净树）；新 exe 的旧二进制备份在
+  `%TEMP%\CommandCodeQuota.exe.bak`（12,974,140 字节，上一轮遗留）。
