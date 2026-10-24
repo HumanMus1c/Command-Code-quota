@@ -362,6 +362,19 @@ class PanelWiringTests(unittest.TestCase):
         self.assertIn("不热替换当前对话里的读数条", self.script)
         self.assertNotIn('"更新插件"', self.script)
 
+    def test_the_sidebar_switches_the_two_monitored_pages(self) -> None:
+        # Command Code and OpenCode are two views of the same console; the service,
+        # history and conversation cards stay on the Command Code side.
+        for page in ("commandcode", "opencode"):
+            self.assertIn(f'data-page="{page}"', self.html)
+            self.assertIn(f'data-page-view="{page}"', self.html)
+        self.assertIn('<main class="dashboard opencode-shell" data-page-view="opencode"', self.html)
+        for name in ("cc-dot", "opencode-dot", "cc-side-hint", "opencode-side-hint"):
+            self.assertIn(f'id="{name}"', self.html)
+        for token in ("function setPage(", "function savedPage(", "localStorage.setItem(PAGE_KEY",
+                      'allowNotOk: true'):
+            self.assertIn(token, self.script)
+
     def test_the_old_drawer_section_is_gone(self) -> None:
         # The card replaced "设置 → 后端运行"; leaving both would be two renderers for the
         # same facts, which is how one of them ends up stale.

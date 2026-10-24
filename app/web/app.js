@@ -7,6 +7,9 @@ const OPENCODE_POLL_VISIBLE_MS = 2500;
 const OPENCODE_POLL_HIDDEN_MS = 15000;
 const RESET_REFRESH_COOLDOWN_MS = 30000;
 const RECORDS_SYNC_THROTTLE_MS = 4000;
+const PAGE_KEY = "ccqPage";
+const PAGE_COMMAND_CODE = "commandcode";
+const PAGE_OPENCODE = "opencode";
 // A loopback read that never answers must settle so the in-flight flags can clear.
 // Mutations opt in via timeoutMs; a slow refresh/scan is allowed to finish.
 const API_READ_TIMEOUT_MS = 15000;
@@ -53,6 +56,8 @@ const OPENCODE_STATE_LEVEL = {
 
 const app = {
   state: null,
+  page: PAGE_COMMAND_CODE,
+  pageScroll: { [PAGE_COMMAND_CODE]: 0, [PAGE_OPENCODE]: 0 },
   dashboard: null,
   live: null,
   range: "today",
@@ -93,6 +98,9 @@ function bindEvents() {
   $("refresh-button").addEventListener("click", manualRefresh);
   $("theme-button").addEventListener("click", toggleTheme);
   $("settings-button").addEventListener("click", openSettings);
+  document.querySelectorAll(".side-tab").forEach((tab) => {
+    tab.addEventListener("click", () => setPage(tab.dataset.page));
+  });
   $("close-settings").addEventListener("click", closeSettings);
   $("drawer-backdrop").addEventListener("click", closeSettings);
   $("connect-button").addEventListener("click", connectFromOnboarding);
@@ -246,7 +254,7 @@ function bindEvents() {
 }
 
 async function api(path, options = {}) {
-  const { timeoutMs, signal, headers, ...init } = options;
+  const { timeoutMs, signal, headers, allowNotOk = false, ...init } = options;
   const method = String(init.method || "GET").toUpperCase();
   const limit = timeoutMs === undefined
     ? (method === "GET" ? API_READ_TIMEOUT_MS : 0)
@@ -290,10 +298,56 @@ async function api(path, options = {}) {
   if (!payload || typeof payload !== "object") {
     throw new Error(`服务返回了无法解析的数据（HTTP ${response.status}）`);
   }
-  if (!response.ok || payload.ok === false) {
+  // /api/opencode uses ok:false for "not running / disabled", which is a state
+  // the readout has to render, not a transport failure.
+  if (!response.ok || (payload.ok === false && !allowNotOk)) {
     throw new Error(payload.error || `请求失败（HTTP ${response.status}）`);
   }
   return payload;
+}
+
+function savedPage() {
+  try {
+    if (window.localStorage.getItem(PAGE_KEY) === PAGE_OPENCODE) {
+      return PAGE_OPENCODE;
+    }
+  } catch (error) {
+    // A locked-down WebView profile can refuse storage; one session still works.
+  }
+  return PAGE_COMMAND_CODE;
+}
+
+function setPage(page, options = {}) {
+  const target = page === PAGE_OPENCODE ? PAGE_OPENCODE : PAGE_COMMAND_CODE;
+  if (app.page !== target) {
+    app.pageScroll[app.page] = window.scrollY || 0;
+  }
+  app.page = target;
+  document.body.dataset.page = target;
+  document.querySelectorAll(".side-tab").forEach((tab) => {
+    const active = tab.dataset.page === target;
+    if (tab.classList.contains("active") !== active) {
+      tab.classList.toggle("active", active);
+    }
+    const current = active ? "page" : "false";
+    if (tab.getAttribute("aria-current") !== current) {
+      tab.setAttribute("aria-current", current);
+    }
+  });
+  try {
+    window.localStorage.setItem(PAGE_KEY, target);
+  } catch (error) {
+    // Same as savedPage(): the tab still switches, it just is not remembered.
+  }
+  window.scrollTo(0, app.pageScroll[target] || 0);
+  if (options.kick !== false) {
+    if (target === PAGE_OPENCODE) {
+      scheduleOpenCodePoll(0);
+    } else {
+      scheduleServicePoll(0);
+      scheduleLivePoll(0);
+    }
+  }
 }
 
 async function init() {
@@ -1826,7 +1880,7 @@ function pollOpenCode() {
 
 async function refreshOpenCode(quiet) {
   try {
-    const snapshot = await api("/api/opencode");
+    const snapshot = await api("/api/opencode", { allowNotOk: true });
     renderOpenCode(snapshot);
   } catch (error) {
     renderOpenCodeOffline(error);
@@ -1858,6 +1912,7 @@ function renderOpenCode(snapshot) {
   const badge = $("opencode-state");
   badge.dataset.level = OPENCODE_STATE_LEVEL[state] || "info";
   badge.textContent = OPENCODE_STATE_TEXT[state] || "未知";
+  setSideStatus("opencode", state, OPENCODE_STATE_TEXT[state] || "未知");
 
   const errors = Array.isArray(status.errors) ? status.errors : [];
   const lastError = errors.length ? errors[errors.length - 1].message : "";
@@ -2030,6 +2085,7 @@ function renderOpenCodeOffline(error) {
   const badge = $("opencode-state");
   badge.dataset.level = "error";
   badge.textContent = OPENCODE_STATE_TEXT.offline;
+  setSideStatus("opencode", "offline", OPENCODE_STATE_TEXT.offline);
   $("opencode-summary").textContent = `读不到本地服务：${message}。`;
   ["version", "endpoint", "sse", "ledger-age"].forEach((key) => {
     $(`opencode-${key}`).textContent = "--";
@@ -2406,10 +2462,45 @@ async function quitApp() {
   window.setTimeout(() => window.close(), 200);
 }
 
+const SIDE_DOT_STATE = {
+  live: "ok",
+  refreshing: "busy",
+  loading: "busy",
+  stale: "warn",
+  empty: "idle",
+  error: "err",
+  offline: "err",
+  unconfigured: "err",
+  running: "ok",
+  stopped: "warn",
+  "no-auth": "warn",
+  disabled: "idle",
+  ok: "ok",
+  busy: "busy",
+  warn: "warn",
+  err: "err",
+  idle: "idle",
+};
+
+function setSideStatus(prefix, state, label) {
+  const dot = $(`${prefix}-dot`);
+  if (dot) {
+    const next = SIDE_DOT_STATE[state] || "idle";
+    if (dot.dataset.state !== next) {
+      dot.dataset.state = next;
+    }
+  }
+  const hint = $(`${prefix}-side-hint`);
+  if (hint && hint.textContent !== label) {
+    hint.textContent = label;
+  }
+}
+
 function setLiveState(state, label) {
   const chip = $("live-chip");
   chip.dataset.state = state;
   $("live-label").textContent = label;
+  setSideStatus("cc", state, label);
 }
 
 function setButtonLoading(button, loading) {
@@ -2680,4 +2771,9 @@ function svgNode(tag, attributes = {}) {
   return node;
 }
 
+// app.js is the last element in <body>, so the sidebar and both pages exist here:
+// syncing the saved tab now keeps the first frame from showing the wrong page.
+if (document.body) {
+  setPage(savedPage(), { kick: false });
+}
 document.addEventListener("DOMContentLoaded", init);

@@ -33,7 +33,18 @@
   <link rel="icon" href="/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
+<body data-page="commandcode">
+  <!-- 首帧页签在页面内容之前定稿：上次停在 OpenCode 时不要先闪一屏
+       Command Code 内容；页签高亮由 app.js 在脚本末尾同步。 -->
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem("ccqPage") === "opencode") {
+          document.body.dataset.page = "opencode";
+        }
+      } catch (error) { /* 无存储时按 Command Code 页处理 */ }
+    })();
+  </script>
   <header class="topbar">
     <div class="brand">
       <img src="/logo.svg" alt="">
@@ -74,7 +85,37 @@
     </div>
   </header>
 
-  <main class="dashboard service-shell" id="service-shell">
+  <div class="shell">
+    <aside class="sidebar" aria-label="监控页面切换">
+      <div class="side-title">监控</div>
+      <button class="side-tab active" type="button" data-page="commandcode" aria-current="page">
+        <span class="side-badge">C</span>
+        <span class="side-text">
+          <b>Command Code</b>
+          <small>配额 · 用量</small>
+        </span>
+        <span class="side-dot" id="cc-dot"></span>
+      </button>
+      <button class="side-tab" type="button" data-page="opencode">
+        <span class="side-badge o">O</span>
+        <span class="side-text">
+          <b>OpenCode</b>
+          <small>会话 · 成本</small>
+        </span>
+        <span class="side-dot" id="opencode-dot"></span>
+      </button>
+      <div class="side-foot">
+        <span class="side-foot-label">Command Code 状态</span>
+        <span class="side-foot-value" id="cc-side-hint">未检测</span>
+      </div>
+      <div class="side-foot">
+        <span class="side-foot-label">OpenCode 状态</span>
+        <span class="side-foot-value" id="opencode-side-hint">未检测</span>
+      </div>
+    </aside>
+
+    <div class="pages">
+      <main class="dashboard service-shell" data-page-view="commandcode" id="service-shell">
     <section class="panel service-panel" aria-labelledby="service-title">
       <header class="panel-heading service-head">
         <div>
@@ -116,7 +157,7 @@
     </section>
   </main>
 
-  <main class="dashboard opencode-shell" id="opencode-shell">
+  <main class="dashboard opencode-shell" data-page-view="opencode" id="opencode-shell">
     <section class="panel opencode-panel" aria-labelledby="opencode-title">
       <header class="panel-heading service-head">
         <div>
@@ -220,7 +261,7 @@
     </section>
   </main>
 
-  <main class="onboarding" id="onboarding" hidden>
+  <main class="onboarding" data-page-view="commandcode" id="onboarding" hidden>
     <section class="onboarding-copy">
       <div class="eyebrow">
         <span class="status-dot"></span>
@@ -285,7 +326,7 @@
     </section>
   </main>
 
-  <main class="dashboard" id="dashboard" hidden>
+  <main class="dashboard" id="dashboard" data-page-view="commandcode" hidden>
     <div class="alert-stack" id="alert-stack" hidden></div>
 
     <section class="page-heading">
@@ -549,7 +590,7 @@
     </section>
   </main>
 
-  <main class="dashboard history-shell" id="history-shell">
+  <main class="dashboard history-shell" data-page-view="commandcode" id="history-shell">
     <section class="panel history-panel">
       <header class="panel-heading">
         <div>
@@ -603,7 +644,7 @@
     </section>
   </main>
 
-  <main class="dashboard conversations-shell" id="conversations-shell">
+  <main class="dashboard conversations-shell" data-page-view="commandcode" id="conversations-shell">
     <section class="panel conversations-panel">
       <header class="panel-heading">
         <div>
@@ -640,6 +681,8 @@
     </section>
 
   </main>
+    </div>
+  </div>
 
   <aside class="drawer-backdrop" id="drawer-backdrop" hidden></aside>
   <aside class="settings-drawer" id="settings-drawer" aria-hidden="true">

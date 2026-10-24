@@ -108,6 +108,19 @@ if (typeof context.api !== "function") {
   }
   check("a service error keeps its message", message === "down", message);
 
+  fetchImpl = async () => reply(200, '{"ok":false,"state":"stopped"}');
+  const stopped = await context.api("/api/opencode", { allowNotOk: true });
+  check("an opt-in read renders an ok:false state", stopped.state === "stopped",
+    JSON.stringify(stopped));
+
+  message = "";
+  try {
+    await context.api("/api/opencode");
+  } catch (error) {
+    message = error.message;
+  }
+  check("ok:false still rejects by default", /请求失败/.test(message), message);
+
   fetchImpl = (_path, init) => new Promise((_resolve, reject) => {
     const signal = init && init.signal;
     if (!signal) return;
