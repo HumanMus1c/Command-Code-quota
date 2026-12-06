@@ -182,6 +182,23 @@ class ActivityRateTestCase(LiveTestCaseBase):
         finally:
             demo.store.close()
 
+    def test_live_carries_the_three_windows_the_native_widget_draws(self) -> None:
+        # The native surface cannot read /api/state: every field it paints rides the
+        # payload the carrier already polls. Remaining, cap and reset must survive the
+        # trip without a second calculation in TypeScript.
+        self.service._snapshot = _snapshot(
+            _now_ms(), five_used=4.5, weekly_used=5.0, monthly_used=20.0
+        )
+        windows = self.service.live()["windows"]
+        self.assertEqual(set(windows), {"five_hour", "weekly", "monthly"})
+        five = windows["five_hour"]
+        self.assertEqual(five["used"], 4.5)
+        self.assertEqual(five["cap"], 14.0)
+        self.assertEqual(five["remaining"], 9.5)
+        self.assertEqual(five["remaining_pct"], 67.9)
+        self.assertTrue(five["available"])
+        self.assertGreater(five["reset_at"], _now_ms())
+
     def test_no_cache_buckets_report_no_hit_rate(self) -> None:
         # Absence is not a measured 0.0%: the readout must drop the chip.
         rates = self.service.live()["rates"]

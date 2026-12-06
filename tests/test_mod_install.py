@@ -291,7 +291,7 @@ class PayloadContractTests(unittest.TestCase):
             set(payload),
             {
                 "version", "mode", "server_time", "host", "rates", "projections", "monthly",
-                "fresh", "conversations",
+                "windows", "fresh", "conversations",
             },
         )
         # A payload the readout can only paint wholesale is a payload whose every field is

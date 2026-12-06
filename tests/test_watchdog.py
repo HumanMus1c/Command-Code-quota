@@ -465,10 +465,13 @@ class ServiceIdentityTests(unittest.TestCase):
         payload = self.server.build_payload(self.service)
         self.assertEqual(payload["version"], self.service.widget_version)
         self.assertEqual(
+            set(payload["windows"]), {"five_hour", "weekly", "monthly"}
+        )
+        self.assertEqual(
             set(payload),
             {
                 "version", "mode", "server_time", "host", "rates", "projections", "monthly",
-                "fresh", "conversations",
+                "windows", "fresh", "conversations",
             },
         )
 

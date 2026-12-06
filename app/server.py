@@ -483,6 +483,34 @@ def _activity_rates(activity: dict[str, Any]) -> dict[str, Any]:
     return rates
 
 
+_WINDOW_KINDS = ("five_hour", "weekly", "monthly")
+
+
+def _display_windows(windows: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The three quota windows in the shape the readout draws.
+
+    The snapshot already carries labels, credits and reset stamps; this is a field
+    whitelist, not a second calculation. The native widget ignores payload.version
+    and must be able to tell "old service, no windows" from "window exhausted", so
+    every field is nullable and available says whether the value is meaningful.
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for kind in _WINDOW_KINDS:
+        raw = windows.get(kind) or {}
+        out[kind] = {
+            "kind": kind,
+            "label": str(raw.get("label") or ""),
+            "used": _float_or_none(raw.get("used")),
+            "cap": _float_or_none(raw.get("cap")),
+            "remaining": _float_or_none(raw.get("remaining")),
+            "remaining_pct": _float_or_none(raw.get("remaining_pct")),
+            "reset_at": int(raw.get("reset_at") or 0),
+            "available": bool(raw.get("available")),
+            "note": str(raw.get("note") or "")[:120],
+        }
+    return out
+
+
 def _projection(
     window: dict[str, Any],
     burn: dict[str, Any] | None,
@@ -1346,6 +1374,7 @@ class QuotaService:
             },
             "fresh": fresh,
             "mode": "demo" if self.demo else "live",
+            "windows": _display_windows(windows),
             "rates": rates,
             "projections": projections,
             "host": {"theme": self.host_theme},
@@ -1795,6 +1824,9 @@ def build_payload(service: QuotaService) -> dict[str, Any]:
         "server_time": live.get("server_time"),
         "host": live.get("host") or {},
         "rates": live.get("rates") or {},
+        # 5h/weekly/monthly in one place: the native widget draws all three, and
+        # monthly stays for the older browser preview and any legacy consumer.
+        "windows": live.get("windows") or {},
         "projections": live.get("projections") or {},
         "monthly": live.get("monthly") or {},
         # Values keyed by conversation id: the readout's own route to "what did this
