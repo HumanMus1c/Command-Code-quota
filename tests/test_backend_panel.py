@@ -167,7 +167,7 @@ class ModRoutesTests(ServiceCase):
         self.assertTrue(target.is_dir())
         self.assertEqual(
             sorted(entry.name for entry in target.iterdir()),
-            ["index.ts", "manifest.json", "payload.js"],
+            ["index.ts", "manifest.json", "package.json"],
         )
         self.assertTrue(body["status"]["mod"]["installed"])
         self.assertEqual(body["status"]["mod"]["widget_version"], body["widget_version"])

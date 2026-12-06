@@ -250,12 +250,12 @@ def service_smoke(root: Path, port: int) -> list[str]:
         if meta.get("demo"):
             problems.append("没有 --demo 的打包后端却报告演示模式")
         print(f"service: pid={meta.get('pid')} frozen={meta.get('frozen')} port={port}", flush=True)
-        # The packaged console must be able to install the carrier from its bundled
-        # widget + mod source, with the staging directory in the data dir (not the
+        # The packaged console must be able to install the native mod from its bundled
+        # index.ts + package.json, with the staging directory in the data dir (not the
         # temporary extraction dir).
         mod_dir = root / "home" / ".commandcode" / "mods" / "ccq-gauge"
         post(port, "/api/mod/install")
-        present = {name: (mod_dir / name).is_file() for name in ("index.ts", "payload.js", "manifest.json")}
+        present = {name: (mod_dir / name).is_file() for name in ("index.ts", "package.json", "manifest.json")}
         if not all(present.values()):
             problems.append(f"打包 exe 的插件安装缺文件：{present}")
         else:

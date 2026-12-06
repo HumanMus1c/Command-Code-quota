@@ -1,10 +1,11 @@
-"""M-3: the carrier stays one per machine, not one per chat.
+"""M-3 on the native leg: one poller per engine process, one claim per machine.
 
-tools/check_mod_carrier.mjs is what makes this checkable without the user's host: it
-loads the real mod source against a stub electron and counts intervals, page writes,
-lock writes and temp files. These tests run it and pin the shapes the fixture cannot
-see - the two constants that exist in duplicate, and the rule that liveness is judged by
-the stamp instead of by probing a pid.
+tools/check_mod_native.mjs is what makes this checkable without the user's host: it
+loads the real mod source against a stub cmd/fetch/clock and counts widgets, panes,
+status writes, polls, timers and lock records. These tests run it and pin the shapes
+the fixture cannot see - the staleness number that exists in two languages, the rule
+that liveness is judged by the stamp rather than by probing a pid, and the M-4 wire
+contract that is also written twice.
 """
 
 from __future__ import annotations
@@ -24,17 +25,17 @@ from app import mod_install, watchdog
 
 
 def code_only(source: str) -> str:
-    """Strip comments, because the guard below looks for a call site and the source
+    """Strip comments, because a guard below looks for a call site and the source
     explains in a comment why that call is forbidden."""
     without_blocks = re.sub(r"/\*.*?\*/", "", source, flags=re.S)
     return "\n".join(line.split("//")[0] for line in without_blocks.splitlines())
 
 
-@unittest.skipIf(shutil.which("node") is None, "node is needed to run the carrier fixture")
-class CarrierFixtureTests(unittest.TestCase):
-    def test_the_carrier_stays_single_flight_across_sessions_and_processes(self) -> None:
+@unittest.skipIf(shutil.which("node") is None, "node is needed to run the native fixture")
+class NativeFixtureTests(unittest.TestCase):
+    def test_the_native_surface_stays_single_flight_and_three_lines(self) -> None:
         reply = subprocess.run(
-            ["node", "tools/check_mod_carrier.mjs"],
+            ["node", "tools/check_mod_native.mjs"],
             capture_output=True,
             text=True,
             errors="replace",
@@ -48,16 +49,80 @@ class CarrierFixtureTests(unittest.TestCase):
         self.assertEqual(reply.returncode, 0, reply.stderr[-600:])
 
 
+class NativeSurfaceTests(unittest.TestCase):
+    """What replaced the Electron injection leg, and what must not come back with it."""
+
+    def setUp(self) -> None:
+        self.source = mod_install.MOD_SOURCE.read_text(encoding="utf-8")
+        self.code = code_only(self.source)
+
+    def test_the_injection_leg_is_gone(self) -> None:
+        for forbidden in (
+            "BrowserWindow",
+            "executeJavaScript",
+            "webContents",
+            "node:inspector",
+            "remote-debugging",
+            "payload.js",
+            "PROFILE_ROTATE_MS",
+        ):
+            self.assertNotIn(forbidden, self.code, f"the native mod still contains {forbidden}")
+
+    def test_widget_pane_and_status_are_the_three_outputs(self) -> None:
+        self.assertIn("cmd.ui.widget(", self.code)
+        self.assertIn("cmd.ui.pane(", self.code)
+        self.assertIn("cmd.ui.setStatus(", self.code)
+        self.assertIn('placement: "above-editor"', self.code)
+        self.assertIn("isFullWidth: true", self.code)
+        self.assertIn('cmd.state.set("ccq.frame"', self.code)
+
+    def test_registering_a_surface_is_not_gated_by_the_claim(self) -> None:
+        # Every host must draw; only one process may poll and hold mod.lock. Moving the
+        # registrations inside the claim was the bug that made a second chat blank.
+        hook = self.code.split("onSessionStart:", 1)[1].split("onSessionEnd:", 1)[0]
+        self.assertIn("registerSurfaces();", hook)
+        self.assertIn("bindUsage();", hook)
+        start = self.code.index("const registerSurfaces")
+        end = self.code.index("const usage =", start)
+        body = self.code[start:end]
+        self.assertNotIn("holding", body)
+        self.assertNotIn("pollerToken", body)
+
+    def test_a_capability_that_turns_true_after_mount_still_starts_the_ui(self) -> None:
+        # capabilities are getters: a factory can see false and the same host can answer
+        # true once the session is bound. The lazy start is what keeps that first true.
+        hook = self.code.split("onSessionStart:", 1)[1].split("onSessionEnd:", 1)[0]
+        self.assertIn("if (!ticker && interactive())", hook)
+        self.assertIn("startPoller();", hook)
+        self.assertIn("ticker = every(UI_MS, uiTick);", hook)
+        self.assertIn("const capabilities = ()", self.code)
+        self.assertIn("caps?.surface !== false", self.code)
+
+    def test_the_process_wide_snapshot_lives_on_global_this(self) -> None:
+        # cmd.events is per-host, so it cannot wake another chat. globalThis is the one
+        # place two sessions in one engine process share.
+        self.assertIn("globalThis.__ccqGaugeNative ??=", self.code)
+        self.assertIn("registry.pollerToken", self.code)
+        self.assertIn("native.rev += 1", self.code)
+
+    def test_a_foreign_payload_version_is_not_a_gate(self) -> None:
+        # The service stamps the payload version; the mod may only label it. A mismatch
+        # used to empty the board during a hot upgrade.
+        self.assertNotRegex(self.code, r"(?:native\.body|payload)\??\.version\s*[!=]=")
+
+    def test_missing_data_is_a_dash_not_a_zero(self) -> None:
+        self.assertIn('return "—";', self.code)
+        self.assertIn('? "—"', self.code)
+
+
 class ClaimJudgementTests(unittest.TestCase):
     def setUp(self) -> None:
         self.source = mod_install.MOD_SOURCE.read_text(encoding="utf-8")
         self.code = code_only(self.source)
 
     def test_the_staleness_window_is_the_same_number_on_both_sides(self) -> None:
-        # Written twice on purpose (the carrier cannot import Python), which is exactly
-        # why it needs a pin: a drift makes the DevTools leg yield while the carrier
-        # already believes it was replaced. Same class of bug as SERVICE_PORT.
-        # The carrier writes the literal with a digit separator, so 30_000 has to parse.
+        # Written twice on purpose (the mod cannot import Python), which is exactly why
+        # it needs a pin: a drift makes the watchdog call a live claim a corpse.
         match = re.search(r"const CARRIER_STALE_MS = ([\d_]+);", self.source)
         self.assertIsNotNone(match, "mod/index.ts no longer declares CARRIER_STALE_MS")
         self.assertEqual(int(match.group(1).replace("_", "")), watchdog.MOD_STALE_MS)
@@ -68,91 +133,45 @@ class ClaimJudgementTests(unittest.TestCase):
         self.assertNotIn("process.kill", self.code)
         self.assertNotIn(".kill(", self.code)
 
-    def test_a_standing_down_carrier_says_so_instead_of_claiming_to_carry(self) -> None:
-        row = re.search(r'state\.standby \? "([^"]+)"', self.source)
-        self.assertIsNotNone(row, "the status row has no standby wording")
-        self.assertIn("承载", row.group(1))
-        self.assertIn("state.standby = true", self.source)
-
     def test_the_claim_is_confirmed_by_reading_it_back(self) -> None:
         # Two processes starting in the same instant can both pass the freshness gate;
-        # the loser has to notice before it puts a second painter on the board.
+        # the loser has to notice before it puts a second poller on the board.
         self.assertIn("back.token !== token", self.source)
-        self.assertIn("STAND-DOWN", self.source)
+        self.assertIn("认领被", self.source)
 
     def test_the_claim_is_identified_by_token_not_by_pid(self) -> None:
         # The pid only says which process wrote the record. Judging "is this mine" by it
-        # let a foreign claim pass when the pid field happened to line up - found by the
-        # fixture, not by reading the code.
+        # let a foreign claim pass when the pid field happened to line up.
         self.assertIn("held.token !== token && fresh(held.at)", self.code)
 
-    def test_a_standing_down_process_still_watches_for_a_vacant_claim(self) -> None:
-        # Without the retry, a carrier that dies without handing back leaves every later
-        # process standing down for its whole life: the board never comes back.
+    def test_a_late_process_keeps_retrying_the_claim(self) -> None:
+        # Without the retry, a process that dies without handing back leaves every later
+        # host standing down for its whole life: the board never comes back.
         match = re.search(r"const CLAIM_RETRY_MS = ([\d_]+);", self.source)
         self.assertIsNotNone(match, "mod/index.ts no longer declares CLAIM_RETRY_MS")
         retry = int(match.group(1).replace("_", ""))
         self.assertLess(retry, watchdog.MOD_STALE_MS, "the retry must fit inside the staleness window")
-        self.assertIn("PROMOTE", self.source)
+        self.assertIn("CLAIM-LATE", self.source)
 
-    def test_the_claim_is_handed_back_on_a_clean_quit_and_on_a_failure(self) -> None:
-        # Both paths matter: will-quit makes a normal restart instant, and the catch is
-        # what keeps a throw out of the user's main process instead of into a chat row.
-        self.assertIn('once?.("will-quit", releaseClaim)', self.code)
-        self.assertIn("CARRIER_FAILED", self.code)
-        self.assertIn("catch (error: any)", self.code)
+    def test_the_claim_is_handed_back_on_shutdown_and_on_process_exit(self) -> None:
+        # The normal restart is instant, and a host that disappears without a session end
+        # still must not leave a fresh-looking corpse in mod.lock.
+        self.assertIn('reason === "reload" || reason === "shutdown"', self.source)
+        self.assertIn('process.once?.("exit", releaseClaim)', self.code)
+        self.assertIn("fs.rmSync(lockPath", self.code)
+        self.assertIn("RELEASE", self.source)
+
+    def test_a_dead_poller_is_replaced_by_the_next_chat(self) -> None:
+        self.assertIn("POLLER-STALE", self.source)
+        match = re.search(r"const POLLER_STALE_MS = ([\d_]+);", self.source)
+        self.assertIsNotNone(match, "mod/index.ts no longer declares POLLER_STALE_MS")
+        self.assertLess(int(match.group(1).replace("_", "")), watchdog.MOD_STALE_MS)
 
     def test_nothing_between_ticks_can_reject_unhandled(self) -> None:
-        # The host turns an unhandled rejection into a modal crash dialog
-        # (out/main/index.js:32487), and pickWindow()/attachNavigationHook() call Electron
-        # outside the per-stage guards, so they need the tick-level one.
-        self.assertIn("TICK_FAILED", self.code)
-        self.assertIn("tickFailures > 4", self.code)
-
-    def test_a_window_is_marked_watched_only_after_the_listener_landed(self) -> None:
-        # Marking first let one throwing registration skip that window forever: the
-        # board would never come back after a refresh, and the failure counter never grew.
-        body = self.code.split("const attachNavigationHook")[1]
-        self.assertLess(body.index('win.webContents.on("did-finish-load"'), body.index("watched.add(win)"))
-
-    def test_the_carrier_can_measure_the_hosts_main_thread_being_held(self) -> None:
-        # "Opening a chat freezes the app" is only arguable once the stall has a number.
-        # A late tick is that number, and it must be derived from the push interval so
-        # the two cannot drift apart.
-        self.assertIn("LOOP_STALL", self.code)
-        match = re.search(r"const LOOP_STALL_MS = ([^;]+);", self.source)
-        self.assertIsNotNone(match, "mod/index.ts no longer derives LOOP_STALL_MS")
-        self.assertIn("PUSH_INTERVAL_MS", match.group(1))
-        # A suspended laptop also fires late: 29565002 ms of "stall" was one night of
-        # sleep. Suspended and blocked must not share a name, or every count of real
-        # freezes lifted from mod.log is wrong.
-        idle = re.search(r"const LOOP_IDLE_MS = ([\d_]+);", self.source)
-        self.assertIsNotNone(idle, "mod/index.ts no longer bounds the idle case")
-        self.assertGreater(int(idle.group(1).replace("_", "")), 10_000)
-        self.assertIn('LOOP_IDLE', self.code)
-        self.assertRegex(self.code, r'gap > LOOP_IDLE_MS \? "LOOP_IDLE" : "LOOP_STALL"')
-
-    def test_the_carrier_times_its_own_page_write(self) -> None:
-        # The symptom the user reports lives in the renderer, and a main-thread gauge is blind
-        # to it. A page write is answered by that thread, so timing it measures "the window
-        # could not answer for N ms" with no page-side code, no version bump and no ask.
-        self.assertIn("PAGE_SLOW", self.code)
-        # Not just the constant's name: the line that must reach the log.
-        self.assertRegex(self.code, r'PAGE_SLOW ms=\$\{pageMs\}')
-        bound = re.search(r"const PAGE_SLOW_MS = ([\d_]+);", self.source)
-        self.assertIsNotNone(bound, "mod/index.ts no longer bounds the page-write warning")
-        self.assertLessEqual(int(bound.group(1).replace("_", "")), 5_000)
-        self.assertIn("Date.now() - wroteAt", self.code)
-
-    def test_the_carrier_records_which_switches_the_host_started_with(self) -> None:
-        # The freeze A/B was void once because a missing CMD_ prefix meant the flag never
-        # applied and nobody could tell afterwards. The carrier is the only witness that is
-        # inside the process at start, so it has to write what it saw.
-        self.assertIn('FLAGS inst=', self.code)
-        self.assertIn('process.env[`CMD_${name}`]', self.code)
-        for switch in ("DISABLE_FILE_WATCHER", "DISABLE_FILE_INDEX", "DISABLE_AUTO_UPDATE",
-                       "DISABLE_REALPATH_CACHE", "DISABLE_GIT_FSMONITOR"):
-            self.assertIn(switch, self.code, f"mod no longer reports {switch}")
+        # The host turns an unhandled rejection into a modal dialog; a UI tick that throws
+        # must be a log line, not the end of the chat.
+        self.assertIn("UI_TICK_FAILED", self.code)
+        self.assertIn("catch (error: any)", self.code)
 
 
 class ClaimReportTests(unittest.TestCase):
@@ -181,119 +200,6 @@ class ClaimReportTests(unittest.TestCase):
         parked = self.report(carrier=False, push=False, injected=False, stopped="window destroyed")
         self.assertFalse(parked["carrier"])
         self.assertTrue(parked["fresh"], "the record is still there, it just does not claim")
-
-
-class StallWitnessTests(unittest.TestCase):
-    """What turns "ms=7219" into an answer. The fixture blocks this very loop and reads the
-    lines back; these pins keep the numbers from being dropped by a later edit that the
-    fixture's own clock would not notice."""
-
-    def setUp(self) -> None:
-        self.source = mod_install.MOD_SOURCE.read_text(encoding="utf-8")
-        self.code = code_only(self.source)
-
-    def test_a_stall_says_who_was_burning_cpu(self):
-        # Without this diff the log cannot tell "the host was working" apart from "the host
-        # was waiting", and those are two different bugs with two different owners.
-        self.assertIn("process.cpuUsage()", self.code)
-        self.assertIn("os.cpus()", self.code)
-        self.assertRegex(self.code, r"witness main_cpu_ms=\$\{")
-        self.assertIn("machine_busy=", self.code)
-        self.assertIn("free_mb=", self.code)
-
-    def test_the_stall_names_every_electron_process(self):
-        # "The renderer was the busy one" has to be a reading from the host's own metrics,
-        # not an inference from where the symptom is visible.
-        self.assertIn("getAppMetrics", self.code)
-        self.assertIn("electron_ws=", self.code)
-
-    def test_a_suspended_machine_gets_no_witness(self):
-        # A suspend spans hours of counters: diffing across it would print a number that
-        # means nothing, in a field whose name says it means something.
-        self.assertIn('kind === "LOOP_STALL" ? describeWitness(witness, sample)', self.code)
-        self.assertIn("sleep=suspended", self.code)
-
-    def test_the_carrier_reports_the_hosts_diagnostics_switch(self):
-        # The 20ms ring only exists under the switch, so a stall log without a ring line has
-        # to be readable as "the ring was never there" rather than "the ring found nothing".
-        match = re.search(r'const PERF_SWITCH = "([^"]+)";', self.source)
-        self.assertIsNotNone(match, "mod/index.ts no longer names the diagnostics switch")
-        self.assertEqual(match.group(1), "COMMANDCODE_DESKTOP_PERF")
-        self.assertIn('perf=${perfOn ? "on" : "off"}', self.code)
-        self.assertIn('--desktop-perf', self.code)
-
-    def test_the_ring_is_only_written_when_it_can_exist(self):
-        # The host's method is `getPerformanceSnapshot`; the shorter name does not exist on
-        # the bridge, and calling it used to come back as a plausible-looking "no-bridge".
-        self.assertIn("getPerformanceSnapshot", self.code)
-        self.assertNotIn("typeof api.performanceSnapshot", self.code)
-        self.assertIn("STALL_RING", self.code)
-        # Absence is carried by the payload now: `ring: null` means "the host started without
-        # the switch", and FLAGS perf=on|off says that once per process.
-        self.assertIn("if (!reply.ring) {", self.code)
-        self.assertIn("hasApi: false", self.code)
-        # A witness may never delay the push it is watching, nor leave a rejection behind:
-        # the host turns an unhandled rejection into a modal crash dialog.
-        self.assertIn('executeJavaScript(STALL_CONTEXT_EXPRESSION, true).catch(() => null)', self.code)
-        self.assertIn("Promise.race([settled, lapse])", self.code)
-        bound = re.search(r"const RING_TIMEOUT_MS = ([\d_]+);", self.source)
-        self.assertIsNotNone(bound, "mod/index.ts no longer bounds the ring read")
-        self.assertLessEqual(int(bound.group(1).replace("_", "")), 5_000)
-
-    def test_the_ring_names_the_hosts_own_block_window(self):
-        # The ring's late sample carries the moment the thread came back, which is the one
-        # timestamp worth aligning other evidence against.
-        self.assertIn("host_block=[", self.code)
-        self.assertIn("worst?.atEpochMs", self.code)
-
-    def test_the_sampler_stays_open_because_the_freeze_does_not_wait(self):
-        # Two rounds of window-shaped arming each missed the first freeze of every process:
-        # 30 s after a mount (12:39-12:48) then 5 min after a sighting (13:18, which landed
-        # 12.6 minutes into a session with one view). Arming must not depend on a trigger.
-        self.assertNotIn("profiler.until", self.code)
-        self.assertNotIn("PROFILE_WINDOW_MS", self.code)
-        self.assertIn('void stopProfiler("rotated")', self.code)
-        # Rotation is the normal case; only a capture is news, and the log has a line budget.
-        self.assertIn("PROFILE stop=captured inst=", self.code)
-        self.assertNotIn("PROFILE stop=${", self.code)
-
-
-    def test_a_stall_names_the_root_being_subscribed(self):
-        # The wait is inside startProjectWatch's native subscribe, and the same call costs
-        # 65 ms outside the host: the directory is the remaining variable, so a stall has to
-        # say which root the host was on.
-        self.assertIn("getAppState", self.code)
-        self.assertIn("STALL_ROOT", self.code)
-        self.assertIn("threads=${reply.threads} projects=${reply.projects}", self.code)
-
-    def test_the_profiler_is_bounded_and_always_closed(self):
-        # The only leg that can name a function, running inside the user's own process: the
-        # sampler's cost is theirs, so it needs a window, a capture bound, and one close.
-        self.assertIn('("node:inspector")', self.code)
-        self.assertIn('"Profiler.start"', self.code)
-        self.assertIn('"Profiler.stop"', self.code)
-        self.assertIn("active.session.disconnect()", self.code)
-        self.assertIn("void stopProfiler(", self.code)
-        # A native block has no url of its own; without the caller chain the line would read
-        # "(anon) 5686ms" and name nothing.
-        self.assertIn("parents.set(", self.code)
-        self.assertIn("<=[", self.code)
-        for name, low, high in (
-            ("PROFILE_ROTATE_MS", 10_000, 180_000),
-            ("PROFILE_SAMPLING_US", 5_000, 50_000),
-            ("PROFILE_CAPTURES_MAX", 1, 5),
-        ):
-            match = re.search(rf"const {name} = ([\d_]+);", self.source)
-            self.assertIsNotNone(match, f"mod/index.ts no longer declares {name}")
-            value = int(match.group(1).replace("_", ""))
-            self.assertGreaterEqual(value, low, name)
-            self.assertLessEqual(value, high, name)
-
-    def test_the_sampler_state_is_per_process_not_per_mod_host(self):
-        # jiti re-evaluates the module for every chat, so module scope would hand each view
-        # its own profiler and the bound would not bound anything.
-        self.assertIn("globalThis.__ccqGaugeProfiler ??=", self.code)
-        self.assertNotIn("registry.profiling", self.code)
 
 
 class UsageReportingTests(unittest.TestCase):
@@ -331,13 +237,15 @@ class UsageReportingTests(unittest.TestCase):
         for forbidden in ("status", "entry_type", "mode", "provider"):
             self.assertNotIn(f"{forbidden}:", self.code.split("usageQueue.push({", 1)[1].split("});", 1)[0], forbidden)
 
-    def test_the_observers_are_registered_before_every_leader_gate(self) -> None:
-        # One mod host per chat. Registering inside the carrier would report the first
-        # session's calls and go silent for every other chat - the same trap the status row
-        # already fell into (docs/MODS-INJECTION.md).
-        registered = self.code.index('cmd.on("model_request_end"')
-        self.assertLess(registered, self.code.index("if (registry.leaderToken)"), "the in-process passenger would not report")
-        self.assertLess(registered, self.code.index("const yielded = claimCarrier()"), "the standing-down process would not report")
+    def test_the_observers_are_rebound_for_every_chat(self) -> None:
+        # One mod host per chat, and cmd.on is session-scoped. Registering only in the
+        # factory reports the first chat and goes silent for every rebind.
+        binding = self.code.split("const bindUsage", 1)[1]
+        self.assertIn('cmd.on("model_request_end"', binding)
+        hook = self.code.split("onSessionStart:", 1)[1].split("onSessionEnd:", 1)[0]
+        self.assertIn("bindUsage();", hook)
+        self.assertIn("usageDisposables", self.code)
+        self.assertIn("disposable?.dispose?.()", self.code)
 
     def test_the_queue_and_the_request_are_bounded_because_they_run_in_the_users_process(self) -> None:
         for name, low, high in (
@@ -354,7 +262,7 @@ class UsageReportingTests(unittest.TestCase):
     def test_the_roll_back_switch_is_the_one_the_plan_promised(self) -> None:
         # M-4's rollback was specified as "one switch on the mod side, no hook registered".
         self.assertIn("const USAGE_REPORTING = true;", self.mod)
-        self.assertIn("if (USAGE_REPORTING && typeof cmd.on ===", self.code)
+        self.assertIn("if (!USAGE_REPORTING || typeof cmd.on", self.code)
 
     def test_the_row_count_reaches_the_status_report(self) -> None:
         # Without this the only way to know M-4 is reporting is to watch the screen.

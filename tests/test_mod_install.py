@@ -1,8 +1,8 @@
-"""Tests for the mod carrier (spec M-1).
+"""Tests for the native mod package (spec M-1).
 
 The two things worth pinning are the ones a hand-written fake would miss: that the
-installed payload is byte-for-byte the widget the fixture serves, and that a directory
-we do not own is never renamed, overwritten or deleted.
+installed entry and package are byte-for-byte the sources the fixture stages, and that
+a directory we do not own is never renamed, overwritten or deleted.
 """
 
 from __future__ import annotations
@@ -48,21 +48,40 @@ class BuildTests(unittest.TestCase):
         built = (self.build / mod_install.ENTRY_NAME).read_bytes()
         self.assertEqual(built, b"const a = 1;\nconst b = 2;\n")
 
-    def test_payload_is_the_widget_byte_for_byte(self) -> None:
+    def test_build_writes_exactly_the_native_artifacts(self) -> None:
         mod_install.build_mod(self.build)
-        installed = (self.build / mod_install.PAYLOAD_NAME).read_bytes()
-        self.assertEqual(installed, mod_install.WIDGET_SOURCE.read_bytes())
+        self.assertEqual(
+            sorted(entry.name for entry in self.build.iterdir()),
+            sorted(mod_install.ARTIFACTS),
+        )
+        self.assertFalse((self.build / mod_install.PAYLOAD_NAME).exists())
+        self.assertEqual(
+            (self.build / mod_install.PACKAGE_NAME).read_bytes(),
+            mod_install.normalize(mod_install.PACKAGE_SOURCE.read_bytes()),
+        )
 
-    def test_manifest_stamps_the_version_read_from_the_widget(self) -> None:
+    def test_manifest_stamps_both_versions(self) -> None:
         built = mod_install.build_mod(self.build)
         manifest = json.loads((self.build / mod_install.MANIFEST_NAME).read_text(encoding="utf-8"))
         self.assertEqual(manifest["name"], mod_install.MOD_NAME)
+        self.assertEqual(manifest["version"], mod_install.mod_version())
         self.assertEqual(manifest["widget_version"], mod_install.widget_version())
-        self.assertEqual(built["payload_sha256"], mod_install.digest(mod_install.WIDGET_SOURCE.read_bytes()))
+        self.assertTrue(manifest["native"])
+        self.assertEqual(manifest["entry_sha256"], built["entry_sha256"])
         self.assertEqual(
             manifest["entry_sha256"],
             mod_install.digest((self.build / mod_install.ENTRY_NAME).read_bytes()),
         )
+
+    def test_a_package_that_does_not_declare_the_entry_is_rejected(self) -> None:
+        package = write(
+            self.tmp / "package.json",
+            json.dumps({"version": "0.2.0", "commandcode": {"mods": ["./other.ts"]}}),
+        )
+        with self.assertRaises(ValueError):
+            mod_install.build_mod(
+                self.build, mod_install.WIDGET_SOURCE, mod_install.MOD_SOURCE, package
+            )
 
     def test_version_parser_rejects_a_source_without_a_version(self) -> None:
         with self.assertRaises(ValueError):
@@ -98,7 +117,23 @@ class InstallTests(unittest.TestCase):
         mod_install.install(self.home, self.build)
         again = mod_install.install(self.home, self.build)
         self.assertEqual(again["action"], "updated")
-        self.assertEqual(again["previous_version"], again["widget_version"])
+        self.assertEqual(again["previous_version"], again["version"])
+
+    def test_upgrade_removes_the_payload_the_electron_leg_installed(self) -> None:
+        self.target.mkdir(parents=True)
+        legacy = {
+            "name": mod_install.MOD_NAME,
+            "widget_version": "20",
+            "payload_sha256": "0" * 64,
+            "entry_sha256": "0" * 64,
+        }
+        write(self.target / mod_install.MANIFEST_NAME, json.dumps(legacy))
+        write(self.target / mod_install.PAYLOAD_NAME, "// old payload\n")
+        result = mod_install.install(self.home, self.build)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["action"], "updated")
+        self.assertFalse((self.target / mod_install.PAYLOAD_NAME).exists())
+        self.assertTrue((self.target / mod_install.PACKAGE_NAME).exists())
 
     def test_uninstall_removes_ours_and_keeps_the_users_own_mods(self) -> None:
         mod_install.install(self.home, self.build)
@@ -128,34 +163,59 @@ class StatusTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="ccq-mod-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.home = self.tmp / "home"
-        self.source = write(self.tmp / "widget.js", mod_install.WIDGET_SOURCE.read_text(encoding="utf-8"))
+        self.build = self.tmp / "build"
+        self.widget = write(self.tmp / "widget.js", mod_install.WIDGET_SOURCE.read_text(encoding="utf-8"))
+        self.entry = write(self.tmp / "index.ts", mod_install.MOD_SOURCE.read_text(encoding="utf-8"))
+        self.package = write(self.tmp / "package.json", mod_install.PACKAGE_SOURCE.read_text(encoding="utf-8"))
+
+    def status(self) -> dict:
+        return mod_install.status(self.home, self.widget, self.entry, self.package)
+
+    def install(self) -> dict:
+        return mod_install.install(self.home, self.build, self.widget, self.entry, self.package)
 
     def test_reports_not_installed(self) -> None:
-        report = mod_install.status(self.home, self.source)
+        report = self.status()
         self.assertTrue(report["ok"])
         self.assertFalse(report["installed"])
         self.assertEqual(report["reason"], "not-installed")
 
-    def test_flags_drift_between_installed_payload_and_current_source(self) -> None:
-        mod_install.install(self.home, self.tmp / "build", self.source)
-        clean = mod_install.status(self.home, self.source)
-        self.assertTrue(clean["payload_matches_source"], clean)
+    def test_a_clean_install_matches_both_sources(self) -> None:
+        self.install()
+        clean = self.status()
+        self.assertTrue(clean["native"], clean)
+        self.assertEqual(clean["mod_version"], mod_install.mod_version(self.package))
+        self.assertTrue(clean["entry_matches_source"], clean)
+        self.assertTrue(clean["package_matches_source"], clean)
+        self.assertTrue(clean["payload_matches_source"])
         self.assertNotIn("reason", clean)
 
-        write(self.source, self.source.read_text(encoding="utf-8") + "\n// edited after install\n")
-        stale = mod_install.status(self.home, self.source)
+    def test_flags_drift_between_the_installed_entry_and_current_source(self) -> None:
+        self.install()
+        write(self.entry, self.entry.read_text(encoding="utf-8") + "\n// edited after install\n")
+        stale = self.status()
+        self.assertFalse(stale["entry_matches_source"])
+        self.assertTrue(stale["package_matches_source"])
         self.assertFalse(stale["payload_matches_source"])
+        self.assertEqual(stale["reason"], "drift")
+
+    def test_flags_drift_between_the_installed_package_and_current_source(self) -> None:
+        self.install()
+        write(self.package, self.package.read_text(encoding="utf-8").replace('"0.2.0"', '"0.3.0"'))
+        stale = self.status()
+        self.assertTrue(stale["entry_matches_source"])
+        self.assertFalse(stale["package_matches_source"])
         self.assertEqual(stale["reason"], "drift")
 
     def test_lists_other_mods_without_touching_them(self) -> None:
         write(mod_install.mods_root(self.home) / "cmd-mod-hi.ts", "// user mod\n")
-        mod_install.install(self.home, self.tmp / "build", self.source)
-        report = mod_install.status(self.home, self.source)
+        self.install()
+        report = self.status()
         self.assertEqual(report["others"], ["cmd-mod-hi.ts"])
 
     def test_a_foreign_directory_is_reported_not_adopted(self) -> None:
         write(mod_install.install_dir(self.home) / "index.ts", "// not ours\n")
-        report = mod_install.status(self.home, self.source)
+        report = self.status()
         self.assertFalse(report["ok"])
         self.assertEqual(report["reason"], "foreign-dir")
 
@@ -173,19 +233,6 @@ class ModSourceTests(unittest.TestCase):
         reply = subprocess.run(
             ["node", "--input-type=module", "-e", f"await import({json.dumps(url)});"],
             capture_output=True, text=True, errors="replace", timeout=120,
-        )
-        self.assertEqual(reply.returncode, 0, reply.stderr[-400:])
-
-    def test_payload_still_parses_after_the_carrier_wrapper(self) -> None:
-        # The mod evaluates `try{<payload>}catch{}`. A wrapper that breaks the syntax
-        # would only ever be visible inside the user's running host, so the exact
-        # shape is checked here against the real payload.
-        source = mod_install.WIDGET_SOURCE.read_text(encoding="utf-8")
-        wrapped = f"(()=>{{try{{{source}}}catch(error){{console.error(error)}}}})()"
-        check = self.tmp / "wrapped.js"
-        check.write_text(wrapped, encoding="utf-8")
-        reply = subprocess.run(
-            ["node", "--check", str(check)], capture_output=True, text=True, errors="replace", timeout=60,
         )
         self.assertEqual(reply.returncode, 0, reply.stderr[-400:])
 

@@ -15,6 +15,7 @@ REPO = HERE.parent
 datas = [
     (str(REPO / "app" / "web"), "app/web"),
     (str(REPO / "mod" / "index.ts"), "mod"),
+    (str(REPO / "mod" / "package.json"), "mod"),
     (str(REPO / "assets" / "command-code-quota.ico"), "assets"),
 ]
 

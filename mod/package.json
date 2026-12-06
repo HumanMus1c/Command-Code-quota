@@ -1,0 +1,12 @@
+{
+  "name": "ccq-gauge",
+  "version": "0.2.0",
+  "description": "Command Code Quota readout as a native mod surface",
+  "private": true,
+  "type": "module",
+  "commandcode": {
+    "mods": [
+      "./index.ts"
+    ]
+  }
+}

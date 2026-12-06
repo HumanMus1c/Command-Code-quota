@@ -56,7 +56,7 @@ def _resource(relative: str) -> Path:
 def selftest(report_path: str | None = None) -> int:
     """Prove the frozen bundle can find its assets and its GUI dependency."""
     from . import __version__
-    from .mod_install import widget_version
+    from .mod_install import mod_version, widget_version
     from .watchdog import runtime_dir
 
     files = {
@@ -65,6 +65,7 @@ def selftest(report_path: str | None = None) -> int:
         "web_styles": _resource("app/web/styles.css"),
         "widget": _resource("app/web/widget.js"),
         "mod_source": _resource("mod/index.ts"),
+        "mod_package": _resource("mod/package.json"),
         "icon": _resource("assets/command-code-quota.ico"),
     }
     try:
@@ -78,6 +79,10 @@ def selftest(report_path: str | None = None) -> int:
     except Exception:  # noqa: BLE001
         version = ""
     try:
+        native_version = mod_version()
+    except Exception:  # noqa: BLE001
+        native_version = ""
+    try:
         reload_label = "重载插件" in files["web_app"].read_text(encoding="utf-8")
     except OSError:
         reload_label = False
@@ -85,6 +90,7 @@ def selftest(report_path: str | None = None) -> int:
         "ok": (
             all(path.is_file() for path in files.values())
             and bool(version)
+            and bool(native_version)
             and webview_import
             and reload_label
         ),
@@ -93,6 +99,7 @@ def selftest(report_path: str | None = None) -> int:
         "exe": sys.executable,
         "app_version": __version__,
         "widget_version": version,
+        "mod_version": native_version,
         "webview_import": webview_import,
         "files": {name: {"path": str(path), "exists": path.is_file()} for name, path in files.items()},
         "data_dir": str(runtime_dir()),
