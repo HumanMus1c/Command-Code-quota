@@ -1,15 +1,18 @@
-# Mod 化注入通路落地方案（M 系列）
+# Mod 化交付落地方案（M 系列）
 
-状态：**待评审，产品代码一行未动**。本方案不推翻任何已真机验证的东西，而是把注入的**投递方式**从
-"外部 Python 进程连 CDP（Chrome DevTools Protocol，Chrome 调试协议）端口"换成"宿主自己加载的 mod
-（官方插件机制，一个 TypeScript 文件）在 Electron 主进程内直接求值"。
+状态：**0.2.0 原生界面迁移已实施（2026-12-06），真机验收待做**。§0–§14 是 2026-10 的
+Electron/CDP → mod 过程记录：其中"宿主主进程 + `executeJavaScript` + `payload.js`"的投递方式已被
+§15 取代；M-1 的安装目录规则、M-3 的选主纪律与 M-4 的用量上报仍然有效。**要理解今天的实现，直接读 §15。**
 
-依据的事实基线在 `docs/DESIGN.md` §1「Mods 宿主 / Mods = 完整注入面 / 官方状态行实测边界 / 三条纪律性坑」
-四行，全部为 2026-10-14 真机结清（探针 `tools/mods/ccq-probe.ts`，提交 `f6eda8b`）。
+依据的历史事实基线在 `docs/DESIGN.md` §1（0.1.54 的 Mods 探针，提交 `f6eda8b`）；0.2.0 的变化与
+证据在 §15.1 与 `docs/DESIGN.md` §22。
 
 ---
 
 ## 0. 为什么现在能做，之前判定做不了
+
+> **历史前提**：本节与 §2–§14 描述的是 0.1.54 的 Electron 主进程 mod。0.2.0 已把 mod 宿主移到
+> engine utility process，`executeJavaScript` 不再可用；现行实现见 §15。
 
 `docs/DESIGN.md` 与项目记忆里"直接双击启动就有看板 = 不可能"这条结论，前提是
 **"能进渲染层的只有两条路：① CDP 注入（要求启动时带端口）② 改宿主文件（当天被更新重写）"**。
@@ -828,3 +831,123 @@ port_owner_is_host: false`；**Command Code 未在运行**（宿主进程数 0�
 入口收敛：`CommandCodeQuota.exe`（打包版；源码侧仍是 `open-panel.ps1`，内含唯一一份"确保后端"判定，`-BackendOnly` 给
 `install.ps1` 复用，`-Restart` 换掉陈旧实例）。`quota-launch.cmd`、`start-readout.ps1`、`launch.ps1`、
 `start_chrome.bat`、`start_server.bat`、`tools/start-widget.ps1` 全部删除。
+
+## 15. 0.2.0 原生界面迁移实施记录（2026-12-06）
+
+### 15.1 为什么整条腿换掉
+
+Command Code 0.2.0 把 mod 宿主从 Electron 主进程移到了 **engine utility process**。静态取证
+（随包 `@commandcode/harness` 的 `ModApi`、`createModUiBridge`、engine 启动链）显示：
+
+- 该进程没有 `BrowserWindow`，`createRequire(import.meta.url)("electron")` 拿不到可求值的页面；
+- 界面由 `cmd.ui.widget` / `cmd.ui.pane` / `cmd.ui.setStatus` 提供，元素是宿主自己的组件树；
+- `cmd.ui.capabilities.surface/status` 是 getter，headless 下为 false；
+- `cmd.state`、`cmd.events`、surface 都是 per-host；`globalThis` 是同一进程内跨会话唯一的共享点；
+- `cmd.on` 是 session-scoped，host rebind 会 dispose 监听并清空状态分段。
+
+因此旧实现里的 `readFileSync(payload.js)` → `executeJavaScript` → 挂 DOM 全部失去执行环境。
+继续在旧腿上打补丁没有落点，0.2.0 的交付改为原生界面。
+
+### 15.2 新旧对照
+
+| 0.1.x（历史） | 0.2.0（现行） |
+| --- | --- |
+| mod 跑在 Electron 主进程 | mod 跑在 engine utility process |
+| `createRequire(...)("electron")` + `BrowserWindow` | 不引用 Electron；只用 `cmd.*` |
+| 安装 `index.ts` + `payload.js` + `manifest.json` | 安装 `index.ts` + `package.json` + `manifest.json` |
+| `payload.js` 是 `widget.js` 的副本，注入页面 | 不安装 `widget.js`；`widget.js` 只做浏览器预览 |
+| 页面里插节点、MutationObserver 重挂 | 宿主绘制 widget/pane，`cmd.state.set` 触发重绘 |
+| `injected` = 页面已写入 | `injected` = widget surface 已注册 |
+| 按 `payload.version` 丢弃整份数据 | 不丢弃；字段形状检查 + 逐项降级 |
+| 版本以 `widget.js` 的 `VERSION` 为准 | 安装版本以 `package.json.version`（`mod_version`）为准 |
+
+### 15.3 安装物
+
+`app/mod_install.py` 现在写三件套：
+
+```text
+~/.commandcode/mods/ccq-gauge/
+├── index.ts        # 原生 mod 入口
+├── package.json    # name/version/type/commandcode.mods: ["./index.ts"]
+└── manifest.json   # name/version/native/widget_version/built_at/entry_sha256/package_sha256
+```
+
+- 入口与 package 先做 LF 规范化，再逐字节比较，保证"已安装 = git 里那份"。
+- 升级时删除旧 `payload.js`；旧 manifest 只用 `payload_sha256` 也能认出来并接管，防止把历史安装
+  当成外来目录拒绝。
+- 同名但非本插件创建的目录仍然原样保留；其它 mod 一律不碰。
+- `package.json` 的版本当前是 `0.2.0`，`manifest.widget_version` 只记录预览版本（如 22），两者不再混用。
+
+### 15.4 界面
+
+- **widget**：`placement:"above-editor"`、`isFullWidth:true`、三行，桌面目标 80 列。
+  - 第一行：`5h` / `wk` / `mo` 进度条 + 百分比 + 重置倒计时；宽度不足时减少格数与列。
+  - 第二行：`tok/s`、`cache`、`ctx`；宽时加 `5h burn`。
+  - 第三行：本对话 `chat $cost / tokens / requests` + `svc ok|wait|down`。
+  - 标签是 ASCII；`render({width})` 给的宽度可能小于 80，`fit()` 自行裁剪，不依赖宿主截断。
+- **pane**：`id:"quota"`，标题 `CCQ · 额度与用量`，`box` 分节：额度、本对话、速率与缓存、服务。
+  只读，不使用桌面不可聚焦的 `input/select`。
+- **command**：`cmd.addCommand({name:"ccq", handler: () => cmd.ui.openPane("quota")})`。
+- **status**：`CCQ 5h 67 wk 83 mo 55 · 38.7 t/s · live`；缺失值是 `—`，颜色只由数据状态决定。
+
+界面注册在每个 host 的 factory 与每次 `onSessionStart` 都执行，active host 的那一份被绘制；
+host rebind 会清掉状态分段，所以 `onSessionStart` 必须重发。
+
+### 15.5 数据与生命周期
+
+```text
+/api/payload (2.5 s, 每进程一个 poller, 3 s timeout)
+        ↓
+globalThis.__ccqGaugeNative { rev, body, error, polledAt, hosts }
+        ↓  每个 host 1 s tick：rev/error/本会话数字变化 → cmd.state.set("ccq.frame", sig)
+widget render / pane render / setStatus
+```
+
+- **poller 按进程单飞**：engine 进程之间不共享 `globalThis`，所以不能做机器级单飞；同进程的多个会话
+  共享一份快照，`rev` 自增。`cmd.events` 不能跨会话广播（per-host 总线），重绘靠 `cmd.state.set`。
+- **`mod.lock` 只做健康心跳**：认领者写 `pid/token/at/version/native/surface/carrier/injected/push/rows`；
+  失主每 10 秒重试，30 秒无心跳视为尸体可接管，进程退出前交还自己那把。
+- **headless**：`cmd.ui.capabilities.surface/status` 为 false 时不注册界面、不 fetch、不写状态；
+  M-4 的 `/api/usage/local` 仍照常上报。factory 首次探测可能早于 capability 变 true，所以
+  `onSessionStart` 会再次尝试懒启动。
+- **rebind**：`onSessionStart` 重绑 usage 监听（`cmd.on` 已被 dispose）、重注册 surface、重发状态；
+  `onSessionEnd` 的 `replaced` 是切对话，不停 poller，只有 `reload`/`shutdown` 才停。
+- **定时器**：用 `cmd.clock.every`（自动 unref，随 reload/dispose 清理），不用裸 `setInterval`。
+
+### 15.6 健康与版本
+
+- `mod.lock` 的 `injected` 现在表示"widget surface 已注册"；`surface` 写 `"native"`。
+- `watchdog.mod_report()` 透传 `native`/`surface`；`service_health` 对 native 安装使用
+  `mod_version`（`0.2.0`）比较，不再把 `payload.version`（`22`）与包版本相比。
+- 面板「服务与插件」卡片在 native 安装时显示"原生插件"与包版本；安装/重载提示也读 `mod_version`。
+- `--status` 的 `mod` 记录带 `native`/`surface`；`widget_drift` 仍只检查浏览器预览版本，
+  不再影响原生数据。
+
+### 15.7 验证
+
+- `node tools/check_mod_native.mjs`：**33/33**。夹具加载真实 `mod/index.ts`，桩掉
+  `cmd`/`fetch`/`clock`，断言三行 80 列、两个会话共享一个 poller、第二个进程接管锁、headless
+  不 fetch、usage 监听跨 rebind 仍然存在。
+- `python -m unittest`：**364 OK**。`tests.test_mod_carrier` 24 条覆盖原生 claim/usage/headless；
+  `tests.test_mod_install` 覆盖三件套、漂移与旧 `payload.js` 清理；`tests.test_service_health`
+  覆盖 native 分支。
+- 旧夹具 `tools/check_mod_carrier.mjs` 已删除：它断言的是 `executeJavaScript` 注入路径。
+
+### 15.8 与本文前 14 节的取代关系
+
+- **§1 I-1 "一份 payload，两条投递"**：不再有 CDP 备用腿。现在是一份 payload 给原生界面，
+  `widget.js` 只做浏览器预览，二者不共享运行时。
+- **§2 架构图**：旧图的 `createRequire("electron")`、`payload.js`、`executeJavaScript` 全部作废；
+  现行图见 §15.5。
+- **M-2 实施记录**：只作为历史；端口发现、页面重注入、CSP 的那段不再适用于产品代码。
+- **§14 的 `payload.js` sha256 校验**：升级时会删掉 `payload.js`，改用 `entry_sha256`/
+  `package_sha256`。
+- **M-4 用量上报**：原样保留，仍然是 `cmd.on("model_request_start"/"model_request_end")` →
+  `POST /api/usage/local`；唯一变化是监听要在每次 rebind 后重绑。
+
+### 15.9 真机验收
+
+与 `docs/DESIGN.md` §22.7 同一张清单：`cmd mods list/inspect` 能看到 `ccq-gauge` 与版本
+`0.2.0`；新对话出现三行与状态行；`/ccq` 打开 pane；停服务后 `svc down`、恢复后回 `ok`；
+两个对话共享一个 poller；headless 不 fetch；80 列不超宽；重装后旧 `payload.js` 消失。
+在逐条确认前，不得把本轮写成"真机通过"。

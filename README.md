@@ -26,10 +26,10 @@ Quota, credits, costs, and history stay on your machine — and the composer rea
   <sub>The real Command Code composer (dark theme) with demo values; <code>Ctx</code> is a dash because a new conversation has no session stats yet.</sub>
 </p>
 
-Command Code exposes an **official mod (plugin) extension surface that is still immature**. This project uses it directly: `ccq-gauge` is installed under `~/.commandcode/mods/ccq-gauge/`, loaded by the host itself, and mounts the readout in the host's main process through `executeJavaScript`.
+Command Code exposes an **official mod (plugin) extension surface that is still immature**. This project uses it directly: `ccq-gauge` is installed under `~/.commandcode/mods/ccq-gauge/`, loaded by the host's engine, and drawn as a **native surface** through `cmd.ui.widget`, `cmd.ui.pane`, and `cmd.ui.setStatus`. Nothing is injected into a page.
 
 - **No host patch and no debug port.** The mod never touches the Command Code install directory and does not require `--remote-debugging-port`.
-- **Install / reload from the panel.** The `服务与插件` card writes the payload, or run `python entry.py --install-mod`. The host reads the mod once per conversation, so a new conversation or a host restart is needed to pick up a new version.
+- **Install / reload from the panel.** The `服务与插件` card writes `index.ts`, `package.json`, and `manifest.json`, or run `python entry.py --install-mod`. The host reads the mod once per conversation, so a new conversation or a host restart is needed to pick up a new version.
 - **Built around an experimental API.** The host's mod surface is not stable yet; when it changes, versions can drift. The service card reports "service pushes vX / source vY / installed vZ" and names the fix. The panel and local history keep working without the mod.
 
 <p align="center">
@@ -59,7 +59,7 @@ Command Code exposes an **official mod (plugin) extension surface that is still 
 | Single-file GUI exe | — | ✅ |
 | Readout bar in Command Code (mod) | — | ✅ No host debug port needed |
 | Local transcript history / per-conversation usage | — | ✅ No login needed |
-| Service, plugin, and host-carrier card | — | ✅ |
+| Service, plugin, and native-surface card | — | ✅ |
 | CC Switch credential discovery | — | ✅ |
 
 The console does not add any private server API:
@@ -99,11 +99,12 @@ Endpoints read:
 
 ### 🧩 A readout bar above the composer
 
-- One row of chips above the composer: a real layout node in the composer's flex column, not an overlay, and it never covers the host's buttons.
-- **Conversation pool**: conversation tokens, conversation cost, requests, hit rate, throughput (`tok/s`), and context usage.
-- **Account pool**: remaining 5-hour / weekly / monthly quota, credit burn rate (`c/m`), and the account-level fallbacks used when the conversation has no data.
-- Mounted by a **mod the host loads itself**, so no Command Code debug port is needed and the host's install directory is untouched.
-- The bar follows the host's language and theme, uses two themes (light/dark), aligns numbers in monospace, and has no charts.
+- Three rows above the composer, rendered by the host itself: 5-hour / weekly / monthly meters with reset times, throughput, cache rate, context usage, and the current conversation's cost, tokens, and requests.
+- The last row ends with the plugin's own service state (`svc ok / wait / down`), so a stopped backend is visible in the same place as the numbers.
+- **Native surface, not an overlay.** The host lays the rows out above the editor; the mod supplies text and does not move or cover the composer's buttons.
+- **`/ccq` opens a details pane** with the full quota table, conversation figures, rates, and service freshness.
+- The rows use ASCII labels and are clipped to the available width; on desktop the widget reports a stable 80-column layout. Missing values are `—`, never `0`.
+- One poller per engine process feeds every chat in that process; two chats do not double the loopback traffic.
 
 ### 🗂️ Local history and per-conversation usage
 
@@ -117,7 +118,7 @@ Endpoints read:
 ### ⚙️ Built-in service diagnostics
 
 - A permanent `服务与插件` card at the top, visible even with no account connected.
-- Six checks reported separately: backend service, account connection, quota sync, version, readout mod, and host carrier.
+- Six checks reported separately: backend service, account connection, quota sync, version, native plugin, and its registered surface.
 - Four actions: **install / reload plugin**, **uninstall plugin**, **restart backend**, and **quit**.
 - When versions drift, the card names "service pushes vX / source on disk vY / installed vZ"; the fixes are restart backend, reload plugin, and start a new conversation respectively.
 
@@ -289,12 +290,12 @@ The card reads `/api/backend` every 15 seconds (60 seconds when the page is hidd
 | Account connection | API key or browser session configured | Click `连接账户` |
 | Quota sync | Snapshot age, refresh interval, last error | Read the error or `watchdog.log` |
 | Version | Service version vs source on disk | Restart the backend when the service is old |
-| Readout mod | `~/.commandcode/mods/ccq-gauge/` installed and matching source | Install / reload plugin |
-| Host carrier | `mod.lock` PID, heartbeat, pushes, version | New conversation / restart host / restart backend |
+| Native plugin | `~/.commandcode/mods/ccq-gauge/` installed and matching source | Install / reload plugin |
+| Native surface | `mod.lock` PID, heartbeat, surface registration, version | New conversation / restart host / restart backend |
 
 Card actions:
 
-- **Install / reload plugin**: writes `app/web/widget.js` and `mod/index.ts` into `~/.commandcode/mods/ccq-gauge/`. A directory not created by this project is refused and left untouched; other mods are never touched.
+- **Install / reload plugin**: writes `index.ts`, `package.json`, and `manifest.json` into `~/.commandcode/mods/ccq-gauge/`; an old `payload.js` from the injection leg is removed. A directory not created by this project is refused and left untouched; other mods are never touched.
 - **Uninstall plugin**: removes only our directory. A bar already mounted in the host disappears after a host restart or a new conversation.
 - **Restart backend**: available only on Windows, in live mode, on `127.0.0.1:18927`; the page waits up to 45 seconds and reloads automatically.
 - **Quit**: stops the backend. Closing the panel window does not.
@@ -319,7 +320,7 @@ Card actions:
 
 ## 🧩 Readout bar details: pools and controls
 
-MOD delivery and the screenshot are at the top; this section covers the two pools, installation details, the layout editor, and the preview.
+MOD delivery and the screenshot are at the top; this section covers the two pools, installation details, the native rows, and the browser preview.
 
 ### Two pools
 
@@ -329,7 +330,7 @@ MOD delivery and the screenshot are at the top; this section covers the two pool
 | **Account** | 5-hour / weekly / monthly quota, credit burn rate (`c/m`) | The whole account for the current period; unchanged when switching chats, and the tooltip says so |
 
 - Conversation tokens take the larger of the host's `sessionStats.tokens` and the transcript-side total. Neither source moves backwards; a dash is shown when neither has a value.
-- Throughput is a window average: the carrier records `model_request_start` → `model_request_end` wall time (including queueing and waiting), and the service normalises by `Σ duration_ms`. It is not a peak generation speed.
+- Throughput is a window average: the native mod records `model_request_start` → `model_request_end` wall time (including queueing and waiting), and the service normalises by `Σ duration_ms`. It is not a peak generation speed.
 - Transcripts have no per-request duration, so old conversations cannot be backfilled with a speed; the local writer records timings for later requests.
 
 ### Installation and updates
@@ -340,11 +341,17 @@ python entry.py --mod-status       # check installation and version drift
 python entry.py --uninstall-mod    # remove only our directory
 ```
 
-The files live in `~/.commandcode/mods/ccq-gauge/`, not in the host's install directory, so app updates cannot wipe them. **Reload** only rewrites files on disk; it does **not** hot-swap a bar already mounted in the current conversation. The host reads the mod once per conversation, so a new conversation or a host restart is needed.
+The files live in `~/.commandcode/mods/ccq-gauge/`, not in the host's install directory, so app updates cannot wipe them. **Reload** only rewrites files on disk; it does **not** hot-swap a surface already mounted in the current conversation. The host reads the mod once per conversation, so a new conversation or a host restart is needed.
 
-### Layout editor
+### Native rows and the details pane
 
-The gear at the end of the row enters edit mode. In edit mode the bar never clips; each chip gets a dashed outline and a `×`, and the row end shows three buttons:
+The widget is three rows. The first row carries the 5-hour, weekly, and monthly meters with their reset countdowns; the second has `tok/s`, cache hit rate, and context usage; the third has the current conversation's cost, token count, request count, and the service state. The pane opened by `/ccq` repeats the numbers with labels and adds the quota table, burn rate, and freshness.
+
+The mod draws through the host's own element tree, so there is no page DOM to inspect and no gear or drag-to-reorder editor on the native surface. The legacy layout editor below belongs to the **browser preview** only.
+
+### Preview layout editor
+
+In the preview, the gear at the end of the row enters edit mode. In edit mode the bar never clips; each chip gets a dashed outline and a `×`, and the row end shows three buttons:
 
 - **Add**: restore a hidden metric from the dropdown;
 - **Cancel**: discard the draft;
@@ -360,7 +367,7 @@ python entry.py --serve --port 18927 --demo
 # ?late=1 reproduces the real mount order; ?pace=1 advances the simulated output counter
 ```
 
-The preview reproduces Command Code's composer DOM and theme variables and runs the same `app/web/widget.js`. It is a visual harness, not the injection path.
+The preview reproduces Command Code's composer DOM and theme variables and runs `app/web/widget.js`. It is a visual harness for the legacy row; the host draws `mod/index.ts` through `cmd.ui`, and the preview is never installed for the host.
 
 ---
 
@@ -405,7 +412,7 @@ Defaults to `%LOCALAPPDATA%\CommandCodeQuota`; set `COMMANDCODE_QUOTA_DATA` for 
 ├── quota.db                 snapshots, usage records, cache buckets, ledger, conversations
 ├── credential.bin           encrypted API key (optional)
 ├── browser-session.bin      encrypted browser session (optional)
-├── mod.lock / mod.log       carrier heartbeat and log
+├── mod.lock / mod.log       native plugin heartbeat and log
 ├── watchdog.log             startup, refresh, and restart log
 ├── service.out.log          backend stdout
 ├── service.err.log          backend stderr
@@ -476,11 +483,11 @@ Command-Code-quota/
 │   ├── mod_install.py             # readout mod installation
 │   ├── transcripts.py             # transcript recomputation
 │   ├── service_health.py          # six service-card checks
-│   ├── watchdog.py                # diagnostics, PID and carrier state
+│   ├── watchdog.py                # diagnostics, PID and plugin state
 │   ├── opencode.py                # read-only OpenCode discovery, ledger and SSE reducer
 │   ├── system_theme.py            # Windows app theme resolution
 │   └── web/                       # dashboard and readout frontend
-├── mod/index.ts                   # host-side mod payload
+├── mod/                           # native mod: index.ts + package.json
 ├── tools/                         # build, shortcuts, probes, diagnostics
 ├── tests/                         # unittest suite
 ├── docs/                          # design notes, investigations, screenshots
@@ -500,6 +507,12 @@ Run the full unit suite:
 python -m unittest discover -s tests -v
 ```
 
+Check the native mod surface against the stub host (three 80-column rows, one poller per process, lock takeover, headless no-fetch):
+
+```powershell
+node tools\check_mod_native.mjs
+```
+
 Build and verify the exe:
 
 ```powershell
@@ -509,7 +522,7 @@ python tools\build_exe.py
 More documentation:
 
 - [Design and decisions](docs/DESIGN.md)
-- [Mod injection path](docs/MODS-INJECTION.md)
+- [Native mod delivery](docs/MODS-INJECTION.md)
 - [MCP sidecar evaluation](docs/MCP-SIDECAR.md)
 - [Project-switch freeze investigation](docs/CHAT-SWITCH-FREEZE.en.md)
 - [Documentation index](docs/README.md)
@@ -525,9 +538,9 @@ More documentation:
 | Quota / cost does not refresh | Check the API key, network, and proxy; read the upstream error in `watchdog.log` |
 | Per-request records are empty | They need the optional browser session; quota, local history, and conversations do not |
 | Usage records stop around 100 | The upstream returns only a sample; switch to 7 / 30 days for local totals |
-| The readout bar is missing | Install / reload the plugin in the card, then start a new conversation or restart the host |
-| The readout bar disappears or version drifts after a host update | The official mod surface is still immature; reload the plugin in the card, then start a new conversation or restart the host |
-| The readout bar shows dashes | The service is not running or this conversation has no data; a zero is never fabricated |
+| The readout rows are missing | Install / reload the plugin in the card, then start a new conversation or restart the host |
+| The readout rows disappear or version drifts after a host update | The official mod surface is still immature; reload the plugin in the card, then start a new conversation or restart the host |
+| The readout rows show dashes | The service is not running or this conversation has no data; a zero is never fabricated |
 | `Ctx` stays a dash | A new conversation has no session stats yet; send a message and check again |
 | Port 18927 is taken | A service is already running; stop the old instance in the card or reuse it |
 | Requests time out behind a proxy | Check the system proxy; loopback bypasses it and direct retry is built in |

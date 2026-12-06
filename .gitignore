@@ -5,7 +5,7 @@ __pycache__/
 .venv/
 venv/
 
-# Staged mod artifacts (payload.js is a byte copy of app/web/widget.js)
+# Staged mod package (index.ts, package.json, manifest.json)
 build/
 
 # Packaged launcher (built by tools/build_exe.py; not a source file)

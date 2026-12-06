@@ -173,7 +173,7 @@ def _carrier_check(
 ) -> dict[str, Any]:
     present = bool(carrier.get("present"))
     native = bool(carrier.get("native"))
-    label = "原生插件" if native else "宿主载体"
+    label = "原生界面" if native else "宿主载体"
     if not present:
         if not installed:
             return _check("carrier", "info", label, "插件未安装；安装后宿主的新对话会加载它")

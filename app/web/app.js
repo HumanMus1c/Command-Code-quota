@@ -2337,7 +2337,7 @@ async function modAction(action) {
   }
   if (action === "uninstall") {
     const confirmed = window.confirm(
-      "卸载读数条插件？\n\n" +
+      "卸载原生插件？\n\n" +
         "只会删除 ~/.commandcode/mods/ccq-gauge/ 里本插件写入的文件，不会动你自己的其他 mod。\n" +
         "宿主里已经加载的读数条会在宿主重启或新建对话后消失。"
     );

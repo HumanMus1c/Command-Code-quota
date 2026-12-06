@@ -324,7 +324,11 @@ def backend_report(port: int = 18927, *, timeout: float = 2.0) -> dict[str, Any]
 
 
 def _widget_drift(served: str) -> dict[str, Any]:
-    """Compare what the running service says it pushes with the version on disk.
+    """Compare the browser preview version the running service reports with the one on disk.
+
+    This no longer describes the native mod: it does not discard a payload over a version
+    tag, and its install version lives in package.json. ``widget_drift`` remains useful for
+    the preview page, whose script is still served by this process.
 
     The served value must come from the service's own answer: importing the constant
     here would read this process's copy, which is always in step with the disk and so
@@ -358,16 +362,15 @@ def status(*, capture: Callable[[list[str]], str] | None = None,
         "mod": mod,
         "backend": backend,
         "widget_source": str(Path(__file__).resolve().parent / "web" / "widget.js"),
-        # The trap this exists for: bump the widget version, reinstall the carrier, but
-        # leave the old service running - it keeps pushing the version it loaded at
-        # startup, the board drops every payload as a mismatch, and the meters go blank
-        # in a way that looks exactly like a rendering bug. Twice now.
+        # Preview-only now: bump widget.js, leave the old service running, and the page
+        # keeps serving the version it loaded at startup. The native surface does not
+        # compare this tag, so this field no longer explains a blank readout.
         "widget_drift": _widget_drift(str(backend.get("widget_version") or "")),
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="读数条后端与宿主载体的诊断")
+    parser = argparse.ArgumentParser(description="读数条后端与原生插件的诊断")
     parser.add_argument("--status", action="store_true", help="打印诊断信息")
     parser.parse_args(argv)
     print(json.dumps(status(), ensure_ascii=False, indent=2), flush=True)

@@ -200,7 +200,7 @@ if ($legacy) {
 }
 
 if ($WithMod) {
-    Write-Step "安装宿主自己加载的 mod 载体（读数条的正路）"
+    Write-Step "安装宿主自己加载的原生 mod（读数条的正路）"
     $modReport = (& $VenvPy $EntryPy --install-mod 2>&1 | Out-String).Trim()
     if ($LASTEXITCODE -eq 0) {
         Write-Ok "已写入 ~/.commandcode/mods/ccq-gauge/（这一步不需要调试端口，也不碰宿主安装目录）。"

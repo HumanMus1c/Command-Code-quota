@@ -1,6 +1,6 @@
 # Command Code Quota × Command Code 宿主适配设计规范
 
-本规范覆盖**注入到 Command Code 桌面应用的读数条**与**本机服务/面板**两块。
+本规范覆盖**在 Command Code 桌面应用里显示的读数条**与**本机服务/面板**两块。
 
 形态决定（2026-10-11）曾把独立 Web 面板（`app/web/index.html`、`app.js`、`manifest.webmanifest`、
 `sw.js`、`app/chrome_mode.py`）判为废弃。**2026-10-16 改判并落地**：独立面板窗口是本项目**唯一的手动
@@ -10,7 +10,10 @@
 承载系统 WebView2 运行库（本文 §13），上面提到的 `manifest.webmanifest` 与 `sw.js` 已随 PWA 那条腿
 一起删除。**2026-10-20 起**日常入口改为单文件、GUI 子系统的 `CommandCodeQuota.exe`：它用
 `--service` 模式托管后端，并在同一个进程里开面板；`panel-window.cmd` 已删除，`open-panel.ps1`
-只保留给源码/诊断（本文 §15）。
+只保留给源码/诊断（本文 §15）。**2026-12-06 起**：Command Code 0.2.0 把 mod 宿主移进 engine
+utility process，0.1.x 的"主进程 + `executeJavaScript`"投递腿失效；读数条改为宿主原生界面
+（`cmd.ui.widget` / `cmd.ui.pane` / `cmd.ui.setStatus`），`payload.js` 不再安装。现行规则见 §22；
+§2、§5 中与页面注入/DOM 相关的条目以 §22 为准。
 
 格式约定：每条结论后标注 **\[实测\]**（本机命令/文件读取直接得出）、**\[静态\]**（读宿主构建产物推断）、
 **\[未验证\]**（尚无真机证据，禁止据此报告"跑通"）。
@@ -21,7 +24,8 @@
 
 | 项 | 结论 | 依据 |
 | --- | --- | --- |
-| 包名 / 版本 | `@commandcode/desktop` **0.1.54**（10-12 记的 0.1.52 已被覆盖），Electron 43.3.0 / Chrome 150，内嵌 Node 24.18.1 | `resources/app/package.json` \[实测 2026-10-14\] |
+| 包名 / 版本 | `@commandcode/desktop` **0.2.0**（10-14 记的 0.1.54 已被覆盖）；本表其余行是 0.1.54 的实测定格，保留作历史 | `resources/app/package.json` \[实测 2026-12-06\] |
+| 0.1.54 的 Electron 组成（历史） | Electron 43.3.0 / Chrome 150，内嵌 Node 24.18.1 | `resources/app/package.json` \[实测 2026-10-14\] |
 | 自动更新 | `package.json` 带 `updateFeed`；`resources/app/**` 时间戳 = **2026-10-14 04:09**，三天内走 0.1.51→0.1.52→0.1.54 | \[实测\] ⇒ 任何写进安装目录的补丁**活不过一次更新**，除非按上游那样硬锁版本号 |
 | 安装位置 | `D:\Program Files\Command Code\`，`resources/app` 为**未打包目录** | \[实测\] |
 | 目录权限 | `out/renderer/index.html` 的 ACL 为 `BUILTIN\Users:(I)(RX)`；当前会话不在管理员组 | `icacls` \[实测\] |
@@ -32,9 +36,10 @@
 | 官方扩展面 | **有，但都不是渲染层容器**：① `~/.commandcode/mcp.json` 与 `~/.commandcode/.mcp.json`（另有 project 作用域），键形如 `mcpServers.{名字}:{name, transport, command, args, url, env, enabled}`，`transport:"stdio"` 必须有 `command`、否则用 `url`，`enabled !== false` 即默认启用，宿主用 `{...process.env, ...entry.env}` 起子进程；② `~/.commandcode/skills`（`initialSkills`/`skillsCatalogCache`，提示词层）；③ `settings.json` / `settings.local.json` / `AGENTS.md`；④ CLI `config.json` 实测顶层仅 `featureModels/reasoningEffort/starredModels` | `out/main/index.js` 的 `isEnabledEntry`/`inferredTransport`/`spawn` 调用点 \[实测静态\] |
 | **否证的扩展点** | `contributes`=0、`extensionsDir`=0、`loadExtension`=0 ⇒ 无 VS Code 式扩展宿主；`statusLine` 的命中是宿主解析 `status:` 文本的**局部变量**（`/^status:\s*(\S+)[ \t]*$/m`），不是配置驱动的状态栏；`hooks` 命中是 husky 与 React hooks；`insertCSS`/`customCss`/`userCss` 全 0 ⇒ **没有"塞样式文件"的通道** | \[实测静态\] |
 | ~~"宿主没有用用户文件注入界面的官方通道"~~ | **该结论已于 2026-10-14 被实测推翻**（当时只查了 0.1.52 的 `out/main/index.js` 里 `executeJavaScript` 字样为 0，漏了随包捆绑的 `@commandcode/harness`）。真正的官方通道是 **Mods**，见下三行 | \[实测\] |
-| **Mods 宿主（0.1.54 起）** | 桌面应用捆绑 `@commandcode/harness` + `jiti`，主进程 `preloadMods`（`out/main/index.js:12881`）/ `loadPendingModHost`（`:12967`，注释 `:12980`：**无 project root 时用户目录照样加载**）/ 每个会话各建 host 并 `loadMods`（`:14137-14157`，装载失败 → `sendFeed` 一条 info 行进聊天，**不静默**）。装载位置 `~/.commandcode/mods/*.ts`（`harness/dist/index.js:74044` `modsDirectoryPath`，模式 `\.(ts\|js\|mts\|mjs)$`）⇒ **不在安装目录，自动更新抹不掉** | \[实测静态 + 真机\] |
+| **Mods 宿主（0.1.54，历史）** | 桌面应用捆绑 `@commandcode/harness` + `jiti`，主进程 `preloadMods`（`out/main/index.js:12881`）/ `loadPendingModHost`（`:12967`，注释 `:12980`：**无 project root 时用户目录照样加载**）/ 每个会话各建 host 并 `loadMods`（`:14137-14157`，装载失败 → `sendFeed` 一条 info 行进聊天，**不静默**）。装载位置 `~/.commandcode/mods/*.ts`（`harness/dist/index.js:74044` `modsDirectoryPath`，模式 `\.(ts\|js\|mts\|mjs)$`）⇒ **不在安装目录，自动更新抹不掉** | \[实测静态 + 真机\] |
 | **Mods = 完整注入面（真机结清）** | 探针 `tools/mods/ccq-probe.ts`，宿主**普通双击启动、零调试端口**，靠"开新聊天"触发加载。① `import("electron")` **失败**（jiti 把裸包名当工作区相对路径 → `ENOENT \<cwd>\electron`），但 **`createRequire(import.meta.url)("electron")` 成功** ⇒ `app/BrowserWindow/ipcMain/net/session/...` 全套；`process.type="browser"` ⇒ **mod 跑在 Electron 主进程**。② `BrowserWindow.getAllWindows()`=1 个 `type=window` 窗口，`executeJavaScript(expr,true)` **可用**：读到 `.cc-composer`=1，并真插入一个 24px 块（`x471 y693 w848 h24`）后**同帧移除**，`composerBefore.y===composerAfter.y===717`、`remaining:0` ⇒ **几何零位移、无残留**；`parentDisplay:"block"`（再次证实父链非 flex）。③ 经同一通道调 `window.electronAPI.accountOverview()` 回真数据（0.1.54 桥方法 **202** 个） | 探针日志 `%TEMP%\ccq-mod-probe.log` \[实测 2026-10-14\] |
-| **官方状态行（`cmd.ui.setStatus`）实测边界** | `cmd.ui.capabilities` 在桌面端 = `{"status":true}`；渲染层活跃 chunk `workspace-screen-kFWYEgxD.js` 有 `<div data-mod-status>`（`flex h-5 text-[12px] text-ink-subtle`，段间 `·`，`title` 汇总），主进程 `watchModStatus`（`out/main/index.js:13015`）经 IPC `cmd:push:mod-status` 推送、文本先过 `plainModText` **剥掉 ANSI** ⇒ 无颜色、无自定义样式。实测**约 1.5 s 后**才上屏（t=0 读到 0 行）；**一个 mod 名只占一段、后来者覆盖**（同进程 8 个实例，屏上仅 `CCQ inst=8` 一段，用户截图确认）⇒ 只能当"mod 活着"的单行兜底，**不能**当多指标读数条 | \[实测\] |
+| **官方状态行（0.1.54 实测边界，历史）** | `cmd.ui.capabilities` 在桌面端 = `{"status":true}`；渲染层活跃 chunk `workspace-screen-kFWYEgxD.js` 有 `<div data-mod-status>`（`flex h-5 text-[12px] text-ink-subtle`，段间 `·`，`title` 汇总），主进程 `watchModStatus`（`out/main/index.js:13015`）经 IPC `cmd:push:mod-status` 推送、文本先过 `plainModText` **剥掉 ANSI** ⇒ 无颜色、无自定义样式。实测**约 1.5 s 后**才上屏（t=0 读到 0 行）；**一个 mod 名只占一段、后来者覆盖**（同进程 8 个实例，屏上仅 `CCQ inst=8` 一段，用户截图确认）⇒ 只能当"mod 活着"的单行兜底，**不能**当多指标读数条 | \[实测\] |
+| **0.2.0 的 mod 宿主换了进程** | 0.2.0 的 mod 在 engine utility process 中运行，`import("electron")` / `BrowserWindow` / `executeJavaScript` 不再是可用路径；同一官方 Mods 面改由 `cmd.ui.widget`、`cmd.ui.pane`、`cmd.ui.setStatus` 绘制，数据仍走环回 `/api/payload`。上两行的"主进程 + executeJavaScript"是 0.1.54 的事实，0.2.0 已不适用 | 随包 `@commandcode/harness` 源码与 0.2.0 `ModApi` 类型 [静态 2026-12-06] |
 | **Mods 的三条纪律性坑** | ① 新会话里 mod 工厂**先于 composer 挂载**执行（一次 `composer:0`、注入被 skip）⇒ 必须带等待/重试，不能假设锚点已在。② 每个会话一个实例 ⇒ 同进程 N 份工厂执行与 N 套定时器 ⇒ 运行时必须**选主/单飞**。③ `createRequire(import.meta.url)("electron")` **不在文档承诺的 `cmd.*` 契约内**（`ModApi` 自称 Experimental），属装载器实现细节：更新可能换掉 jiti 配置或加沙箱把它断掉，届时只剩官方面 | \[实测\] |
 | 数据桥 | `window.electronAPI`：`accountOverview(options)` / `sessionStats(sessionId)` / `sessionContextBreakdown(sessionId)` / `getAppState()`，通道名 `account-overview`/`session-stats`/`session-context-breakdown` | `out/preload/index.js`、`out/main/index.js` \[静态\]，方法均可调用 \[实测\] |
 | **接口信封** | 每次调用返回的是信封而不是裸对象：`accountOverview → {success, overview}`、`getAppState → {success, state}`、`sessionStats → {success, stats}`、失败为 `{success:false, error:string}`。**不剥壳就恒得 undefined** | 真机回读 \[实测\]；工具现在是 `tools/probe_host_bridge.py`（原先是 `entry.py --probe`，随端口腿撤除搬进工装，需要你自己带端口起宿主） |
@@ -58,7 +63,11 @@
 
 ## 2. 注入边界
 
-- **N-1 唯一通道是宿主自己加载的 mod（2026-10-16 改）**：`~/.commandcode/mods/ccq-gauge/` 由宿主主进程的
+> **2026-12-06 注**：本节 N-1/N-3/N-4/N-5/N-7 描述的是 0.1.x 的页面注入对象模型。0.2.0 之后产品
+> 代码不再取得 `BrowserWindow`，也不再操作宿主 DOM；这些条目只约束浏览器预览（`app/web/widget.js`）
+> 与历史工装。原生界面的现行约束见 §22。
+
+- **N-1 唯一通道是宿主自己加载的 mod（2026-10-16 改；0.2.0 起改为原生界面，见 §22）**：`~/.commandcode/mods/ccq-gauge/` 由宿主主进程的
   `preloadMods`/`loadMods` 装载，mod 内用 `createRequire(import.meta.url)("electron")` 拿到
   `BrowserWindow`，对渲染进程 `executeJavaScript`。**页面 CSP 的 `script-src 'self' + hash` 会拒绝注入的
   `<script>` 元素**，而主进程求值不受页面 CSP 约束——这一点和旧的 CDP 通道同理，但**不再需要宿主开端口**。
@@ -292,8 +301,9 @@
 - **L-1 不注册登录自启**：读数条只跟随 Command Code 启停，所以每次开机后那一次双击就是全部仪式。
   旧版本注册过的 HKCU Run 值与「启动」文件夹 .lnk 由 `uninstall.ps1` 负责清除
   ——**撤掉一个功能必须同时留一条清除路径**。
-- **L-2 承载方是宿主自己加载的 mod**：`~/.commandcode/mods/ccq-gauge/` 在主进程内把同一份
-  `widget.js` 求值进页面，每 2.5 秒向 `127.0.0.1:18927/api/payload` 取一次服务侧数字。
+- **L-2 承载方是宿主自己加载的 mod**：`~/.commandcode/mods/ccq-gauge/` 在 0.1.x 的主进程内把
+  `widget.js` 求值进页面；**0.2.0 起改在 engine utility process 内注册原生界面（§22）**，读数条不再
+  存在于宿主 DOM。每个 engine 进程每 2.5 秒向 `127.0.0.1:18927/api/payload` 取一次服务侧数字。
   **服务不再 attach 宿主**，所以宿主带不带调试端口与看板在不在毫无关系；`entry.py --watch`、
   `--launch`、`--detach`、`--probe`、`--install-shortcut` 与 `quota-launch.cmd` /
   `tools/start-widget.ps1` 一并撤除（2026-10-16）。
@@ -301,17 +311,18 @@
   `QuotaHTTPServer.allow_reuse_address = False` 让第二个实例**绑不上**，而不是与第一个共用端口由内核派发请求。
   ~~`watchdog.lock` / `inject.lock`~~：两条锁都为 DevTools 腿存在，已随之删除。
 - **L-4 判活分层，不许互相顶替**：HTTP 可达只证明服务线程活着；"看板是否真在被承载"只能看宿主自己写的
-  `mod.lock` 戳（PID + `Date.now()` 毫秒 + `carrier`/`push`/`injected` 位）。戳的年龄必须按毫秒比较——
+  `mod.lock` 戳（PID + `Date.now()` 毫秒 + `carrier`/`push`/`injected` 位；0.2.0 另带
+  `native` 与 `surface`，`injected` 的含义变成"原生界面已注册"）。戳的年龄必须按毫秒比较——
   秒与毫秒混比会得到巨大负数，于是"永远新鲜"，过期守卫静默失效（回归用例
   `test_a_stamp_measured_in_the_wrong_unit_is_never_fresh`）。
-- **L-5 幂等与版本**：`app/web/widget.js` 里的 `const VERSION` 是**唯一**版本源；服务在启动时读一次，
-  随每个载荷发出，看板丢弃版本不符的载荷。⇒ 改了 widget 却留着旧服务进程 = 每个载荷都被丢 =
-  看起来像渲染 bug。`--status` 的 `widget_drift` 与面板「服务与插件」卡片的「版本」检查就是抓这个的
-  （2026-10-20 前这条红字在设置抽屉的"后端运行"段，见 §14）。
-  ~~`inject.py:24` 那份手抄常量必须与 `widget.js` 同步~~ —— 那个常量随 DevTools 腿一起没了，
-  现在没有可漂移的第二份。
-  幂等**不等于"什么都不做"**：`window.__ccqWidgetVersion` 与版本一致但节点已被宿主摘掉时，
-  重新挂载必须走 N-4 的接管路径（先 dispose 再建），而不是"再挂一个闭包"或"领养别人的节点"。
+- **L-5 幂等与版本**：0.2.0 的原生安装以 `mod/package.json` 的 `version` 标识（health 里的
+  `mod_version`）；`app/web/widget.js` 的 `const VERSION` 只标识浏览器预览，服务仍把它写进
+  `/api/state` 供 `widget_drift` 检查。**原生 mod 不再按 `payload.version` 丢弃载荷**，只做字段形状检查
+  与逐项降级（N-13），所以服务跨版本运行时屏上数字不会因版本 tag 不符而整块消失。
+  宿主每个会话只读一次 mod 文件，重载后仍要新建对话才生效。
+  ~~`inject.py:24` 那份手抄常量必须与 `widget.js` 同步~~ —— 那个常量随 DevTools 腿一起没了。
+  幂等**不等于"什么都不做"**：host rebind 会清掉状态分段与已注册 surface；`onSessionStart` 必须
+  重新注册并重发状态，否则新对话的读数行一直空着（§22）。
 - **L-8 后台线程不得因单次传输异常终止**：服务侧的后台刷新线程每一轮都要兜住任意异常，转成
   `last_error` + 一条日志后继续下一轮（原来这条钉的是 `WidgetInjector.serve()`，那个类已随腿删除）。
   `pythonw` 没有控制台，**无控制台 + 无落盘 = 失败不可见**：`run_foreground` 必须往
@@ -2287,3 +2298,129 @@
 - 本行与上面 hash 的补正提交是下一条 `[docs] Backfill the sidebar round's hash and evidence`。
 - 回滚点 `daf15ec`（本轮改动前的干净树）；新 exe 的旧二进制备份在
   `%TEMP%\CommandCodeQuota.exe.bak`（12,974,140 字节，上一轮遗留）。
+
+## 22. Command Code 0.2.0 原生界面迁移（2026-12-06）
+
+状态：**代码与夹具完成，真机验收待做**。本节是 0.2.0 的现行约束；与 §2/§5 的页面注入条目冲突时，
+以本节为准。
+
+### 22.1 为什么旧腿必须换
+
+0.2.0 把 mod 宿主从 Electron 主进程移到了 **engine utility process**。那个进程里没有
+`BrowserWindow`，`createRequire(import.meta.url)("electron")` 也拿不到可求值的页面，因此
+"读 `payload.js` → `executeJavaScript` → 在 composer 里插节点"整条腿失去了执行环境。
+这不是接口改名，而是宿主架构变化：**继续修旧腿没有落点**。
+
+0.2.0 同时提供了官方的界面面：
+
+- `cmd.ui.widget({ placement, isFullWidth, render })`：在输入框上方绘制多行组件；
+- `cmd.ui.pane({ id, title, render })`：可打开的只读详情面板；
+- `cmd.ui.setStatus(text)`：状态行分段；
+- `cmd.ui.capabilities.surface/status`：当前宿主是否真的会绘制；
+- `cmd.addCommand`：注册 `/ccq` 打开 pane。
+
+因此读数条从"页面里的一段 DOM"变成"宿主自己绘制的原生界面"。`app/web/widget.js` 不再安装给宿主，
+只保留为浏览器预览与历史工装。
+
+**依据**：随包 `@commandcode/harness` 的 `ModApi`/`createModUiBridge` 源码、0.2.0 安装目录与
+`resources/app/package.json` [静态 2026-12-06]。真机渲染仍待 §22.7 的验收。
+
+### 22.2 现行约束（N-9 … N-16）
+
+- **N-9 原生界面是唯一投递**。产品代码不取得 `BrowserWindow`、不写页面 DOM、不注入 `<script>`。
+  行由宿主排布，mod 只返回文本/元素树；`/ccq` 之外不新增操作入口。
+- **N-10 每个 host 注册界面，每个 engine 进程一个 poller**。`cmd.state`、`cmd.events` 与 surface
+  都是 per-host；`globalThis` 才是同一 engine 进程内多个会话共享的东西。poller 把最新载荷写进
+  `globalThis.__ccqGaugeNative`（`rev` 自增），每个 host 的 1 秒 tick 比较 `rev`，变化时
+  `cmd.state.set("ccq.frame", sig)` 触发重绘。**不能**用 `cmd.events` 跨会话广播：那是 per-host 总线。
+- **N-11 单飞分层**。轮询按进程单飞（`globalThis.__ccqGauge` 里的 `pollerToken`），不是按机器：
+  engine 进程之间不共享内存，强行全局单飞会让没有 poller 的进程永远空白。`mod.lock` 只承担
+  **机器级健康心跳**：谁持有谁写 `push`/`rows`/`injected`；失主每 10 秒重试，心跳超过 30 秒视为
+  尸体可接管，进程退出前交还自己那把锁。不要把 `mod.lock` 当成数据总线。
+- **N-12 无界面环境不轮询**。`cmd.ui.capabilities` 是 getter，factory 首次执行时可能尚未变成 true；
+  `registerSurfaces()` 在 factory 与每次 `onSessionStart` 都调用，poller/ticker 在首次确认可绘制时
+  懒启动。headless 下 `surface/status` 为 false：不注册界面、不 fetch、不写状态行；但 M-4 的
+  `/api/usage/local` 仍照常上报。
+- **N-13 缺失值是破折号，不是 0**。载荷只做字段形状检查与逐项降级：旧服务没有 `windows` 时用
+  `monthly` 兜底，仍没有就显示 `—`；**不按 `payload.version` 丢弃整份数据**。所有百分比、费用、
+  token 计数都要区分"未知"与"零"。
+- **N-14 固定 80 列的三行**。桌面 widget 的目标宽度是 80 列：第一行 5h/wk/mo 进度条与重置倒计时，
+  第二行 `tok/s`/cache/ctx（宽度足够时加 5h 燃烧率），第三行本对话费用/token/请求数 + `svc` 状态。
+  标签用 ASCII，中文只出现在状态行与 pane；`render({width})` 给的宽度可能更窄，必须自行裁剪，
+  不能假设宿主会截断。pane 用 `box` 分节，只读，不用桌面不可聚焦的 `input/select`。
+- **N-15 rebind 必须重发**。`cmd.on` 是 session-scoped，host rebind 会 dispose 它并清空状态分段；
+  `onSessionStart` 要幂等重绑 usage 监听、重新注册 surface、重发状态行。`onSessionEnd` 的
+  `replaced` 只是切对话，不能停 poller；`reload`/`shutdown` 才停。定时器用 `cmd.clock.every`
+  （自动 unref，随 reload/dispose 清理），不要裸 `setInterval`。
+- **N-16 安装物是三件套**。`index.ts` + `package.json`（`commandcode.mods: ["./index.ts"]`，
+  `version` 即 `mod_version`）+ `manifest.json`（`entry_sha256`/`package_sha256`）。
+  `widget.js` 与 `payload.js` 都不再安装；升级时主动删除旧 `payload.js`。入口与 package 以 LF
+  规范化后逐字节比较，避免 Windows 编辑器写入 CRLF 让"与 git 一致"永远失败。
+
+### 22.3 数据流
+
+```text
+127.0.0.1:18927 /api/payload
+        ▲  2.5 s，每个 engine 进程一个 poller，带 3 s 超时
+        │
+engine process
+  globalThis.__ccqGaugeNative { rev, body, error, polledAt }
+        │
+        │  每个 host 1 s tick：rev / error / 本会话数字变化
+        ▼
+  cmd.state.set("ccq.frame", signature)  → host 重新调用 render
+        │
+        ├─ widget（above-editor，80 列，3 行）
+        ├─ pane（"CCQ · 额度与用量"，/ccq 打开）
+        └─ setStatus（每实例每秒写入，缺失显示 —）
+```
+
+每个 host 的 factory 都会注册 widget/pane；active host 的那一份被绘制，切换对话后新 host 也能立即
+显示。除 poller 外，usage 监听也按 host 生命周期管理，但计数与队列按进程汇总，`mod.lock` 的
+`rows` 是这台机器最后一次读到的上报数。
+
+### 22.4 字段与显示
+
+| 位置 | 字段 | 规则 |
+| --- | --- | --- |
+| widget 第一行 | `windows.five_hour/weekly/monthly` | `remaining_pct` 画 10 格（窄时 6/3 格）+ 百分比 + `reset_at` 倒计时；旧载荷用 `monthly` 补第三项 |
+| widget 第二行 | `rates.tokens_per_sec` | 本对话有 `out/active_ms` 时优先本对话，否则账户值并加 `~`；没有就 `—` |
+|  | `conversations[sessionId].cache_read/input` | 本对话 `cache_read/(input+cache_read)`，否则 `rates.hit_rate_pct` 加 `~` |
+|  | `cmd.getContextUsage()` | `percent` + `tokens/contextWindow`；首次调用前可能为 null → `—` |
+| widget 第三行 | `conversations[sessionId]` | `cost` 一定显示；宽度 ≥56 时加 `tokens`、`requests` |
+|  | `fresh.state` + poller error | `svc ok / wait / down`；`demo` 模式额外标 `demo` |
+| status | 同上 | `CCQ 5h 67 wk 83 mo 55 · 38.7 t/s · live`（颜色随新鲜度） |
+| pane | 全部 | 额度表、本对话、速率与缓存、服务（模式/载荷版本/插件版本/新鲜度/上次错误） |
+
+### 22.5 安装与健康
+
+- 安装：`app/mod_install.py` 写 `index.ts`、`package.json`、`manifest.json`；`manifest.version`
+  是包版本，`widget_version` 只记录预览版本。`package.json` 的版本当前是 `0.2.0`。
+- `mod.lock` 新字段：`pid`/`token`/`at`/`version`/`carrier`/`rows`/`native`/`surface`/
+  `injected`/`push`。`injected` 现在表示"widget surface 已注册"，不是"页面已写入"。
+- 健康卡：native 安装显示 `原生插件` 与 `mod_version`；native 心跳按包版本比较，不再把
+  `payload.version`（如 22）与包版本（如 0.2.0）相比。`surface=false` 时提示检查
+  `cmd.ui.capabilities.surface` 或新建对话。
+- `--status` 的 `mod` 记录直接带 `native`/`surface`；`widget_drift` 仍只检查浏览器预览版本。
+
+### 22.6 验证记录
+
+- `node tools/check_mod_native.mjs`：**33/33** [实测 2026-12-06]。夹具加载真实 `mod/index.ts`，
+  桩掉 `cmd`/`fetch`/`clock`，覆盖三行 80 列、两个会话共享一个 poller、第二个进程接管锁、
+  headless 不 fetch、usage 监听跨 rebind。
+- `python -m unittest`：**364 OK** [实测 2026-12-06]；`tests.test_mod_carrier` 24 条、
+  `tests.test_service_health` 含 native 分支。
+- 旧夹具 `tools/check_mod_carrier.mjs` 已删除；它断言的是 `executeJavaScript` 注入路径。
+
+### 22.7 真机验收清单（未做）
+
+1. `cmd mods list/inspect` 能看到 `ccq-gauge`，入口为 `index.ts`，版本 `0.2.0`。
+2. 普通启动 Command Code，新建对话：输入框上方出现三行；状态行同时出现。
+3. `/ccq` 打开 pane，四个分区有值；关闭后再次打开仍然可重绘。
+4. 停掉本机服务：widget 的 `svc` 变 `down`、数字变 `—`；服务恢复后自动回到 `ok`。
+5. 同时开两个对话：两边都显示；`mod.log` 只有一个 `POLLER`，心跳没有因第二个会话翻倍。
+6. headless/无 UI 会话：`mod.log` 有 `HEADLESS`，没有 `/api/payload` 请求；usage 仍上报。
+7. 80 列终端的 widget 不换行、不超宽；缩窄时自行裁剪而不是被宿主截断。
+8. 重装插件后旧 `payload.js` 消失；健康卡从"已安装 v0.2.0"开始，不再拿 v22 比较。
+
+以上 1–8 未在 0.2.0 真机上逐条确认前，不得在 README 或提交信息里写成"真机通过"。

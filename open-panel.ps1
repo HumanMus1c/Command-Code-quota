@@ -206,7 +206,7 @@ function Ensure-Backend {
         if ($windowed) {
             Write-Host "[!] 解释器是 python.exe（控制台子系统）⇒ 会带一个终端窗口。用的不是基座 pythonw：$pythonw" -ForegroundColor Yellow
         }
-        # 版本漂移与载体状态由面板顶部的「服务与插件」卡片报告；这里不再为一次
+        # 版本漂移与原生插件状态由面板顶部的「服务与插件」卡片报告；这里不再为一次
         # 启动额外起一个 entry.py 子进程去读诊断。
         return $true
     }

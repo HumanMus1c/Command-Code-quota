@@ -15,7 +15,7 @@ def parse_args() -> argparse.Namespace:
     mode.add_argument("--panel", action="store_true",
                       help="open the dashboard in its own WebView2 window; never touches the service")
     mode.add_argument("--serve", action="store_true", help="run only the local server")
-    mode.add_argument("--status", action="store_true", help="print backend / carrier diagnostics")
+    mode.add_argument("--status", action="store_true", help="print backend / native plugin diagnostics")
     mode.add_argument("--install-mod", action="store_true",
                       help="build the readout payload and install it as a Command Code mod")
     mode.add_argument("--uninstall-mod", action="store_true",

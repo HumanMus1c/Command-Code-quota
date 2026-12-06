@@ -245,14 +245,10 @@ LOCAL_USAGE_SESSION = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 # 转录扫描的节流：稳态只有一次 stat() 每对话，但也没必要每 5 秒都做
 CONVERSATION_SCAN_SECONDS = 45
-# The readout has to be told, not ask: the host's page CSP pins `connect-src 'self'`, so the
-# per-conversation totals ride the payload the carrier already polls. The bound is on bytes
-# serialised into a host-side `executeJavaScript` on every push, not on what can be displayed.
-CONVERSATION_PUSH_LIMIT = 200
-# The readout gets the per-conversation totals inside every push, so the count is a bound on
-# bytes serialised into a host-side `executeJavaScript`, not on what the panel can show (that
-# route caps separately at 200). 200 covers every conversation this machine has transcripts for;
-# past it the chip falls back to the host counter and then to a dash - never to a wrong number.
+# The readout gets the per-conversation totals inside every payload the native mod polls, so
+# the count is a bound on the JSON fetched every 2.5 s, not on what the panel can show (that
+# route caps separately at 200). 200 covers every conversation this machine has transcripts
+# for; past it the chip falls back to the host counter and then to a dash - never a wrong number.
 CONVERSATION_PUSH_LIMIT = 200
 
 # 跌幅超过窗口上限的这个比例才算重置; 更小的回落是上游四舍五入抖动,
@@ -1809,13 +1805,13 @@ def _read_widget_version() -> str:
 def build_payload(service: QuotaService) -> dict[str, Any]:
     """Reuse the live endpoint's maths so the board needs no computation of its own.
 
-    The mod carrier polls ``/api/payload`` for exactly this shape, so it has one author.
+    The native mod polls ``/api/payload`` for exactly this shape, so it has one author.
     """
     live = service.live()
     fresh = live.get("fresh") or {}
     return {
-        # The widget drops any payload whose version does not match, so the tag
-        # belongs here rather than in whichever caller remembers to add it.
+        # The tag still identifies the browser preview's version for diagnostics;
+        # the native mod no longer discards a payload when it differs.
         "version": service.widget_version,
         # Synthetic and real numbers must never be indistinguishable on the host:
         # a demo payload that silently replaces a live one is how a 70-credit
@@ -2065,9 +2061,9 @@ class QuotaHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/payload" and method == "GET":
-            # The mod carrier polls this rather than /api/live so the widget's payload
+            # The native mod polls this rather than /api/live so the readout's payload
             # shape keeps exactly one author: a second field-by-field mapping written
-            # in TypeScript is how a version tag eventually stops matching.
+            # in TypeScript is how the two eventually stop matching.
             _json_response(self, build_payload(self.service))
             return
 

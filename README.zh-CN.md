@@ -26,10 +26,10 @@
   <sub>真实 Command Code 输入框（深色主题），账户字段为演示值；<code>Ctx</code> 的破折号表示新对话还没有本会话统计。</sub>
 </p>
 
-Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面**。本项目直接使用它：`ccq-gauge` 安装在 `~/.commandcode/mods/ccq-gauge/`，由宿主自己加载，并在宿主主进程里通过 `executeJavaScript` 把读数条挂进页面。
+Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面**。本项目直接使用它：`ccq-gauge` 安装在 `~/.commandcode/mods/ccq-gauge/`，由宿主的 engine 加载，并通过 `cmd.ui.widget`、`cmd.ui.pane` 与 `cmd.ui.setStatus` 画成**原生界面**。没有任何内容被注入页面。
 
 - **不改宿主、不加调试端口。** 不碰 Command Code 安装目录，也不需要 `--remote-debugging-port`。
-- **在面板里安装 / 重载。** 「服务与插件」卡片负责写入载荷，也可以运行 `python entry.py --install-mod`；宿主每个会话只读一次 mod，所以要新建对话或重启宿主才能加载新版本。
+- **在面板里安装 / 重载。** 「服务与插件」卡片负责写入 `index.ts`、`package.json` 与 `manifest.json`，也可以运行 `python entry.py --install-mod`；宿主每个会话只读一次 mod，所以要新建对话或重启宿主才能加载新版本。
 - **围绕实验性接口设计。** 宿主的 mod 扩展面还不稳定，接口变化时版本会漂移；服务卡片会写出「服务在推 vX / 磁盘源码 vY / 已安装 vZ」并给出修法。即使不装 mod，面板与本机历史也能正常工作。
 
 <p align="center">
@@ -59,7 +59,7 @@ Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面*
 | 单文件 GUI exe | — | ✅ |
 | Command Code 输入框读数条（mod） | — | ✅ 不需要宿主调试端口 |
 | 本机转录历史 / 按对话用量 | — | ✅ 不需要登录 |
-| 服务、插件与宿主载体状态卡片 | — | ✅ |
+| 服务、插件与原生界面状态卡片 | — | ✅ |
 | CC Switch 凭据发现 | — | ✅ |
 
 控制台不新增对服务端的私有接口：
@@ -99,11 +99,12 @@ Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面*
 
 ### 🧩 输入框上方的读数条
 
-- 一行胶囊挂在输入框上方，是 composer flex 列里的真实布局节点，不是浮层，也不会盖住宿主按钮。
-- **本对话池**：本对话 token、对话费用、请求数、命中率、吞吐（`tok/s`）与上下文占用。
-- **账期池**：5 小时 / 本周 / 本月余量、credits 燃烧率（`c/m`），以及本场没有数据时的账户回落。
-- 由宿主自己加载的 **mod** 挂载，不需要给 Command Code 加调试端口；不修改宿主安装目录。
-- 读数条跟随宿主语言与主题；只保留两套主题（简洁浅色 / 简洁深色），数字等宽对齐，没有图表。
+- 输入框上方三行，由宿主自己绘制：5 小时 / 本周 / 本月进度条与重置时间、吞吐、缓存命中率、上下文占用，以及本对话的费用、token 与请求数。
+- 最后一行以插件自己的服务状态收尾（`svc ok / wait / down`），后端停了会和数字出现在同一处。
+- **原生界面，不是浮层。** 行由宿主排在输入框上方；mod 只提供文本，不移动也不遮挡输入框按钮。
+- **`/ccq` 打开详情面板**：完整额度表、本对话数字、速率与服务新鲜度。
+- 行内使用 ASCII 标签，按可用宽度裁剪；桌面端稳定按 80 列排版。缺失值显示 `—`，绝不写 `0`。
+- 每个 engine 进程只有一个轮询器，为该进程里的所有对话供数；多开对话不会成倍增加环回请求。
 
 ### 🗂️ 本机历史与按对话用量
 
@@ -117,7 +118,7 @@ Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面*
 ### ⚙️ 自带服务诊断
 
 - 面板顶部常驻「服务与插件」，未连接账户时也显示。
-- 六项检查分开报告：后端服务、账户连接、额度同步、版本、读数条插件、宿主载体。
+- 六项检查分开报告：后端服务、账户连接、额度同步、版本、原生插件、以及它注册的界面。
 - 四个动作：**安装 / 重载插件**、**卸载插件**、**重启后端**、**退出**。
 - 版本不一致时会分别写出「服务在推 vX / 磁盘源码 vY / 已安装 vZ」，对应修法分别是重启后端、重载插件、新建对话。
 
@@ -289,12 +290,12 @@ python entry.py --chrome
 | 账户连接 | 是否配置了 API Key / 浏览器会话 | 点「连接账户」 |
 | 额度同步 | 上游快照年龄、刷新间隔与上次错误 | 看具体错误或 `watchdog.log` |
 | 版本 | 服务内存里的版本 vs 磁盘源码 | 服务旧了 →「重启后端」 |
-| 读数条插件 | `~/.commandcode/mods/ccq-gauge/` 是否安装、载荷是否与源码一致 | 「安装 / 重载插件」 |
-| 宿主载体 | `mod.lock` 的 PID、心跳、push/injected 与版本 | 新建对话 / 重启宿主 / 重启后端 |
+| 原生插件 | `~/.commandcode/mods/ccq-gauge/` 是否安装、入口与 package.json 是否与源码一致 | 「安装 / 重载插件」 |
+| 原生界面 | `mod.lock` 的 PID、心跳、界面注册与版本 | 新建对话 / 重启宿主 / 重启后端 |
 
 卡片动作：
 
-- **安装 / 重载插件**：把 `app/web/widget.js` 与 `mod/index.ts` 写进 `~/.commandcode/mods/ccq-gauge/`。同名目录若不是本插件创建的，会拒绝覆盖并原样保留；其它 mod 一律不碰。
+- **安装 / 重载插件**：把 `index.ts`、`package.json` 与 `manifest.json` 写进 `~/.commandcode/mods/ccq-gauge/`，并删掉注入腿留下的旧 `payload.js`。同名目录若不是本插件创建的，会拒绝覆盖并原样保留；其它 mod 一律不碰。
 - **卸载插件**：只删除我们的目录；已挂在宿主里的读数条要等宿主重启或新建对话才消失。
 - **重启后端**：只在 Windows、真实数据、监听 `127.0.0.1:18927` 的实例上可用；页面最多等 45 秒并自动重载。
 - **退出**：停止后端；关闭面板窗口不会。
@@ -319,7 +320,7 @@ python entry.py --chrome
 
 ## 🧩 读数条细节：指标池与操作
 
-MOD 交付方式与截图见页面顶部；本节展开两个指标池、安装细节、布局编辑与预览页。
+MOD 交付方式与截图见页面顶部；本节展开两个指标池、安装细节、原生行与预览页。
 
 ### 两个池
 
@@ -329,7 +330,7 @@ MOD 交付方式与截图见页面顶部；本节展开两个指标池、安装�
 | **账期** | 5 小时 / 本周 / 本月、credits 燃烧率（`c/m`） | 整个账户本期；切对话不会变，悬停会写明「账户本期合计」 |
 
 - 本对话 token 取宿主 `sessionStats.tokens` 与转录侧重算总量的较大者；两者都不会往回走，两边都没有时显示破折号。
-- 吞吐是窗口均值：载体记录 `model_request_start` → `model_request_end` 的请求墙钟（含排队与等待），服务按 `Σ duration_ms` 归一。它不是峰值速度。
+- 吞吐是窗口均值：原生插件记录 `model_request_start` → `model_request_end` 的请求墙钟（含排队与等待），服务按 `Σ duration_ms` 归一。它不是峰值速度。
 - 转录里没有逐请求时长字段，因此老对话的速度无法补回；本地写入方会为之后的请求记时。
 
 ### 安装与更新
@@ -340,11 +341,17 @@ python entry.py --mod-status       # 查看安装状态与版本漂移
 python entry.py --uninstall-mod    # 只删除我们的目录
 ```
 
-文件写入 `~/.commandcode/mods/ccq-gauge/`，不在宿主安装目录里，应用更新不会抹掉。「重载」只重写磁盘文件，**不会**热替换当前对话里已挂载的读数条；宿主在下一个新对话（或重启后）才会加载新版本。
+文件写入 `~/.commandcode/mods/ccq-gauge/`，不在宿主安装目录里，应用更新不会抹掉。「重载」只重写磁盘文件，**不会**热替换当前对话里已挂载的界面；宿主在下一个新对话（或重启后）才会加载新版本。
 
-### 布局编辑
+### 原生行与详情面板
 
-行尾的齿轮进入编辑模式。编辑态下读数条永不裁剪；每颗胶囊出现虚线框和 `×`，行尾出现三个按钮：
+组件固定三行：第一行是 5 小时 / 本周 / 本月进度条与重置倒计时；第二行是 `tok/s`、缓存命中率与上下文占用；第三行是本对话费用、token、请求数与服务状态。`/ccq` 打开的详情面板会用带标签的形式重复这些数字，并补上额度表、燃烧率与数据新鲜度。
+
+mod 通过宿主自己的元素树绘制，因此没有可检查的页面 DOM，也没有原生界面上的齿轮或拖拽排序。下面这套布局编辑器只属于**浏览器预览**。
+
+### 预览页布局编辑
+
+在预览页里，行尾的齿轮进入编辑模式。编辑态下读数条永不裁剪；每颗胶囊出现虚线框和 `×`，行尾出现三个按钮：
 
 - **添加**：从下拉里放回被隐藏的指标；
 - **取消**：丢弃本次草稿；
@@ -360,7 +367,7 @@ python entry.py --serve --port 18927 --demo
 # ?late=1 复现真实挂载顺序；?pace=1 让模拟输出计数器前进，观察 tok/s
 ```
 
-预览页复刻 Command Code 输入框的 DOM 与主题变量，运行同一份 `app/web/widget.js`；它只用于看效果，不是挂载通道。
+预览页复刻 Command Code 输入框的 DOM 与主题变量，运行 `app/web/widget.js`；它只用于旧版行的效果预览，宿主实际绘制的是 `mod/index.ts`，预览页从不会被安装给宿主。
 
 ---
 
@@ -405,7 +412,7 @@ python entry.py --serve --port 18927 --demo
 ├── quota.db                 额度快照、使用记录、缓存桶、历史账本与对话用量
 ├── credential.bin           加密保存的 API Key（可选）
 ├── browser-session.bin      加密保存的浏览器会话（可选）
-├── mod.lock / mod.log       宿主载体心跳与日志
+├── mod.lock / mod.log       原生插件心跳与日志
 ├── watchdog.log             服务启动、刷新与重启记录
 ├── service.out.log          后端 stdout
 ├── service.err.log          后端 stderr
@@ -473,14 +480,14 @@ Command-Code-quota/
 │   ├── chrome_mode.py             # 浏览器会话捕获
 │   ├── panel.py                   # WebView2 面板壳
 │   ├── launcher.py / exelaunch.py # 打包版启动与重启助手
-│   ├── mod_install.py             # 读数条 mod 安装
+│   ├── mod_install.py             # 原生 mod 安装
 │   ├── transcripts.py             # 转录重算
 │   ├── service_health.py          # 服务卡片六项检查
-│   ├── watchdog.py                # 诊断、PID 与载体状态
+│   ├── watchdog.py                # 诊断、PID 与插件状态
 │   ├── opencode.py                # 只读的 OpenCode 发现、账本与 SSE 归约
 │   ├── system_theme.py            # Windows 应用主题解析
-│   └── web/                       # 看板与读数条前端
-├── mod/index.ts                   # 宿主侧 mod 载荷
+│   └── web/                       # 看板与浏览器预览前端
+├── mod/                           # 原生 mod：index.ts + package.json
 ├── tools/                         # 构建、快捷方式、探针与诊断
 ├── tests/                         # unittest 测试套件
 ├── docs/                          # 设计记录、排查记录与截图
@@ -500,6 +507,12 @@ Command-Code-quota/
 python -m unittest discover -s tests -v
 ```
 
+用桩宿主校验原生 mod 界面（三行 80 列、每进程一个轮询器、锁接管、headless 不 fetch）：
+
+```powershell
+node tools\check_mod_native.mjs
+```
+
 构建并校验 exe：
 
 ```powershell
@@ -509,7 +522,7 @@ python tools\build_exe.py
 更多文档：
 
 - [设计与决策记录](docs/DESIGN.md)
-- [Mod 注入通路](docs/MODS-INJECTION.md)
+- [原生 mod 交付](docs/MODS-INJECTION.md)
 - [MCP sidecar 评估](docs/MCP-SIDECAR.md)
 - [切换项目卡顿排查](docs/CHAT-SWITCH-FREEZE.zh.md)
 - [文档索引](docs/README.md)
