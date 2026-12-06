@@ -116,42 +116,49 @@ def _plugin_check(
 ) -> dict[str, Any]:
     installed = bool(mod.get("installed"))
     reason = str(mod.get("reason") or "")
+    # 0.2.0 runs the mod in the engine and draws through cmd.ui, so the version that
+    # identifies the install is the package version, not the browser preview's. A pre-
+    # native manifest has only widget_version, and is still read as the old leg.
+    native = bool(mod.get("native"))
+    label = "原生插件" if native else "读数条插件"
+    installed_version = str(mod.get("mod_version") or mod.get("widget_version") or "?")
+    source = str(mod.get("source_mod_version") or "") if native else source_version
     if not mod.get("ok", True):
         if reason == "foreign-dir":
             return _check(
                 "plugin",
                 "error",
-                "读数条插件",
+                label,
                 "~/.commandcode/mods/ccq-gauge 存在，但不是本插件创建的；不会覆盖或删除它",
             )
         return _check(
             "plugin",
             "error",
-            "读数条插件",
+            label,
             str(mod.get("error") or reason or "插件状态读取失败"),
         )
     if not installed:
         return _check(
             "plugin",
             "warn",
-            "读数条插件",
+            label,
             "未安装；安装后宿主的新对话会加载读数条",
             "install",
         )
-    installed_version = str(mod.get("widget_version") or "?")
     if reason == "drift":
         return _check(
             "plugin",
             "warn",
-            "读数条插件",
-            f"已安装 v{installed_version}，源码是 v{source_version or '?'}；重载后新建对话生效",
+            label,
+            f"已安装 v{installed_version}，源码是 v{source or '?'}；重载后新建对话生效",
             "reload",
         )
+    matched = "入口与 package.json 与源码一致" if native else "载荷与源码一致"
     return _check(
         "plugin",
         "ok",
-        "读数条插件",
-        f"已安装 v{installed_version}，载荷与源码一致",
+        label,
+        f"已安装 v{installed_version}，{matched}",
     )
 
 
@@ -165,61 +172,74 @@ def _carrier_check(
     port: int,
 ) -> dict[str, Any]:
     present = bool(carrier.get("present"))
+    native = bool(carrier.get("native"))
+    label = "原生插件" if native else "宿主载体"
     if not present:
         if not installed:
-            return _check("carrier", "info", "宿主载体", "插件未安装；安装后宿主的新对话会加载它")
+            return _check("carrier", "info", label, "插件未安装；安装后宿主的新对话会加载它")
         if host_processes <= 0:
-            return _check("carrier", "info", "宿主载体", "Command Code 未运行；启动后新建对话会出现读数条")
+            return _check("carrier", "info", label, "Command Code 未运行；启动后新建对话会出现读数条")
         return _check(
             "carrier",
             "warn",
-            "宿主载体",
-            f"宿主进程 {host_processes} 个在运行，但还没有载体心跳；新建一个对话或重启宿主",
+            label,
+            f"宿主进程 {host_processes} 个在运行，但还没有插件心跳；新建一个对话或重启宿主",
         )
 
     pid = carrier.get("pid") or 0
     age = carrier.get("age_seconds")
     if not carrier.get("alive"):
-        return _check("carrier", "warn", "宿主载体", f"载体记录的宿主 PID {pid} 已不在进程表")
+        return _check("carrier", "warn", label, f"插件记录的宿主 PID {pid} 已不在进程表")
     if not carrier.get("fresh"):
-        return _check("carrier", "warn", "宿主载体", f"载体心跳停在 {age} 秒前")
+        return _check("carrier", "warn", label, f"插件心跳停在 {age} 秒前")
     if not carrier.get("push"):
-        return _check(
-            "carrier",
-            "warn",
-            "宿主载体",
-            f"载体在，但没有向本机服务推送；检查 127.0.0.1:{port} 或新建一个对话",
+        detail = (
+            f"插件在，但没有从 127.0.0.1:{port} 取到数据；检查后端或新建一个对话"
+            if native
+            else f"载体在，但没有向本机服务推送；检查 127.0.0.1:{port} 或新建一个对话"
         )
+        return _check("carrier", "warn", label, detail)
     version = str(carrier.get("version") or "")
-    if version and service_version and version != service_version:
-        return _check(
-            "carrier",
-            "error",
-            "宿主载体",
-            f"载体 v{version} 与服务 v{service_version} 不一致，看板会丢弃每个载荷；重启后端或新建对话",
-        )
+    if native:
+        # A native stamp names the mod package. The payload version belongs to the
+        # browser preview and never matches this on purpose.
+        if version and mod_version and version != mod_version:
+            return _check(
+                "carrier",
+                "info",
+                label,
+                f"宿主里加载的是 v{version}，磁盘插件是 v{mod_version}；新建一个对话后生效",
+            )
+    else:
+        if version and service_version and version != service_version:
+            return _check(
+                "carrier",
+                "error",
+                label,
+                f"载体 v{version} 与服务 v{service_version} 不一致，看板会丢弃每个载荷；重启后端或新建对话",
+            )
+        if version and mod_version and version != mod_version:
+            # The board is mounted and talking, but its payload.js is the previous
+            # install: the host reads mod files per conversation, so a new chat fixes it.
+            return _check(
+                "carrier",
+                "info",
+                label,
+                f"宿主里加载的是 v{version}，磁盘插件是 v{mod_version}；新建一个对话后生效",
+            )
     if not carrier.get("injected"):
-        return _check(
-            "carrier",
-            "warn",
-            "宿主载体",
-            "载体连上了服务，但读数条没有挂到页面；新建一个对话或重启宿主",
+        detail = (
+            "插件连上了服务，但原生界面没有注册；检查 cmd.ui.capabilities.surface 或新建一个对话"
+            if native
+            else "载体连上了服务，但读数条没有挂到页面；新建一个对话或重启宿主"
         )
-    if version and mod_version and version != mod_version:
-        # The board is mounted and talking, but its payload.js is the previous install:
-        # the host reads mod files per conversation, so a new chat is the whole fix.
-        return _check(
-            "carrier",
-            "info",
-            "宿主载体",
-            f"宿主里加载的是 v{version}，磁盘插件是 v{mod_version}；新建一个对话后生效",
-        )
+        return _check("carrier", "warn", label, detail)
     rows = int(carrier.get("rows") or 0)
     running = f" · v{version}" if version else ""
     return _check(
         "carrier",
         "ok",
-        "宿主载体",
+        label,
         f"宿主 PID {pid}{running} · 心跳 {age} 秒前 · 已上报 {rows} 次调用",
     )
 
@@ -278,7 +298,7 @@ def evaluate(
             installed=bool(mod.get("installed")),
             host_processes=host_processes,
             service_version=service_version,
-            mod_version=str(mod.get("widget_version") or ""),
+            mod_version=str(mod.get("mod_version") or mod.get("widget_version") or ""),
             port=port,
         )
     )

@@ -2203,8 +2203,10 @@ function renderService(status) {
   const upstreamAge = refresh.age_ms == null ? "" : ` · ${formatAgeMs(refresh.age_ms)}前`;
   $("service-upstream").textContent =
     `${FRESH_LABELS[refresh.state] || refresh.state || "--"}${upstreamAge}`;
+  const native = mod.native === true;
+  const pluginVersion = native ? (mod.mod_version || mod.widget_version) : mod.widget_version;
   $("service-plugin").textContent = mod.installed
-    ? `v${mod.widget_version || "?"}${mod.reason === "drift" ? " · 待更新" : ""}`
+    ? `v${pluginVersion || "?"}${mod.reason === "drift" ? " · 待更新" : ""}`
     : mod.ok === false
       ? "目录冲突"
       : "未安装";
@@ -2355,7 +2357,8 @@ async function modAction(action) {
     });
     if (action === "install") {
       const verb = result.action === "updated" ? "重载" : "安装";
-      showToast(`插件已${verb}到 v${result.widget_version}；宿主新建一个对话后加载。`);
+      const version = result.mod_version || result.widget_version || "?";
+      showToast(`插件已${verb}到 v${version}；宿主新建一个对话后加载。`);
     } else if (result.reason === "not-installed") {
       showToast("磁盘上没有本插件，无需卸载。");
     } else {

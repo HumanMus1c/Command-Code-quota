@@ -111,6 +111,31 @@ class PluginTests(unittest.TestCase):
         self.assertIn("v22", check["detail"])
         self.assertIn("重载", check["detail"])
 
+    def test_a_native_install_reports_the_package_version(self) -> None:
+        report = evaluate(**facts(mod={
+            "ok": True, "installed": True, "native": True,
+            "mod_version": "0.2.0", "source_mod_version": "0.2.0",
+            "widget_version": "22", "reason": "",
+        }))
+        check = by_id(report)["plugin"]
+        self.assertEqual(check["level"], "ok")
+        self.assertEqual(check["title"], "原生插件")
+        self.assertIn("v0.2.0", check["detail"])
+        self.assertIn("package.json", check["detail"])
+
+    def test_a_native_install_drift_compares_package_versions(self) -> None:
+        report = evaluate(**facts(mod={
+            "ok": True, "installed": True, "native": True,
+            "mod_version": "0.1.0", "source_mod_version": "0.2.0",
+            "widget_version": "22", "reason": "drift",
+        }))
+        check = by_id(report)["plugin"]
+        self.assertEqual(check["level"], "warn")
+        self.assertEqual(check["action"], "reload")
+        self.assertIn("v0.1.0", check["detail"])
+        self.assertIn("v0.2.0", check["detail"])
+        self.assertNotIn("v22", check["detail"])
+
 
 class VersionTests(unittest.TestCase):
     def test_the_service_running_old_code_is_an_error_with_a_restart(self) -> None:
@@ -128,6 +153,65 @@ class VersionTests(unittest.TestCase):
 
 
 class CarrierTests(unittest.TestCase):
+    def native_carrier(self, **overrides: object) -> dict:
+        carrier: dict = {
+            "present": True, "pid": 4242, "alive": True, "fresh": True,
+            "push": True, "injected": True, "version": "0.2.0",
+            "age_seconds": 2.0, "rows": 5, "native": True, "surface": "native",
+        }
+        carrier.update(overrides)
+        return carrier
+
+    def native_mod(self, **overrides: object) -> dict:
+        mod: dict = {
+            "ok": True, "installed": True, "native": True,
+            "mod_version": "0.2.0", "source_mod_version": "0.2.0",
+            "widget_version": "22", "reason": "",
+        }
+        mod.update(overrides)
+        return mod
+
+    def test_a_native_carrier_is_compared_by_package_not_payload_version(self) -> None:
+        # The status row's version is the browser preview's, and a native stamp names
+        # the mod package. Comparing those two would paint a healthy board red.
+        report = evaluate(**facts(
+            mod=self.native_mod(),
+            carrier=self.native_carrier(),
+            service_version="22",
+        ))
+        check = by_id(report)["carrier"]
+        self.assertEqual(check["level"], "ok", check)
+        self.assertIn("v0.2.0", check["detail"])
+
+    def test_a_native_carrier_waiting_for_a_new_chat_is_named(self) -> None:
+        report = evaluate(**facts(
+            mod=self.native_mod(),
+            carrier=self.native_carrier(version="0.1.0"),
+        ))
+        check = by_id(report)["carrier"]
+        self.assertEqual(check["level"], "info")
+        self.assertIn("v0.1.0", check["detail"])
+        self.assertIn("v0.2.0", check["detail"])
+        self.assertIn("新建一个对话", check["detail"])
+
+    def test_a_native_carrier_without_a_registered_surface_is_warned(self) -> None:
+        report = evaluate(**facts(
+            mod=self.native_mod(),
+            carrier=self.native_carrier(injected=False),
+        ))
+        check = by_id(report)["carrier"]
+        self.assertEqual(check["level"], "warn")
+        self.assertIn("原生界面没有注册", check["detail"])
+
+    def test_a_native_carrier_that_cannot_reach_the_service_is_warned(self) -> None:
+        report = evaluate(**facts(
+            mod=self.native_mod(),
+            carrier=self.native_carrier(push=False),
+        ))
+        check = by_id(report)["carrier"]
+        self.assertEqual(check["level"], "warn")
+        self.assertIn("取到数据", check["detail"])
+
     def test_a_carrier_that_stopped_stamping_is_not_carrying(self) -> None:
         report = evaluate(**facts(carrier={
             "present": True, "pid": 4242, "alive": True, "fresh": False,

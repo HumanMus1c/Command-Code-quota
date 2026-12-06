@@ -112,7 +112,7 @@ class BackendStatusTests(ServiceCase):
         self.assertEqual(
             set(status["carrier"]),
             {"present", "pid", "alive", "version", "carrier", "push", "injected",
-             "age_seconds", "fresh", "rows"},
+             "native", "surface", "age_seconds", "fresh", "rows"},
         )
         self.assertEqual(set(status["health"]), {"state", "checks"})
         self.assertEqual(set(status["controls"]), {"install", "uninstall", "restart"})
@@ -164,6 +164,8 @@ class ModRoutesTests(ServiceCase):
         self.assertEqual(status, 200, body)
         self.assertTrue(body["ok"], body)
         self.assertEqual(body["action"], "installed")
+        self.assertTrue(body["native"], body)
+        self.assertEqual(body["mod_version"], body["version"])
         self.assertTrue(target.is_dir())
         self.assertEqual(
             sorted(entry.name for entry in target.iterdir()),

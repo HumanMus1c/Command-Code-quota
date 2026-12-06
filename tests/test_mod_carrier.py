@@ -192,6 +192,17 @@ class ClaimReportTests(unittest.TestCase):
         with mock.patch.object(watchdog, "pid_alive", return_value=True):
             return watchdog.mod_report()
 
+    def test_a_native_stamp_reports_the_leg_and_its_surface(self) -> None:
+        report = self.report(native=True, surface="native", carrier=True, push=True, injected=True)
+        self.assertTrue(report["native"])
+        self.assertEqual(report["surface"], "native")
+        self.assertTrue(report["injected"])
+
+    def test_a_legacy_stamp_is_not_read_as_native(self) -> None:
+        report = self.report(carrier=True, push=True, injected=True)
+        self.assertFalse(report["native"])
+        self.assertEqual(report["surface"], "")
+
     def test_a_stopped_carrier_is_visible_as_a_record_that_is_not_carrying(self) -> None:
         carried = self.report(carrier=True, push=True, injected=True)
         self.assertTrue(carried["carrier"], "the claim is what --status reads")

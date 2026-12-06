@@ -275,11 +275,15 @@ def mod_report(
         "alive": bool(alive(owner)) if record else False,
         "version": str(record.get("version") or ""),
         # The carrier's own statement that it holds the board. It is reported apart from
-        # push because a stopped carrier, or one that never got electron, leaves a record
-        # that must not be read as "someone is carrying the board".
+        # push because a stopped carrier, or one that never registered a surface, leaves a
+        # record that must not be read as "someone is carrying the board".
         "carrier": bool(record.get("carrier")),
         "push": bool(record.get("push")),
         "injected": bool(record.get("injected")),
+        # 0.2.0's stamp says which leg wrote it and which surface it registered. The old
+        # lock has neither field, and an absent value must stay false here.
+        "native": bool(record.get("native")),
+        "surface": str(record.get("surface") or ""),
         "age_seconds": round(age_ms / 1000, 1) if age_ms is not None else None,
         "fresh": age_ms is not None and 0 <= age_ms <= MOD_STALE_MS,
         "rows": rows,
@@ -348,9 +352,8 @@ def status(*, capture: Callable[[list[str]], str] | None = None,
     return {
         "host_processes": host_processes(capture=capture),
         # Which leg carries the board. The host's own mod is the only one left, so
-        # "none" means the carrier is absent or its stamp went stale - it no longer
-        # means a DevTools injector took over. Reading only the old inject lock is what
-        # once made a healthy carrier look like a dead injector.
+        # "none" means the plugin is absent or its stamp went stale. The old DevTools
+        # injector and its lock are gone, so there is no second leg to compare against.
         "carrier": "mod" if (mod["push"] and mod["alive"] and mod["fresh"]) else "none",
         "mod": mod,
         "backend": backend,
