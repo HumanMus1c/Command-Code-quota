@@ -183,7 +183,7 @@ class CarrierTests(unittest.TestCase):
         self.assertEqual(check["level"], "ok", check)
         self.assertIn("v0.2.0", check["detail"])
 
-    def test_a_native_carrier_waiting_for_a_new_chat_is_named(self) -> None:
+    def test_a_native_carrier_waiting_for_a_reload_is_named(self) -> None:
         report = evaluate(**facts(
             mod=self.native_mod(),
             carrier=self.native_carrier(version="0.1.0"),
@@ -192,7 +192,7 @@ class CarrierTests(unittest.TestCase):
         self.assertEqual(check["level"], "info")
         self.assertIn("v0.1.0", check["detail"])
         self.assertIn("v0.2.0", check["detail"])
-        self.assertIn("新建一个对话", check["detail"])
+        self.assertIn("/mods reload ccq-gauge", check["detail"])
 
     def test_a_native_carrier_without_a_registered_surface_is_warned(self) -> None:
         report = evaluate(**facts(

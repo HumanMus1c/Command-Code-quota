@@ -208,7 +208,7 @@ def _carrier_check(
                 "carrier",
                 "info",
                 label,
-                f"宿主里加载的是 v{version}，磁盘插件是 v{mod_version}；新建一个对话后生效",
+                f"宿主里加载的是 v{version}，磁盘插件是 v{mod_version}；重启宿主或在已打开的对话里执行 /mods reload ccq-gauge 后生效",
             )
     else:
         if version and service_version and version != service_version:
@@ -229,7 +229,7 @@ def _carrier_check(
             )
     if not carrier.get("injected"):
         detail = (
-            "插件连上了服务，但原生界面没有注册；检查 cmd.ui.capabilities.surface 或新建一个对话"
+            "插件连上了服务，但原生界面没有注册；检查 cmd.ui.capabilities.surface，或重启宿主 / 在已打开的对话里执行 /mods reload ccq-gauge"
             if native
             else "载体连上了服务，但读数条没有挂到页面；新建一个对话或重启宿主"
         )

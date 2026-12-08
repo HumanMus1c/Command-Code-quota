@@ -90,13 +90,27 @@ class NativeSurfaceTests(unittest.TestCase):
 
     def test_a_capability_that_turns_true_after_mount_still_starts_the_ui(self) -> None:
         # capabilities are getters: a factory can see false and the same host can answer
-        # true once the session is bound. The lazy start is what keeps that first true.
+        # true once the surface subscription lands. onSessionStart starts the clocks when
+        # it can, and watchSurface retries the getter for a host that was opened without
+        # a run. Neither path may wait for a fresh message.
         hook = self.code.split("onSessionStart:", 1)[1].split("onSessionEnd:", 1)[0]
-        self.assertIn("if (!ticker && interactive())", hook)
-        self.assertIn("startPoller();", hook)
-        self.assertIn("ticker = every(UI_MS, uiTick);", hook)
+        self.assertIn("if (interactive())", hook)
+        self.assertIn("startUi();", hook)
+        self.assertIn("watchSurface();", hook)
+        self.assertIn("const startUi =", self.code)
+        self.assertIn("startPoller();", self.code)
+        self.assertIn("ticker = every(UI_MS, uiTick);", self.code)
+        self.assertIn("const watchSurface =", self.code)
+        self.assertIn("SURFACE_RETRY_MS", self.code)
         self.assertIn("const capabilities = ()", self.code)
         self.assertIn("caps?.surface !== false", self.code)
+
+    def test_the_factory_draws_before_any_session_start(self) -> None:
+        # The host creates a mod host when a chat is opened; a run is not required for
+        # the widget to exist. The factory calls both functions as a pair, while the
+        # onSessionStart hook has comments between its own bindUsage() and registration.
+        self.assertIn("bindUsage();\n  registerSurfaces();", self.code)
+        self.assertIn("if (interactive()) {\n    startUi();\n  } else {\n    watchSurface();\n  }", self.code)
 
     def test_the_process_wide_snapshot_lives_on_global_this(self) -> None:
         # cmd.events is per-host, so it cannot wake another chat. globalThis is the one

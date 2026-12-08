@@ -358,10 +358,12 @@ class PanelWiringTests(unittest.TestCase):
         self.assertNotIn("backend-pid", self.html)
 
     def test_the_installed_plugin_action_says_reload_and_names_its_timing(self) -> None:
-        # 重载, not 更新: the action rewrites the files; the host picks them up on its
-        # next conversation. The note says that instead of implying a hot swap.
+        # 重载, not 更新: the action rewrites the files; an open conversation keeps the
+        # code it loaded. The note names the host restart and /mods reload instead of
+        # implying a hot swap, and says a reloaded conversation draws on open.
         self.assertIn('"重载插件"', self.script)
-        self.assertIn("不热替换当前对话里的读数条", self.script)
+        self.assertIn("不热替换已经加载旧版 mod 的对话", self.script)
+        self.assertIn("/mods reload ccq-gauge", self.script)
         self.assertNotIn('"更新插件"', self.script)
 
     def test_the_sidebar_switches_the_two_monitored_pages(self) -> None:

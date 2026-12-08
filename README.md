@@ -29,7 +29,7 @@ Quota, credits, costs, and history stay on your machine — and the composer rea
 Command Code exposes an **official mod (plugin) extension surface that is still immature**. This project uses it directly: `ccq-gauge` is installed under `~/.commandcode/mods/ccq-gauge/`, loaded by the host's engine, and drawn as a **native surface** through `cmd.ui.widget`, `cmd.ui.pane`, and `cmd.ui.setStatus`. Nothing is injected into a page.
 
 - **No host patch and no debug port.** The mod never touches the Command Code install directory and does not require `--remote-debugging-port`.
-- **Install / reload from the panel.** The `服务与插件` card writes `index.ts`, `package.json`, and `manifest.json`, or run `python entry.py --install-mod`. The host reads the mod once per conversation, so a new conversation or a host restart is needed to pick up a new version.
+- **Install / reload from the panel.** The `服务与插件` card writes `index.ts`, `package.json`, and `manifest.json`, or run `python entry.py --install-mod`. The host reads the mod once per conversation and does not hot-swap conversations that are already open: restart Command Code, or run `/mods reload ccq-gauge` in each open conversation. After that, the rows appear as soon as a conversation is opened — no new message is needed.
 - **Built around an experimental API.** The host's mod surface is not stable yet; when it changes, versions can drift. The service card reports "service pushes vX / source vY / installed vZ" and names the fix. The panel and local history keep working without the mod.
 
 <p align="center">
@@ -120,7 +120,7 @@ Endpoints read:
 - A permanent `服务与插件` card at the top, visible even with no account connected.
 - Six checks reported separately: backend service, account connection, quota sync, version, native plugin, and its registered surface.
 - Four actions: **install / reload plugin**, **uninstall plugin**, **restart backend**, and **quit**.
-- When versions drift, the card names "service pushes vX / source on disk vY / installed vZ"; the fixes are restart backend, reload plugin, and start a new conversation respectively.
+- When versions drift, the card names "service pushes vX / source on disk vY / installed vZ"; the fixes are restart backend, reload plugin, and restart the host (or run `/mods reload ccq-gauge` in each open conversation) respectively.
 
 ### 🔭 OpenCode monitoring
 
@@ -233,7 +233,7 @@ The build script runs the unit tests and JavaScript syntax check, verifies the P
 2. Wait for the `服务与插件` card to show the backend and quota-sync state.
 3. Click `连接账户`, let it detect a local credential, or enter a Command Code API key.
 4. For account-wide per-request detail, enable `设置 → 浏览器会话（可选）`, or run `python entry.py --chrome`.
-5. Click `安装 / 重载插件`, then start a new conversation in Command Code to see the readout bar.
+5. Click `安装 / 重载插件`, then restart Command Code or run `/mods reload ccq-gauge` in each open conversation. Opening any conversation — new or old — then shows the three-row readout without sending a message.
 6. Closing the panel does not affect the backend; use the card's `退出` to stop the service.
 
 ### Optional: desktop shortcut
@@ -291,12 +291,12 @@ The card reads `/api/backend` every 15 seconds (60 seconds when the page is hidd
 | Quota sync | Snapshot age, refresh interval, last error | Read the error or `watchdog.log` |
 | Version | Service version vs source on disk | Restart the backend when the service is old |
 | Native plugin | `~/.commandcode/mods/ccq-gauge/` installed and matching source | Install / reload plugin |
-| Native surface | `mod.lock` PID, heartbeat, surface registration, version | New conversation / restart host / restart backend |
+| Native surface | `mod.lock` PID, heartbeat, surface registration, version | Restart host / `/mods reload ccq-gauge` in each open conversation / restart backend |
 
 Card actions:
 
 - **Install / reload plugin**: writes `index.ts`, `package.json`, and `manifest.json` into `~/.commandcode/mods/ccq-gauge/`; an old `payload.js` from the injection leg is removed. A directory not created by this project is refused and left untouched; other mods are never touched.
-- **Uninstall plugin**: removes only our directory. A bar already mounted in the host disappears after a host restart or a new conversation.
+- **Uninstall plugin**: removes only our directory. A bar already mounted in the host disappears after a host restart, `/mods reload ccq-gauge`, or a new conversation.
 - **Restart backend**: available only on Windows, in live mode, on `127.0.0.1:18927`; the page waits up to 45 seconds and reloads automatically.
 - **Quit**: stops the backend. Closing the panel window does not.
 
@@ -341,7 +341,7 @@ python entry.py --mod-status       # check installation and version drift
 python entry.py --uninstall-mod    # remove only our directory
 ```
 
-The files live in `~/.commandcode/mods/ccq-gauge/`, not in the host's install directory, so app updates cannot wipe them. **Reload** only rewrites files on disk; it does **not** hot-swap a surface already mounted in the current conversation. The host reads the mod once per conversation, so a new conversation or a host restart is needed.
+The files live in `~/.commandcode/mods/ccq-gauge/`, not in the host's install directory, so app updates cannot wipe them. **Reload** only rewrites files on disk; it does **not** hot-swap a conversation that already has the old mod loaded. The host reads the mod once per conversation, so restart Command Code or run the host's `/mods reload ccq-gauge` in each open conversation. Once the native version is loaded, the rows are registered when the conversation is opened, so an old conversation does not need a new message to show them.
 
 ### Native rows and the details pane
 
@@ -538,8 +538,8 @@ More documentation:
 | Quota / cost does not refresh | Check the API key, network, and proxy; read the upstream error in `watchdog.log` |
 | Per-request records are empty | They need the optional browser session; quota, local history, and conversations do not |
 | Usage records stop around 100 | The upstream returns only a sample; switch to 7 / 30 days for local totals |
-| The readout rows are missing | Install / reload the plugin in the card, then start a new conversation or restart the host |
-| The readout rows disappear or version drifts after a host update | The official mod surface is still immature; reload the plugin in the card, then start a new conversation or restart the host |
+| The readout rows are missing | Install / reload the plugin in the card, then restart Command Code or run `/mods reload ccq-gauge` in each open conversation |
+| The readout rows disappear or version drifts after a host update | The official mod surface is still immature; reload the plugin, then restart Command Code or run `/mods reload ccq-gauge` in each open conversation |
 | The readout rows show dashes | The service is not running or this conversation has no data; a zero is never fabricated |
 | `Ctx` stays a dash | A new conversation has no session stats yet; send a message and check again |
 | Port 18927 is taken | A service is already running; stop the old instance in the card or reuse it |

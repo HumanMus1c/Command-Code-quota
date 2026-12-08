@@ -15,6 +15,11 @@ const LABEL = "CCQ";
 const SERVICE_PORT = 18927; // entry.py --port 的默认值，--status 探的也是它
 const POLL_MS = 2_500;
 const UI_MS = 1_000;
+// A host can hand a mod its factory before the renderer subscribes to the surface.
+// The capability getter is the only signal, and it answers false until that lands;
+// retry briefly so opening an existing chat does not have to wait for a run.
+const SURFACE_RETRY_MS = 500;
+const SURFACE_RETRY_LIMIT = 60; // 30 s, then this host is treated as headless
 const FETCH_TIMEOUT_MS = 3_000;
 const LOG_LIMIT_BYTES = 256 * 1024;
 // Freshness window for another host process's claim on mod.lock. It has to equal
@@ -285,6 +290,9 @@ export default async function (cmd: ModApi): Promise<void> {
   let ticker: any = null;
   let pollTimer: any = null;
   let claimTimer: any = null;
+  let surfaceTimer: any = null;
+  let surfaceTries = 0;
+  let surfaceFailAt = 0;
   let inFlight = false;
   let holding = false;
 
@@ -643,18 +651,25 @@ export default async function (cmd: ModApi): Promise<void> {
     return nodes;
   };
 
-  const setStatus = (text: string): void => {
-    if (!capabilities().status) return;
+  const setStatus = (text: string): boolean => {
+    if (!capabilities().status) return false;
     try {
       cmd.ui.setStatus(text);
+      return true;
     } catch (error: any) {
       // Swallowing this silently once made a dead write look like a live row.
       writeLog(`STATUS_FAILED inst=${token} ${String(error?.message ?? error).slice(0, 120)}`);
+      return false;
     }
   };
 
-  const registerSurfaces = (): void => {
-    if (surfacesRegistered || !capabilities().surface) return;
+  /* Registration is deliberately independent of a session start. The host creates a
+   * mod host when a chat is opened, not when its first run begins, so an existing chat
+   * must get its widget at factory time. A surface that is not subscribed yet answers
+   * false; watchSurface() retries until it lands instead of waiting for onSessionStart. */
+  const registerSurfaces = (): boolean => {
+    if (surfacesRegistered) return true;
+    if (!capabilities().surface) return false;
     try {
       cmd.ui.widget({
         placement: "above-editor",
@@ -677,8 +692,16 @@ export default async function (cmd: ModApi): Promise<void> {
       }
       surfacesRegistered = true;
       surfaceOk = true;
+      return true;
     } catch (error: any) {
-      writeLog(`SURFACE_FAILED inst=${token} ${String(error?.message ?? error).slice(0, 160)}`);
+      // uiTick retries this every second, so an API that keeps throwing must not fill
+      // the log: one line per minute is enough to name the failure.
+      const now = Date.now();
+      if (now - surfaceFailAt >= 60_000) {
+        surfaceFailAt = now;
+        writeLog(`SURFACE_FAILED inst=${token} ${String(error?.message ?? error).slice(0, 160)}`);
+      }
+      return false;
     }
   };
 
@@ -1027,6 +1050,9 @@ export default async function (cmd: ModApi): Promise<void> {
 
   const uiTick = (): void => {
     try {
+      // The capability can flip between ticks. Retrying here is what makes a surface
+      // that arrived after the factory appear without a second session start.
+      registerSurfaces();
       if (
         registry.pollerToken &&
         registry.pollerToken !== token &&
@@ -1044,14 +1070,59 @@ export default async function (cmd: ModApi): Promise<void> {
         // repaint seam, and it keeps the pane alive while it is open.
         cmd.state.set("ccq.frame", signature);
       }
+      // Only remember a write that actually happened: the status capability can be
+      // false on the first tick and true on the next, and a cached lastStatus would
+      // suppress the very write that makes the row appear.
       const text = statusText();
-      if (text !== lastStatus) {
+      if (text !== lastStatus && setStatus(text)) {
         lastStatus = text;
-        setStatus(text);
       }
     } catch (error: any) {
       writeLog(`UI_TICK_FAILED inst=${token} ${String(error?.message ?? error).slice(0, 160)}`);
     }
+  };
+
+  const startUi = (): void => {
+    if (ticker) {
+      uiTick();
+      return;
+    }
+    registerSurfaces();
+    startPoller();
+    ticker = every(UI_MS, uiTick);
+    uiTick();
+  };
+
+  const stopSurfaceWatch = (): void => {
+    try {
+      surfaceTimer?.dispose?.();
+    } catch {
+      // Already disposed with the host.
+    }
+    surfaceTimer = null;
+    surfaceTries = 0;
+  };
+
+  /* A host that never subscribes a surface is headless. Polling there would be waste,
+   * so only the cheap capability getter runs on this bounded clock; if it flips, the
+   * normal UI/poller clocks start. The bound keeps a CLI process from carrying a timer
+   * for its whole life. */
+  const watchSurface = (): void => {
+    if (ticker || surfaceTimer) return;
+    surfaceTries = 0;
+    surfaceTimer = every(SURFACE_RETRY_MS, () => {
+      if (interactive()) {
+        writeLog(`SURFACE-LATE inst=${token} tries=${surfaceTries}`);
+        stopSurfaceWatch();
+        startUi();
+        return;
+      }
+      surfaceTries += 1;
+      if (surfaceTries >= SURFACE_RETRY_LIMIT) {
+        stopSurfaceWatch();
+        writeLog(`HEADLESS inst=${token} v=${version}`);
+      }
+    });
   };
 
   cmd.hooks({
@@ -1067,33 +1138,34 @@ export default async function (cmd: ModApi): Promise<void> {
       // A host that answered false at mount can answer true by the time the session is
       // bound: capabilities are getters, and the surface subscription lands after the
       // factory. Starting the clocks here is what makes that first true stick.
-      if (!ticker && interactive()) {
-        startPoller();
-        ticker = every(UI_MS, uiTick);
-      }
-      if (ticker) {
-        uiTick();
+      if (interactive()) {
+        startUi();
       } else {
         setStatus(statusText());
+        watchSurface();
       }
       writeLog(`SESSION inst=${token} source=${String(info?.source || "?")} has_id=${id ? "yes" : "no"}`);
     },
     onSessionEnd: ({ reason }: any) => {
       // `replaced` is a chat switch on a live host: the carrier must keep polling.
-      if (reason === "reload" || reason === "shutdown") stopPoller();
+      if (reason === "reload" || reason === "shutdown") {
+        stopSurfaceWatch();
+        stopPoller();
+      }
     },
   });
 
   bindUsage();
   registerSurfaces();
-  setStatus(statusText());
+  {
+    const text = statusText();
+    if (setStatus(text)) lastStatus = text;
+  }
 
   if (interactive()) {
-    startPoller();
-    ticker = every(UI_MS, uiTick);
-    uiTick();
+    startUi();
   } else {
-    writeLog(`HEADLESS inst=${token} v=${version}`);
+    watchSurface();
   }
 
   writeLog(

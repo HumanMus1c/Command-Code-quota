@@ -841,7 +841,7 @@ Command Code 0.2.0 把 mod 宿主从 Electron 主进程移到了 **engine utilit
 
 - 该进程没有 `BrowserWindow`，`createRequire(import.meta.url)("electron")` 拿不到可求值的页面；
 - 界面由 `cmd.ui.widget` / `cmd.ui.pane` / `cmd.ui.setStatus` 提供，元素是宿主自己的组件树；
-- `cmd.ui.capabilities.surface/status` 是 getter，headless 下为 false；
+- `cmd.ui.capabilities.surface/status` 是 getter，headless 下为 false，且 factory 可能早于 surface 订阅；
 - `cmd.state`、`cmd.events`、surface 都是 per-host；`globalThis` 是同一进程内跨会话唯一的共享点；
 - `cmd.on` 是 session-scoped，host rebind 会 dispose 监听并清空状态分段。
 
@@ -891,7 +891,10 @@ Command Code 0.2.0 把 mod 宿主从 Electron 主进程移到了 **engine utilit
 - **status**：`CCQ 5h 67 wk 83 mo 55 · 38.7 t/s · live`；缺失值是 `—`，颜色只由数据状态决定。
 
 界面注册在每个 host 的 factory 与每次 `onSessionStart` 都执行，active host 的那一份被绘制；
-host rebind 会清掉状态分段，所以 `onSessionStart` 必须重发。
+host rebind 会清掉状态分段，所以 `onSessionStart` 必须重发。factory 注册不等一次 run：打开对话
+（包括旧对话）就应看到三行。若 factory 早于 surface 订阅，`watchSurface()` 用 500 ms 时钟重试
+最多 30 秒，`uiTick()` 每秒也会重试注册。已经打开、仍跑安装前旧代码的对话不受新实例影响：
+重启宿主或在该对话执行 `/mods reload ccq-gauge` 才会换成原生版本。
 
 ### 15.5 数据与生命周期
 
@@ -909,7 +912,10 @@ widget render / pane render / setStatus
   失主每 10 秒重试，30 秒无心跳视为尸体可接管，进程退出前交还自己那把。
 - **headless**：`cmd.ui.capabilities.surface/status` 为 false 时不注册界面、不 fetch、不写状态；
   M-4 的 `/api/usage/local` 仍照常上报。factory 首次探测可能早于 capability 变 true，所以
-  `onSessionStart` 会再次尝试懒启动。
+  `watchSurface()` 每 500 ms 只读一次 getter 重试，最多 30 秒；变 true 后启动 poller/ticker 并
+  补发状态，超时后记 `HEADLESS` 并停表。`uiTick()` 每秒也会重试注册，防止 capability 在两次
+  tick 之间翻转时漏掉。状态文本只有在 `cmd.ui.setStatus` 真正写入后才记入 `lastStatus`，否则
+  capability 翻 true 时会被缓存挡住。
 - **rebind**：`onSessionStart` 重绑 usage 监听（`cmd.on` 已被 dispose）、重注册 surface、重发状态；
   `onSessionEnd` 的 `replaced` 是切对话，不停 poller，只有 `reload`/`shutdown` 才停。
 - **定时器**：用 `cmd.clock.every`（自动 unref，随 reload/dispose 清理），不用裸 `setInterval`。
@@ -925,10 +931,10 @@ widget render / pane render / setStatus
 
 ### 15.7 验证
 
-- `node tools/check_mod_native.mjs`：**33/33**。夹具加载真实 `mod/index.ts`，桩掉
-  `cmd`/`fetch`/`clock`，断言三行 80 列、两个会话共享一个 poller、第二个进程接管锁、headless
-  不 fetch、usage 监听跨 rebind 仍然存在。
-- `python -m unittest`：**364 OK**。`tests.test_mod_carrier` 24 条覆盖原生 claim/usage/headless；
+- `node tools/check_mod_native.mjs`：**42/42**。夹具加载真实 `mod/index.ts`，桩掉
+  `cmd`/`fetch`/`clock`，断言三行 80 列、打开对话但未 run 时即注册、两个会话共享一个 poller、
+  第二个进程接管锁、surface 晚到后启动、headless 不 fetch、usage 监听跨 rebind 仍然存在。
+- `python -m unittest`：**365 OK**。`tests.test_mod_carrier` 25 条覆盖原生 claim/usage/headless；
   `tests.test_mod_install` 覆盖三件套、漂移与旧 `payload.js` 清理；`tests.test_service_health`
   覆盖 native 分支。
 - 旧夹具 `tools/check_mod_carrier.mjs` 已删除：它断言的是 `executeJavaScript` 注入路径。
@@ -948,6 +954,7 @@ widget render / pane render / setStatus
 ### 15.9 真机验收
 
 与 `docs/DESIGN.md` §22.7 同一张清单：`cmd mods list/inspect` 能看到 `ccq-gauge` 与版本
-`0.2.0`；新对话出现三行与状态行；`/ccq` 打开 pane；停服务后 `svc down`、恢复后回 `ok`；
-两个对话共享一个 poller；headless 不 fetch；80 列不超宽；重装后旧 `payload.js` 消失。
-在逐条确认前，不得把本轮写成"真机通过"。
+`0.2.0`；新对话出现三行与状态行；重启或 `/mods reload ccq-gauge` 后，旧对话打开即显示且不用
+先发消息；`/ccq` 打开 pane；停服务后 `svc down`、恢复后回 `ok`；两个对话共享一个 poller；
+headless 不 fetch；80 列不超宽；重装后旧 `payload.js` 消失。在逐条确认前，不得把本轮写成
+"真机通过"。

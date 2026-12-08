@@ -81,7 +81,7 @@ globalThis.fetch = async (url, init) => {
 
 const hostIds = [];
 const startHost = async (options) => {
-  const { pid, caps = { status: true, surface: true }, entry = "index.mts", fresh = false } = options;
+  const { pid, caps = { status: true, surface: true }, entry = "index.mts", fresh = false, bind = true } = options;
   Object.defineProperty(process, "pid", { value: pid, configurable: true, writable: true });
   if (fresh) {
     delete globalThis.__ccqGauge;
@@ -150,11 +150,11 @@ const startHost = async (options) => {
   const mod = await import(pathToFileURL(path.join(modDir, entry)).href + `?host=${hostIds.length}`);
   hostIds.push(pid);
   await mod.default(cmd);
-  if (record.hooks.onSessionStart) {
+  if (bind && record.hooks.onSessionStart) {
     record.hooks.onSessionStart({ source: "startup", sessionId: "sess-1" });
   }
   const timer = (ms) => record.timers.filter((item) => item.ms === ms && !item.disposed).pop();
-  return { record, cmd, timer };
+  return { record, cmd, caps, timer };
 };
 
 const readLock = () => {
@@ -216,6 +216,14 @@ check("the pane draws the reset countdown", paneText.includes("重置"), paneTex
 const lock = readLock();
 check("the poller claims the lock as a native surface", lock?.native === true && lock?.surface === "native" && lock?.carrier === true && lock?.version === "0.2.0" && lock?.injected === true, JSON.stringify(lock));
 
+// Opening a chat is not a run: the factory must draw the widget before onSessionStart.
+const opened = await startHost({ pid: 11111, bind: false });
+await settle(30);
+const openedLines = opened.record.widgets[0]?.render({ width: 80 }) ?? [];
+check("an opened chat draws before any run", opened.record.widgets.length === 1 && opened.record.panes.length === 1 && opened.record.status.length > 0, JSON.stringify({ widgets: opened.record.widgets.length, panes: opened.record.panes.length, status: opened.record.status.length }));
+check("the pre-run widget keeps three 80-column rows", openedLines.length === 3 && openedLines.every((line) => visible(line) <= 80), openedLines.map((line) => `${visible(line)}:${strip(line)}`).join(" | "));
+check("opening a second chat still starts no second poller", opened.record.timers.filter((item) => item.ms === 2500).length === 0, JSON.stringify(opened.record.timers.map((item) => item.ms)));
+
 // ---- Phase B: two chats in one process share one poller ---------------------------
 const beforeFetches = fetches;
 const second = await startHost({ pid: 11111 });
@@ -276,10 +284,26 @@ const headless = await startHost({ pid: 44444, caps: { status: false, surface: f
 await settle(60);
 check("headless registers no widget or pane", headless.record.widgets.length === 0 && headless.record.panes.length === 0, JSON.stringify({ widgets: headless.record.widgets.length, panes: headless.record.panes.length }));
 check("headless writes no status segment", headless.record.status.length === 0, JSON.stringify(headless.record.status));
-check("headless starts no timer", headless.record.timers.length === 0, JSON.stringify(headless.record.timers.map((item) => item.ms)));
+check("headless starts no poller or UI clock", !headless.record.timers.some((item) => item.ms === 2500 || item.ms === 1000), JSON.stringify(headless.record.timers.map((item) => item.ms)));
+check("headless waits for a surface on a bounded clock", headless.record.timers.some((item) => item.ms === 500 && !item.disposed), JSON.stringify(headless.record.timers.map((item) => `${item.ms}:${item.disposed}`)));
 check("headless does not poll the service", fetches === headlessFetches, `before=${headlessFetches} after=${fetches}`);
 check("headless does not write a lock", readLock() === null, JSON.stringify(readLock()));
 check("headless still observes model requests", (headless.record.handlers.get("model_request_end") || new Set()).size === 1, JSON.stringify([...headless.record.handlers.keys()]));
+
+// ---- Phase G: a surface that arrives after the factory ----------------------------
+const lateFetches = fetches;
+const late = await startHost({ pid: 55555, caps: { status: false, surface: false }, bind: false, fresh: true });
+await settle(30);
+check("a host with no surface yet registers no widget", late.record.widgets.length === 0 && late.record.status.length === 0 && late.record.timers.some((item) => item.ms === 500 && !item.disposed), JSON.stringify({ widgets: late.record.widgets.length, status: late.record.status.length, timers: late.record.timers.map((item) => item.ms) }));
+check("a host with no surface yet does not fetch", fetches === lateFetches, `before=${lateFetches} after=${fetches}`);
+
+late.caps.status = true;
+late.caps.surface = true;
+late.timer(500)?.callback();
+await settle(30);
+check("a late surface registers the widget without a session start", late.record.widgets.length === 1 && late.record.panes.length === 1 && late.record.status.length > 0, JSON.stringify({ widgets: late.record.widgets.length, panes: late.record.panes.length, status: late.record.status.length }));
+check("a late surface starts the poller and UI clock", late.record.timers.some((item) => item.ms === 2500 && !item.disposed) && late.record.timers.some((item) => item.ms === 1000 && !item.disposed), JSON.stringify(late.record.timers.map((item) => `${item.ms}:${item.disposed}`)));
+check("a late surface starts fetching", fetches > lateFetches, `before=${lateFetches} after=${fetches}`);
 
 const passed = checks.filter((item) => item.pass).length;
 process.stdout.write(`${JSON.stringify({ ok: passed === checks.length, total: checks.length, passed })}\n`);
