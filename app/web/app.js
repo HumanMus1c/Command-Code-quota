@@ -2299,10 +2299,10 @@ function renderServiceNote(status) {
   const mod = status.mod || {};
   const restart = (status.controls || {}).restart || {};
   let note = mod.installed
-    ? "「重载插件」只重写磁盘上的插件文件，不热替换已经加载旧版 mod 的对话；请重启宿主，或在每个已打开的对话里执行 /mods reload ccq-gauge。卸载只删除磁盘文件，已挂载的读数条随宿主重启或重载消失。"
-    : "安装后重启宿主，或在已打开的对话里执行 /mods reload ccq-gauge；之后打开对话即显示读数条，不需要调试端口。";
+    ? "「重载插件」只重写磁盘上的插件文件，不热替换已经加载旧版 mod 的对话；请完全退出并重启 Command Code。卸载只删除磁盘文件，已挂载的读数条随宿主重启消失。"
+    : "安装后请完全退出并重启 Command Code；之后打开对话即显示读数条，不需要调试端口。";
   if (mod.installed && mod.reason === "drift") {
-    note = "已安装的插件与源码不一致；点「重载插件」后重启宿主，或在每个已打开的对话里执行 /mods reload ccq-gauge，才会换新读数条。";
+    note = "已安装的插件与源码不一致；点「重载插件」后完全退出并重启 Command Code，才会换新读数条。";
   }
   if (!restart.supported && restart.reason && status.mode !== "demo") {
     note += ` 重启不可用：${restart.reason}。`;
@@ -2339,7 +2339,7 @@ async function modAction(action) {
     const confirmed = window.confirm(
       "卸载原生插件？\n\n" +
         "只会删除 ~/.commandcode/mods/ccq-gauge/ 里本插件写入的文件，不会动你自己的其他 mod。\n" +
-        "宿主里已经加载的读数条会在宿主重启、重载或新建对话后消失。"
+        "宿主里已经加载的读数条会在宿主重启或新建对话后消失。"
     );
     if (!confirmed) {
       return;
@@ -2358,7 +2358,7 @@ async function modAction(action) {
     if (action === "install") {
       const verb = result.action === "updated" ? "重载" : "安装";
       const version = result.mod_version || result.widget_version || "?";
-      showToast(`插件已${verb}到 v${version}；重启宿主，或在已打开的对话里执行 /mods reload ccq-gauge 后生效。`);
+      showToast(`插件已${verb}到 v${version}；完全退出并重启 Command Code 后生效。`);
     } else if (result.reason === "not-installed") {
       showToast("磁盘上没有本插件，无需卸载。");
     } else {

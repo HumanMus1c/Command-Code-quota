@@ -2344,9 +2344,10 @@ utility process，0.1.x 的"主进程 + `executeJavaScript`"投递腿失效；�
   避免 capability 在两次 tick 之间翻转时漏掉。headless 下这段时钟只读 getter：不注册界面、不 fetch、
   不写状态行，30 秒后记 `HEADLESS` 并停止；M-4 的 `/api/usage/local` 仍照常上报。
 - **N-12a 已加载旧代码的对话不能从新实例热修**。宿主在打开对话时创建 mod host 并只读一次文件；
-  安装/重载只改磁盘。已经打开、仍跑旧 `payload.js` 或旧版 `index.ts` 的对话，必须重启宿主，或在该
-  对话执行宿主的 `/mods reload ccq-gauge`。新实例能保证的是：加载到原生代码的对话在打开时即显示，
-  不需要先发消息。
+  安装/重载只改磁盘。已经打开、仍跑旧 `payload.js` 或旧版 `index.ts` 的对话，必须完全退出并重启
+  Command Code。`/mods reload [name]` 是 harness/TUI 的热重载命令；桌面版 `out/main` 未注册
+  `agent-reload-mods` 处理器（preload 仍暴露 `reloadMods`），所以桌面里不能靠它换代码。新实例能
+  保证的是：加载到原生代码的对话在打开时即显示，不需要先发消息。
 - **N-13 缺失值是破折号，不是 0**。载荷只做字段形状检查与逐项降级：旧服务没有 `windows` 时用
   `monthly` 兜底，仍没有就显示 `—`；**不按 `payload.version` 丢弃整份数据**。所有百分比、费用、
   token 计数都要区分"未知"与"零"。
@@ -2407,7 +2408,7 @@ usage 监听也按 host 生命周期管理，但计数与队列按进程汇总�
   `injected`/`push`。`injected` 现在表示"widget surface 已注册"，不是"页面已写入"。
 - 健康卡：native 安装显示 `原生插件` 与 `mod_version`；native 心跳按包版本比较，不再把
   `payload.version`（如 22）与包版本（如 0.2.0）相比。`surface=false` 时提示检查
-  `cmd.ui.capabilities.surface`，或重启宿主 / 在每个已打开对话执行 `/mods reload ccq-gauge`。
+  `cmd.ui.capabilities.surface`，或完全退出并重启 Command Code。
 - `--status` 的 `mod` 记录直接带 `native`/`surface`；`widget_drift` 仍只检查浏览器预览版本。
 
 ### 22.6 验证记录
@@ -2423,8 +2424,8 @@ usage 监听也按 host 生命周期管理，但计数与队列按进程汇总�
 
 1. `cmd mods list/inspect` 能看到 `ccq-gauge`，入口为 `index.ts`，版本 `0.2.0`。
 2. 普通启动 Command Code，新建对话：输入框上方出现三行；状态行同时出现。
-3. 打开一个安装/重载之前就存在的对话（重启宿主后再打开，或在对话里执行 `/mods reload ccq-gauge`）：
-   三行直接出现，不需要先发消息。仍跑旧代码且未重载的对话不在此列，见 N-12a。
+3. 打开一个安装/重载之前就存在的对话（完全退出并重启 Command Code 后再打开）：
+   三行直接出现，不需要先发消息。仍跑旧代码且未重启的对话不在此列，见 N-12a。
 4. `/ccq` 打开 pane，四个分区有值；关闭后再次打开仍然可重绘。
 5. 停掉本机服务：widget 的 `svc` 变 `down`、数字变 `—`；服务恢复后自动回到 `ok`。
 6. 同时开两个对话：两边都显示；`mod.log` 只有一个 `POLLER`，心跳没有因第二个会话翻倍。

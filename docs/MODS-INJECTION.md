@@ -894,7 +894,9 @@ Command Code 0.2.0 把 mod 宿主从 Electron 主进程移到了 **engine utilit
 host rebind 会清掉状态分段，所以 `onSessionStart` 必须重发。factory 注册不等一次 run：打开对话
 （包括旧对话）就应看到三行。若 factory 早于 surface 订阅，`watchSurface()` 用 500 ms 时钟重试
 最多 30 秒，`uiTick()` 每秒也会重试注册。已经打开、仍跑安装前旧代码的对话不受新实例影响：
-重启宿主或在该对话执行 `/mods reload ccq-gauge` 才会换成原生版本。
+完全退出并重启 Command Code 才会换成原生版本。`/mods reload [name]` 只在 harness/TUI 生效；
+桌面版 `out/main` 未注册 `agent-reload-mods` 处理器，preload 的 `reloadMods` 是空挂的，不能作为
+桌面里的恢复路径。
 
 ### 15.5 数据与生命周期
 
@@ -954,7 +956,7 @@ widget render / pane render / setStatus
 ### 15.9 真机验收
 
 与 `docs/DESIGN.md` §22.7 同一张清单：`cmd mods list/inspect` 能看到 `ccq-gauge` 与版本
-`0.2.0`；新对话出现三行与状态行；重启或 `/mods reload ccq-gauge` 后，旧对话打开即显示且不用
+`0.2.0`；新对话出现三行与状态行；完全退出并重启 Command Code 后，旧对话打开即显示且不用
 先发消息；`/ccq` 打开 pane；停服务后 `svc down`、恢复后回 `ok`；两个对话共享一个 poller；
 headless 不 fetch；80 列不超宽；重装后旧 `payload.js` 消失。在逐条确认前，不得把本轮写成
 "真机通过"。

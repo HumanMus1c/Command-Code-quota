@@ -192,7 +192,7 @@ class CarrierTests(unittest.TestCase):
         self.assertEqual(check["level"], "info")
         self.assertIn("v0.1.0", check["detail"])
         self.assertIn("v0.2.0", check["detail"])
-        self.assertIn("/mods reload ccq-gauge", check["detail"])
+        self.assertIn("完全退出并重启 Command Code", check["detail"])
 
     def test_a_native_carrier_without_a_registered_surface_is_warned(self) -> None:
         report = evaluate(**facts(
