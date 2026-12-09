@@ -68,8 +68,14 @@ const payload = (patch = {}) => ({
 let served = payload();
 let fetches = 0;
 const usagePosts = [];
+const focusPosts = [];
 globalThis.fetch = async (url, init) => {
   const target = String(url || "");
+  if (target.includes("/api/focus")) {
+    const body = JSON.parse(String(init?.body || "{}"));
+    focusPosts.push(body);
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  }
   if (target.includes("/api/usage/local")) {
     const records = JSON.parse(String(init?.body || "{}")).records || [];
     usagePosts.push(records);
@@ -185,6 +191,11 @@ check("every line fits 80 columns", three.every((line) => visible(line) <= 80), 
 check("the first line draws all three windows", ["5h", "wk", "mo", "68%", "83%", "55%"].every((needle) => strip(three[0]).includes(needle)), strip(three[0]));
 check("the second line falls back to the account rate with a ~ marker", strip(three[1]).includes("~38.7") && strip(three[1]).includes("ctx 34% 68k/200k"), strip(three[1]));
 check("the third line says the service is up", strip(three[2]).includes("svc ok"), strip(three[2]));
+check(
+  "the chat claims focus and reports the host's context",
+  focusPosts.some((body) => body.session_id === "sess-1" && body.context?.percent === 34 && body.context?.tokens === 68000 && body.context?.window === 200000),
+  JSON.stringify(focusPosts.slice(-2)),
+);
 
 served = payload({ version: "999" });
 first.cmd.fire("run_start", { sessionId: "sess-1" });

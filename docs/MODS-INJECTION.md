@@ -1,8 +1,6 @@
 # Mod 化交付落地方案（M 系列）
 
-状态：**0.2.0 原生界面迁移已实施（2026-12-06），真机验收待做**。§0–§14 是 2026-10 的
-Electron/CDP → mod 过程记录：其中"宿主主进程 + `executeJavaScript` + `payload.js`"的投递方式已被
-§15 取代；M-1 的安装目录规则、M-3 的选主纪律与 M-4 的用量上报仍然有效。**要理解今天的实现，直接读 §15。**
+状态：**0.2.0 原生界面迁移已实施（2026-12-06），发消息后三行已在真机确认（2026-12-09）；伴生 HUD 与焦点上报见 §16。** §0–§14 是 2026-10 的 Electron/CDP → mod 过程记录：其中"宿主主进程 + `executeJavaScript` + `payload.js`"的投递方式已被 §15 取代；M-1 的安装目录规则、M-3 的选主纪律与 M-4 的用量上报仍然有效。**要理解今天的实现，直接读 §15 与 §16。**
 
 依据的历史事实基线在 `docs/DESIGN.md` §1（0.1.54 的 Mods 探针，提交 `f6eda8b`）；0.2.0 的变化与
 证据在 §15.1 与 `docs/DESIGN.md` §22。
@@ -891,12 +889,14 @@ Command Code 0.2.0 把 mod 宿主从 Electron 主进程移到了 **engine utilit
 - **status**：`CCQ 5h 67 wk 83 mo 55 · 38.7 t/s · live`；缺失值是 `—`，颜色只由数据状态决定。
 
 界面注册在每个 host 的 factory 与每次 `onSessionStart` 都执行，active host 的那一份被绘制；
-host rebind 会清掉状态分段，所以 `onSessionStart` 必须重发。factory 注册不等一次 run：打开对话
-（包括旧对话）就应看到三行。若 factory 早于 surface 订阅，`watchSurface()` 用 500 ms 时钟重试
-最多 30 秒，`uiTick()` 每秒也会重试注册。已经打开、仍跑安装前旧代码的对话不受新实例影响：
-完全退出并重启 Command Code 才会换成原生版本。`/mods reload [name]` 只在 harness/TUI 生效；
-桌面版 `out/main` 未注册 `agent-reload-mods` 处理器，preload 的 `reloadMods` 是空挂的，不能作为
-桌面里的恢复路径。
+host rebind 会清掉状态分段，所以 `onSessionStart` 必须重发。factory 注册不等于“打开对话就加载”：
+宿主在对话的 engine 会话启动（`turn.start`）时才创建会话并加载 mod，仅把一条历史对话显示出来
+不会加载（2026-12-09 真机确认）。发出一条消息后工厂注册、三行出现，不需要第二条消息。若 factory
+早于 surface 订阅，`watchSurface()` 用 500 ms 时钟重试最多 30 秒，`uiTick()` 每秒也会重试注册。
+已经打开、仍跑安装前旧代码的对话不受新实例影响：完全退出并重启 Command Code 才会换成原生版本。
+`/mods reload [name]` 只在 harness/TUI 生效；桌面版 `out/main` 未注册 `agent-reload-mods`
+处理器，preload 的 `reloadMods` 是空挂的，不能作为桌面里的恢复路径。打开即见的场景由 §16 的
+伴生 HUD 承担。
 
 ### 15.5 数据与生命周期
 
@@ -933,12 +933,14 @@ widget render / pane render / setStatus
 
 ### 15.7 验证
 
-- `node tools/check_mod_native.mjs`：**42/42**。夹具加载真实 `mod/index.ts`，桩掉
+- `node tools/check_mod_native.mjs`：**43/43**。夹具加载真实 `mod/index.ts`，桩掉
   `cmd`/`fetch`/`clock`，断言三行 80 列、打开对话但未 run 时即注册、两个会话共享一个 poller、
-  第二个进程接管锁、surface 晚到后启动、headless 不 fetch、usage 监听跨 rebind 仍然存在。
-- `python -m unittest`：**365 OK**。`tests.test_mod_carrier` 25 条覆盖原生 claim/usage/headless；
+  第二个进程接管锁、surface 晚到后启动、headless 不 fetch、usage 监听跨 rebind 仍然存在，
+  以及焦点心跳带着宿主的 context 上报。
+- `python -m unittest`：**392 OK**。`tests.test_mod_carrier` 25 条覆盖原生 claim/usage/headless；
   `tests.test_mod_install` 覆盖三件套、漂移与旧 `payload.js` 清理；`tests.test_service_health`
-  覆盖 native 分支。
+  覆盖 native 分支；`tests.test_focus` 覆盖 `/api/focus` 的合法 / 非法 / clear / 过期与 payload；
+  `tests.test_hud` 覆盖窗口选项、定位、单实例、主题与启动参数。
 - 旧夹具 `tools/check_mod_carrier.mjs` 已删除：它断言的是 `executeJavaScript` 注入路径。
 
 ### 15.8 与本文前 14 节的取代关系
@@ -956,7 +958,66 @@ widget render / pane render / setStatus
 ### 15.9 真机验收
 
 与 `docs/DESIGN.md` §22.7 同一张清单：`cmd mods list/inspect` 能看到 `ccq-gauge` 与版本
-`0.2.0`；新对话出现三行与状态行；完全退出并重启 Command Code 后，旧对话打开即显示且不用
-先发消息；`/ccq` 打开 pane；停服务后 `svc down`、恢复后回 `ok`；两个对话共享一个 poller；
-headless 不 fetch；80 列不超宽；重装后旧 `payload.js` 消失。在逐条确认前，不得把本轮写成
-"真机通过"。
+`0.2.0`；新对话出现三行与状态行；`/ccq` 打开 pane；停服务后 `svc down`、恢复后回 `ok`；
+两个对话共享一个 poller；headless 不 fetch；80 列不超宽；重装后旧 `payload.js` 消失。
+**2026-12-09 已确认**：发一条消息后三行出现，`mod.log` 有 `LOAD ... surface=native`、
+`SESSION source=startup`、`POLL-RECOVERED`、`USAGE_POSTED`。**同日确认宿主限制**：mod 在
+`turn.start` 才创建会话并加载，仅打开一条历史对话不会加载——原清单里“旧对话打开即显示且不用
+先发消息”这一条不成立，改由 §16 的伴生 HUD 覆盖。其余条目仍需逐条复核；在逐条确认前，不得把
+本轮写成完整“真机通过”。
+
+---
+
+## 16. 伴生 HUD 与焦点上报（2026-12-09）
+
+### 16.1 为什么另起一个窗口
+
+宿主的 mod 加载是会话级的：engine 在 `turn.start` 创建会话后才读取 mod。打开一条已经存在的
+历史对话时，宿主只恢复转录并显示，不启动会话，因此读数条不会出现，直到用户再发一条消息。
+这是宿主行为，不是 mod 的注册时序能绕过的（`watchSurface()` 重试只对已启动的 host 有效）。
+“打开即见”只能由宿主之外的常驻窗口承担；HUD 仍然不碰 Command Code，也不复制额度计算。
+
+### 16.2 形态、启动与位置
+
+- **进程与页面**：`app/hud.py` 是独立 `pywebview` 进程，窗口加载服务同源的 `/hud.html`；
+  页面每 2.5 秒轮询 `/api/payload` 与 `/api/theme`，不注册 JS bridge，也不直接访问磁盘。
+- **窗口**：外层固定 `470×138`、不可缩放、`on_top=True`、保留标题栏作为拖动柄；通过
+  `WS_EX_TOOLWINDOW` 不占任务栏，DWM 圆角；暗色主题时用
+  `DWMWA_USE_IMMERSIVE_DARK_MODE` 把原生标题栏一起切暗。
+- **位置**：默认放在 Command Code 主窗口右上角；host 不在时用工作区右上角。拖动后写入
+  `%LOCALAPPDATA%\CommandCodeQuota\hud-position.json`；坐标是逻辑像素，跨 DPI 时按 scale 换算。
+- **启动**：`entry.py --hud --port 18927`；冻结 exe 有同名早分支。`panel.main()` 在
+  `open_window=True` 且服务可达时调用 `hud.ensure_running()`，所以双击 exe / `--panel` 都会
+  带出 HUD。命名互斥量 `Local\CommandCodeQuotaHud` 保证单实例；再次启动只聚焦已有窗口。
+  `COMMANDCODE_QUOTA_HUD=0` 关闭自动启动，`--hud` 仍可手动打开。
+- **降级**：服务不可达时窗口最多等 15 秒并在 `hud.log` 留下原因；字段缺失显示 `—`，不写 `0`。
+
+### 16.3 焦点契约：HUD 怎么知道“本对话”
+
+只有 mod 进程能看到宿主当前聚焦的会话 id 和 `getContextUsage()`。契约分三处：
+
+```text
+mod  ──POST /api/focus {session_id, context:{tokens,window,percent}}──►  service（仅内存）
+service ──GET /api/payload {..., focus:{session_id, context_*, at}}──►  HUD
+HUD  ──payload.conversations[focus.session_id]──►  本对话费用
+```
+
+- mod 用进程级 `native.focusToken` 做本地仲裁：只有当前 claim 的实例每 20 秒发一次心跳；
+  `run_start`、`onSessionStart`、`uiTick` 都会补发，避免切对话后空窗。会话结束且不是 `replaced`
+  时发送 `{clear:true}`，HUD 立即回到 `—`。
+- 服务端 `FOCUS_MAX_TOKENS` 截断异常 token 数；`percent` 缺失时用 `tokens/window` 补算；
+  `FOCUS_STALE_MS=5*60_000` 后 `focus()` 返回 `None`，payload 里是 `null`。HUD 不复制过期时钟。
+- 没有 focus 时 `ctx` 与 `本对话` 都是 `—`：这表示“宿主没报告”，不是 0，也不是新对话的默认值。
+
+### 16.4 验证
+
+- `tests/test_focus.py` 6 条：心跳进 payload、只用计数补算百分比、无 context 仍命名会话、
+  非法 session 拒绝、clear、过期；`tests/test_hud.py` 18 条：页面同源、窗口选项、工具窗口、
+  定位/缩放、单实例、关闭开关、base URL 探测、主题。
+- `node tools/check_mod_native.mjs` 43/43：新增焦点 POST 断言，确认带 `session_id` 与
+  `context.tokens/window/percent`。
+- `python -m unittest` 392 OK。
+- 真机：HUD 以 `1430,44 470×138` 打开，暗色标题栏生效；`POST /api/focus` 后
+  `payload.focus` 可读，HUD 显示 `ctx 34%` 与 `本对话 $0.020`。**mod 侧焦点上报尚未在真机
+  会话里看到 `FOCUS` 日志**（本轮只完成重装，需重启 Command Code 并发一条消息复核）；在确认前，
+  真机 HUD 的 `ctx` 与本对话仍显示 `—` 属预期。

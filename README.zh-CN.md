@@ -29,7 +29,7 @@
 Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面**。本项目直接使用它：`ccq-gauge` 安装在 `~/.commandcode/mods/ccq-gauge/`，由宿主的 engine 加载，并通过 `cmd.ui.widget`、`cmd.ui.pane` 与 `cmd.ui.setStatus` 画成**原生界面**。没有任何内容被注入页面。
 
 - **不改宿主、不加调试端口。** 不碰 Command Code 安装目录，也不需要 `--remote-debugging-port`。
-- **在面板里安装 / 重载。** 「服务与插件」卡片负责写入 `index.ts`、`package.json` 与 `manifest.json`，也可以运行 `python entry.py --install-mod`；宿主每个会话只读一次 mod，已经打开的对话不会热替换。请完全退出并重启 Command Code。安装后新开的对话也会读到新文件；安装前就打开的对话要等这次重启才换代码。之后打开对话（无论新旧）就会显示三行，不需要先发消息。
+- **在面板里安装 / 重载。** 「服务与插件」卡片负责写入 `index.ts`、`package.json` 与 `manifest.json`，也可以运行 `python entry.py --install-mod`；宿主每个会话只读一次 mod，已经打开的对话不会热替换。请完全退出并重启 Command Code。安装后新开的对话也会读到新文件；安装前就打开的对话要等这次重启才换代码。宿主要在对话的 engine 会话启动（一次 turn）时才加载 mod；仅打开一条历史对话不会加载，所以那种场景要等下一条消息才出现读数条——下面的常驻 HUD 正是补这一段空白。
 - **围绕实验性接口设计。** 宿主的 mod 扩展面还不稳定，接口变化时版本会漂移；服务卡片会写出「服务在推 vX / 磁盘源码 vY / 已安装 vZ」并给出修法。即使不装 mod，面板与本机历史也能正常工作。
 
 <p align="center">
@@ -42,7 +42,7 @@ Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面*
 
 > 本项目是 [langjinusi985360/goat-gauge](https://github.com/langjinusi985360/goat-gauge) 的衍生项目。
 >
-> 上游提供了本地优先看板、额度模型、SQLite 存储和基础界面；本仓库在其之上新增了 **WebView2 桌面面板**、**单文件 GUI exe**、**Command Code 输入框读数条 mod**、**本机转录历史与按对话用量**，以及**服务与插件卡片**。
+> 上游提供了本地优先看板、额度模型、SQLite 存储和基础界面；本仓库在其之上新增了 **WebView2 桌面面板**、**单文件 GUI exe**、**Command Code 输入框读数条 mod**、**常驻置顶读数条 HUD**、**本机转录历史与按对话用量**，以及**服务与插件卡片**。
 >
 > 本项目是非官方社区工具，与 Command Code 及其运营方没有隶属或背书关系。
 
@@ -58,6 +58,7 @@ Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面*
 | 独立 WebView2 桌面面板 | — | ✅ |
 | 单文件 GUI exe | — | ✅ |
 | Command Code 输入框读数条（mod） | — | ✅ 不需要宿主调试端口 |
+| 常驻置顶读数条（伴生 HUD） | — | ✅ 第一条消息前也能看 |
 | 本机转录历史 / 按对话用量 | — | ✅ 不需要登录 |
 | 服务、插件与原生界面状态卡片 | — | ✅ |
 | CC Switch 凭据发现 | — | ✅ |
@@ -105,6 +106,14 @@ Command Code 提供了一套**官方但尚不成熟的 mod（插件）扩展面*
 - **`/ccq` 打开详情面板**：完整额度表、本对话数字、速率与服务新鲜度。
 - 行内使用 ASCII 标签，按可用宽度裁剪；桌面端稳定按 80 列排版。缺失值显示 `—`，绝不写 `0`。
 - 每个 engine 进程只有一个轮询器，为该进程里的所有对话供数；多开对话不会成倍增加环回请求。
+
+### 📌 常驻置顶读数条（伴生 HUD）
+
+- 宿主在对话的 engine 会话启动（一次 turn）时才加载 mod；仅打开一条历史对话不会加载。伴生窗口让读数在第一条消息之前就可见。
+- 固定 470×138 的置顶工具窗口：5 小时 / 周 / 月进度条与重置时间、`tok/s`、缓存命中率、上下文占用、本对话费用与服务状态。不占任务栏；拖动后位置记在 `hud-position.json`。
+- 每 2.5 秒只读服务的 `/api/payload` 与 `/api/theme`，不复制额度计算，也不碰 Command Code。缺失值显示 `—`，绝不写 `0`。
+- `ctx` 与 `本对话` 来自原生 mod 的焦点心跳（`POST /api/focus`）：只有 mod 能看到宿主聚焦的对话。请保持 mod 安装；五分钟没有心跳后服务停止返回焦点，HUD 回到 `—`。
+- 面板或 exe 启动且服务可达时自动拉起；`python entry.py --hud --port 18927` 单独打开；`COMMANDCODE_QUOTA_HUD=0` 关闭自动启动。
 
 ### 🗂️ 本机历史与按对话用量
 
@@ -213,6 +222,7 @@ python entry.py --serve --port 18927
 
 ```powershell
 python entry.py --panel --port 18927           # 只开面板窗口，连接已运行的服务
+python entry.py --hud --port 18927             # 只开常驻置顶读数条
 .\open-panel.ps1 -BackendOnly                  # 启动无窗口源码后端
 .\open-panel.ps1 -Restart                      # 替换残留的源码实例
 .\install.ps1                                  # 建 .venv、装依赖并启动一次
@@ -233,7 +243,7 @@ python tools\build_exe.py
 2. 等「服务与插件」卡片显示后端与额度同步状态。
 3. 点「连接账户」，让本机自动检测凭据，或手动填写 Command Code API Key。
 4. 如果需要账户级逐请求明细，在「设置 → 浏览器会话（可选）」里开启，或运行 `python entry.py --chrome`。
-5. 在卡片里点「安装 / 重载插件」，然后完全退出并重启 Command Code。之后打开任意对话（新旧都行）就会显示三行读数条，不需要先发消息。
+5. 在卡片里点「安装 / 重载插件」，然后完全退出并重启 Command Code。新对话在打开或发出第一条消息时显示三行读数条；历史对话要等下一条消息。此前的空白由常驻 HUD 覆盖。
 6. 关闭面板不会影响后端；要停止服务，用卡片里的「退出」。
 
 ### 可选：桌面快捷方式
@@ -341,7 +351,7 @@ python entry.py --mod-status       # 查看安装状态与版本漂移
 python entry.py --uninstall-mod    # 只删除我们的目录
 ```
 
-文件写入 `~/.commandcode/mods/ccq-gauge/`，不在宿主安装目录里，应用更新不会抹掉。「重载」只重写磁盘文件，**不会**热替换已经加载旧版 mod 的对话；请完全退出并重启 Command Code。重载后新开的对话会读到新文件，已经打开的对话要等这次重启才换代码。原生版本加载后，界面在对话打开时就会注册，所以旧对话也不需要先发一条消息才显示。
+文件写入 `~/.commandcode/mods/ccq-gauge/`，不在宿主安装目录里，应用更新不会抹掉。「重载」只重写磁盘文件，**不会**热替换已经加载旧版 mod 的对话；请完全退出并重启 Command Code。重载后新开的对话会读到新文件，已经打开的对话要等这次重启才换代码。宿主要在对话的 engine 会话启动时才加载 mod，而不是在恢复的历史对话刚显示时加载，所以旧对话要等下一条消息才出现三行；常驻 HUD 负责在这条消息之前显示同样的数字。
 
 ### 原生行与详情面板
 
@@ -479,6 +489,7 @@ Command-Code-quota/
 │   ├── credentials.py             # 凭据查找与 DPAPI
 │   ├── chrome_mode.py             # 浏览器会话捕获
 │   ├── panel.py                   # WebView2 面板壳
+│   ├── hud.py                     # 常驻置顶读数条窗口
 │   ├── launcher.py / exelaunch.py # 打包版启动与重启助手
 │   ├── mod_install.py             # 原生 mod 安装
 │   ├── transcripts.py             # 转录重算
@@ -538,10 +549,12 @@ python tools\build_exe.py
 | 额度 / 费用不刷新 | 检查 API Key、网络与代理；看 `watchdog.log` 的上游错误 |
 | 逐请求明细为空 | 逐请求明细依赖可选的浏览器会话；额度、本机历史与对话用量不需要 |
 | 使用记录只有约 100 条 | 上游只给最近样本；切换到 7 天 / 30 天看本地汇总 |
-| 读数条没有出现 | 在卡片里安装 / 重载插件，然后完全退出并重启 Command Code |
+| 读数条没有出现 | 在卡片里安装 / 重载插件，然后完全退出并重启 Command Code。常驻 HUD 仍应显示数字；如果它也关了，运行 `python entry.py --hud --port 18927` |
 | Command Code 更新后读数条消失或版本漂移 | 官方 mod 扩展面尚未稳定；重载插件后完全退出并重启 Command Code |
 | 读数条显示破折号 | 服务未运行或本场没有数据；不会用 0 伪造读数 |
-| `Ctx` 一直显示破折号 | 新对话还没有本会话统计；发一次消息后再看 |
+| `Ctx` 一直显示破折号 | 新对话还没有本会话统计；发一次消息后再看。HUD 上还需要原生 mod 已安装并持续上报焦点心跳；没有心跳时按设计显示 `—` |
+| 常驻 HUD 没有打开 | 先启动服务，再运行 `python entry.py --hud --port 18927`；查看 `hud.log`。`COMMANDCODE_QUOTA_HUD=0` 会按设置关闭自动启动 |
+| 常驻 HUD 挡住内容 | 按住标题栏拖动，位置会自动记住；关闭窗口即可本次隐藏 |
 | 端口 18927 被占用 | 已有服务在运行；用卡片退出旧实例，或复用现有服务 |
 | 代理环境下请求超时 | 确认系统代理可用；回环流量不走代理，直连重试已内置 |
 | 想迁移数据 | 设置 `COMMANDCODE_QUOTA_DATA` 到新的目录 |

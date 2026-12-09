@@ -243,6 +243,12 @@ LOCAL_USAGE_ID = re.compile(r"^[A-Za-z0-9_:.#-]{1,80}$")
 # would cost the rate maths more than it protects it.
 LOCAL_USAGE_SESSION = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
+# POST /api/focus lets the native mod say which conversation the host is showing. Only the
+# session id and its context occupancy travel: the HUD reads the conversation's cost from the
+# same payload's `conversations` map, so this route is one small heartbeat, not a second feed.
+FOCUS_MAX_TOKENS = 10_000_000
+FOCUS_STALE_MS = 5 * 60_000
+
 # 转录扫描的节流：稳态只有一次 stat() 每对话，但也没必要每 5 秒都做
 CONVERSATION_SCAN_SECONDS = 45
 # The readout gets the per-conversation totals inside every payload the native mod polls, so
@@ -585,6 +591,9 @@ class QuotaService:
         self._usage_error: str | None = None
         self._conversations_at = 0.0
         self._conversations_last: dict[str, Any] = {}
+        # Last conversation the native mod reported as focused. In memory only: a service
+        # restart should not make the HUD claim yesterday's chat is still on screen.
+        self._focus: dict[str, Any] | None = None
         self._relogin_requested_at = 0.0
         # Read from the widget source once, at startup. The board drops any payload
         # whose version is not its own, so a service left running across a version bump
@@ -1298,6 +1307,57 @@ class QuotaService:
             **self.store.usage_record_bounds(),
         }
 
+    def record_focus(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Remember which conversation the host has on screen, for the HUD only.
+
+        The mod is the only thing that can see the focused chat id. It posts a small
+        heartbeat while that chat stays active; the context numbers come from the host's
+        own ``getContextUsage()`` rather than being recomputed here. A missing context is
+        still a useful focus record because the HUD can then show that chat's cost from
+        ``conversations``.
+        """
+        if body.get("clear") is True:
+            with self._lock:
+                self._focus = None
+            return {"ok": True, "cleared": True}
+
+        session_id = _clean_label(body.get("session_id"), 64)
+        if not session_id or not LOCAL_USAGE_SESSION.match(session_id):
+            return {"ok": False, "error": "session-id-invalid"}
+
+        context = body.get("context")
+        context = context if isinstance(context, dict) else {}
+        tokens = _int_in_range(context.get("tokens"), 0, FOCUS_MAX_TOKENS)
+        window = _int_in_range(context.get("window"), 0, FOCUS_MAX_TOKENS)
+        if window == 0:
+            window = None
+        percent = _float_or_none(context.get("percent"))
+        if percent is not None and not 0 <= percent <= 100:
+            percent = None
+        if percent is None and tokens is not None and window:
+            percent = tokens / window * 100.0
+
+        focus = {
+            "session_id": session_id,
+            "context_percent": round(percent, 1) if percent is not None else None,
+            "context_tokens": tokens,
+            "context_window": window,
+            "at": _now_ms(),
+        }
+        with self._lock:
+            self._focus = focus
+        return {"ok": True, "focus": dict(focus)}
+
+    def focus(self) -> dict[str, Any] | None:
+        """The freshest focus record, or None once the mod has stopped heartbeating."""
+        with self._lock:
+            focus = dict(self._focus) if self._focus else None
+        if not focus:
+            return None
+        if _now_ms() - int(focus.get("at") or 0) > FOCUS_STALE_MS:
+            return None
+        return focus
+
     def live(self, *, since_ms: int = 0) -> dict[str, Any]:
         """One lightweight poll: freshness, quota curve, throughput, new rows.
 
@@ -1829,6 +1889,9 @@ def build_payload(service: QuotaService) -> dict[str, Any]:
         # conversation cost" when the host's counters are empty because the calls happened
         # before this process saw them (D-13).
         "conversations": service.conversation_digest(),
+        # Which chat the host has on screen, plus the context occupancy it reports. None
+        # when no mod has reported one recently - the HUD draws a dash, never a guess.
+        "focus": service.focus(),
         "fresh": {
             "state": fresh.get("state"),
             "age_ms": fresh.get("age_ms"),
@@ -2065,6 +2128,12 @@ class QuotaHandler(BaseHTTPRequestHandler):
             # shape keeps exactly one author: a second field-by-field mapping written
             # in TypeScript is how the two eventually stop matching.
             _json_response(self, build_payload(self.service))
+            return
+
+        if path == "/api/focus" and method == "POST":
+            # The mod's heartbeat is fire-and-forget: an invalid body is a 200 with a
+            # reason, not a transport error it would retry for the life of the chat.
+            _json_response(self, self.service.record_focus(_read_body(self)))
             return
 
         if path == "/api/dashboard" and method == "GET":

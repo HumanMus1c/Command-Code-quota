@@ -29,7 +29,7 @@ Quota, credits, costs, and history stay on your machine — and the composer rea
 Command Code exposes an **official mod (plugin) extension surface that is still immature**. This project uses it directly: `ccq-gauge` is installed under `~/.commandcode/mods/ccq-gauge/`, loaded by the host's engine, and drawn as a **native surface** through `cmd.ui.widget`, `cmd.ui.pane`, and `cmd.ui.setStatus`. Nothing is injected into a page.
 
 - **No host patch and no debug port.** The mod never touches the Command Code install directory and does not require `--remote-debugging-port`.
-- **Install / reload from the panel.** The `服务与插件` card writes `index.ts`, `package.json`, and `manifest.json`, or run `python entry.py --install-mod`. The host reads the mod once per conversation and does not hot-swap conversations that are already open: quit and restart Command Code. A conversation started after the install also loads the new file; one opened before it keeps the old code until the restart. After that, the rows appear as soon as a conversation is opened — no new message is needed.
+- **Install / reload from the panel.** The `服务与插件` card writes `index.ts`, `package.json`, and `manifest.json`, or run `python entry.py --install-mod`. The host reads the mod once per conversation and does not hot-swap conversations that are already open: quit and restart Command Code. A conversation started after the install also loads the new file; one opened before it keeps the old code until the restart. The host loads a mod when a conversation's engine session starts (on a turn), so a restored conversation that is only displayed shows no bar until its next message. The companion HUD below covers exactly that case.
 - **Built around an experimental API.** The host's mod surface is not stable yet; when it changes, versions can drift. The service card reports "service pushes vX / source vY / installed vZ" and names the fix. The panel and local history keep working without the mod.
 
 <p align="center">
@@ -42,7 +42,7 @@ Command Code exposes an **official mod (plugin) extension surface that is still 
 
 > This project is derived from [langjinusi985360/goat-gauge](https://github.com/langjinusi985360/goat-gauge).
 >
-> The upstream project provided the local-first dashboard, quota model, SQLite storage, and base interface. This repository adds the **WebView2 desktop panel**, a **single-file GUI exe**, the **Command Code readout-bar mod**, **local transcript history and per-conversation usage**, and the **service and plugin card**.
+> The upstream project provided the local-first dashboard, quota model, SQLite storage, and base interface. This repository adds the **WebView2 desktop panel**, a **single-file GUI exe**, the **Command Code readout-bar mod**, an **always-on-top companion HUD**, **local transcript history and per-conversation usage**, and the **service and plugin card**.
 >
 > This is an unofficial community tool, not affiliated with or endorsed by Command Code or its operators.
 
@@ -58,6 +58,7 @@ Command Code exposes an **official mod (plugin) extension surface that is still 
 | Standalone WebView2 desktop panel | — | ✅ |
 | Single-file GUI exe | — | ✅ |
 | Readout bar in Command Code (mod) | — | ✅ No host debug port needed |
+| Always-on-top companion HUD | — | ✅ Visible before the first message |
 | Local transcript history / per-conversation usage | — | ✅ No login needed |
 | Service, plugin, and native-surface card | — | ✅ |
 | CC Switch credential discovery | — | ✅ |
@@ -105,6 +106,14 @@ Endpoints read:
 - **`/ccq` opens a details pane** with the full quota table, conversation figures, rates, and service freshness.
 - The rows use ASCII labels and are clipped to the available width; on desktop the widget reports a stable 80-column layout. Missing values are `—`, never `0`.
 - One poller per engine process feeds every chat in that process; two chats do not double the loopback traffic.
+
+### 📌 An always-on-top companion HUD
+
+- The host loads a mod when a conversation's engine session starts; a restored conversation that is only displayed does not load it until its next turn. The companion window makes the readout visible before that first message.
+- A fixed 470×138 always-on-top tool window: 5-hour / weekly / monthly meters with reset times, `tok/s`, cache rate, context usage, the current conversation's cost, and the service state. It takes no taskbar slot; drag it anywhere and the position is remembered in `hud-position.json`.
+- It polls the service's own `/api/payload` and `/api/theme` on loopback every 2.5 seconds. It does not copy the quota math and does not touch Command Code. Missing values are `—`, never `0`.
+- `ctx` and `本对话` come from the native mod's focus heartbeat (`POST /api/focus`): only the mod can see which chat the host has focused. Keep the mod installed. When no heartbeat has arrived for five minutes the service stops publishing focus and the HUD returns to `—`.
+- It starts automatically when the panel or exe opens while the service answers. `python entry.py --hud --port 18927` opens it alone, and `COMMANDCODE_QUOTA_HUD=0` disables the automatic start.
 
 ### 🗂️ Local history and per-conversation usage
 
@@ -213,6 +222,7 @@ Then open <http://127.0.0.1:18927>. Useful source-side commands:
 
 ```powershell
 python entry.py --panel --port 18927           # panel window only, against a running service
+python entry.py --hud --port 18927             # always-on-top readout only
 .\open-panel.ps1 -BackendOnly                  # start a windowless source backend
 .\open-panel.ps1 -Restart                      # replace a stale source instance
 .\install.ps1                                  # create .venv, install dependencies, start once
@@ -233,7 +243,7 @@ The build script runs the unit tests and JavaScript syntax check, verifies the P
 2. Wait for the `服务与插件` card to show the backend and quota-sync state.
 3. Click `连接账户`, let it detect a local credential, or enter a Command Code API key.
 4. For account-wide per-request detail, enable `设置 → 浏览器会话（可选）`, or run `python entry.py --chrome`.
-5. Click `安装 / 重载插件`, then quit and restart Command Code. Opening any conversation — new or old — then shows the three-row readout without sending a message.
+5. Click `安装 / 重载插件`, then quit and restart Command Code. A new conversation shows the three-row readout when it opens or sends its first message; a restored conversation shows it after its next turn. The companion HUD covers the gap before that turn.
 6. Closing the panel does not affect the backend; use the card's `退出` to stop the service.
 
 ### Optional: desktop shortcut
@@ -341,7 +351,7 @@ python entry.py --mod-status       # check installation and version drift
 python entry.py --uninstall-mod    # remove only our directory
 ```
 
-The files live in `~/.commandcode/mods/ccq-gauge/`, not in the host's install directory, so app updates cannot wipe them. **Reload** only rewrites files on disk; it does **not** hot-swap a conversation that already has the old mod loaded. The host reads the mod once per conversation, so quit and restart Command Code. Conversations started after the reload load the new file; ones already open keep the old code until the restart. Once the native version is loaded, the rows are registered when the conversation is opened, so an old conversation does not need a new message to show them.
+The files live in `~/.commandcode/mods/ccq-gauge/`, not in the host's install directory, so app updates cannot wipe them. **Reload** only rewrites files on disk; it does **not** hot-swap a conversation that already has the old mod loaded. The host reads the mod once per conversation, so quit and restart Command Code. Conversations started after the reload load the new file; ones already open keep the old code until the restart. The host loads a mod when a conversation's engine session starts, not when a restored thread is merely displayed, so an old conversation shows the rows after its next turn. The always-on-top companion HUD is what makes the same numbers visible before that message.
 
 ### Native rows and the details pane
 
@@ -479,6 +489,7 @@ Command-Code-quota/
 │   ├── credentials.py             # credential lookup and DPAPI
 │   ├── chrome_mode.py             # browser-session capture
 │   ├── panel.py                   # WebView2 panel shell
+│   ├── hud.py                     # always-on-top companion readout
 │   ├── launcher.py / exelaunch.py # packaged launch and restart helper
 │   ├── mod_install.py             # readout mod installation
 │   ├── transcripts.py             # transcript recomputation
@@ -538,10 +549,12 @@ More documentation:
 | Quota / cost does not refresh | Check the API key, network, and proxy; read the upstream error in `watchdog.log` |
 | Per-request records are empty | They need the optional browser session; quota, local history, and conversations do not |
 | Usage records stop around 100 | The upstream returns only a sample; switch to 7 / 30 days for local totals |
-| The readout rows are missing | Install / reload the plugin in the card, then quit and restart Command Code |
+| The readout rows are missing | Install / reload the plugin in the card, then quit and restart Command Code. The companion HUD should still show the numbers; if it is closed, run `python entry.py --hud --port 18927` |
 | The readout rows disappear or version drifts after a host update | The official mod surface is still immature; reload the plugin, then quit and restart Command Code |
 | The readout rows show dashes | The service is not running or this conversation has no data; a zero is never fabricated |
-| `Ctx` stays a dash | A new conversation has no session stats yet; send a message and check again |
+| `Ctx` stays a dash | A new conversation has no session stats yet; send a message and check again. On the HUD, the native mod must be installed and posting its focus heartbeat; without it the HUD shows `—` by design |
+| The companion HUD does not open | Start the service first, then run `python entry.py --hud --port 18927`; read `hud.log`. `COMMANDCODE_QUOTA_HUD=0` intentionally disables the automatic start |
+| The companion HUD is in the way | Drag it by the title bar; the position is remembered. Close the window to hide it for this session |
 | Port 18927 is taken | A service is already running; stop the old instance in the card or reuse it |
 | Requests time out behind a proxy | Check the system proxy; loopback bypasses it and direct retry is built in |
 | I want to move my data | Set `COMMANDCODE_QUOTA_DATA` to the new directory |

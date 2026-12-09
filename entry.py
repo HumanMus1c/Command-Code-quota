@@ -14,6 +14,8 @@ def parse_args() -> argparse.Namespace:
                       help="run the server and open Chrome, which is how a browser session is captured")
     mode.add_argument("--panel", action="store_true",
                       help="open the dashboard in its own WebView2 window; never touches the service")
+    mode.add_argument("--hud", action="store_true",
+                      help="open the always-on-top readout window against the local service")
     mode.add_argument("--serve", action="store_true", help="run only the local server")
     mode.add_argument("--status", action="store_true", help="print backend / native plugin diagnostics")
     mode.add_argument("--install-mod", action="store_true",
@@ -88,6 +90,13 @@ def main() -> None:
         # The panel is a shell around the service's own dashboard, so it answers with an
         # exit code and never starts, restarts, or stops that service.
         raise SystemExit(panel_main(host=args.host, port=args.port))
+
+    if args.hud:
+        from app.hud import main as hud_main
+
+        # A companion window, not a second dashboard: it reads /api/payload and stays
+        # out of the host's session-scoped mod lifecycle entirely.
+        raise SystemExit(hud_main(host=args.host, port=args.port))
 
     if args.chrome:
         from app.chrome_mode import main as chrome_main

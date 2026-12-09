@@ -47,6 +47,13 @@ const USAGE_REQUEST_MAX_MS = 600_000;
 // The rollback switch the plan promised: flip this to false and no observer is registered.
 const USAGE_REPORTING = true;
 
+/* The HUD's route to "which chat is on screen". A session start claims the focus in the
+ * shared process snapshot; only the claimant heartbeats, so two open chats cannot overwrite
+ * each other every second. The HUD reads the cost from the payload it already polls. */
+const FOCUS_PATH = "/api/focus";
+const FOCUS_HEARTBEAT_MS = 20_000;
+const FOCUS_POST_TIMEOUT_MS = 1_500;
+
 type Seg = { text: string; color?: string; dim?: boolean; bold?: boolean };
 type NativeSnap = {
   rev: number;
@@ -55,6 +62,7 @@ type NativeSnap = {
   body: any | null;
   error: string;
   hosts: number;
+  focusToken: string | null;
 };
 
 const COLOR_CODES: Record<string, number> = {
@@ -264,8 +272,12 @@ export default async function (cmd: ModApi): Promise<void> {
     body: null,
     error: "",
     hosts: 0,
+    focusToken: null,
   });
   native.hosts += 1;
+  // A snapshot left by an older build has no claimant yet; default it instead of
+  // comparing an undefined value against every token.
+  native.focusToken = native.focusToken ?? null;
 
   let version = "?";
   for (const name of ["package.json", "manifest.json"]) {
@@ -330,6 +342,58 @@ export default async function (cmd: ModApi): Promise<void> {
     } catch {
       return undefined;
     }
+  };
+
+  const focusUrl = `http://127.0.0.1:${SERVICE_PORT}${FOCUS_PATH}`;
+  let lastFocusAt = 0;
+  let lastFocusSig = "";
+
+  const postFocus = (body: Record<string, unknown>): void => {
+    void fetch(focusUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(FOCUS_POST_TIMEOUT_MS),
+    }).catch(() => {
+      // Fire-and-forget: the next heartbeat retries, and a stopped service must not
+      // become an error inside the user's host.
+    });
+  };
+
+  const maybePostFocus = (force = false): void => {
+    if (!sessionId || native.focusToken !== token) return;
+    const ctx = readCtx();
+    const tokens = num(ctx?.tokens);
+    const window = num(ctx?.contextWindow);
+    const percent = num(ctx?.percent);
+    const body = {
+      session_id: sessionId,
+      context: { tokens, window, percent },
+    };
+    const sig = JSON.stringify(body);
+    const now = Date.now();
+    if (!force && sig === lastFocusSig && now - lastFocusAt < FOCUS_HEARTBEAT_MS) return;
+    const changed = sig !== lastFocusSig;
+    lastFocusSig = sig;
+    lastFocusAt = now;
+    if (changed) {
+      writeLog(`FOCUS inst=${token} session=set pct=${percent === null ? "-" : Math.round(percent)}`);
+    }
+    postFocus(body);
+  };
+
+  const claimFocus = (): void => {
+    if (!sessionId) return;
+    native.focusToken = token;
+    maybePostFocus(true);
+  };
+
+  const releaseFocus = (): void => {
+    if (native.focusToken !== token) return;
+    native.focusToken = null;
+    lastFocusSig = "";
+    lastFocusAt = 0;
+    postFocus({ clear: true });
   };
 
   const windowOf = (kind: string): any => {
@@ -833,7 +897,10 @@ export default async function (cmd: ModApi): Promise<void> {
       usageDisposables = [
         cmd.on("run_start", (event: any) => {
           const id = String((event && event.sessionId) || "");
-          if (id) sessionId = id;
+          if (id) {
+            sessionId = id;
+            claimFocus();
+          }
           if (!usage.bound && id) {
             usage.bound = true;
             writeLog(`USAGE_BOUND inst=${token} session=set`);
@@ -1062,6 +1129,7 @@ export default async function (cmd: ModApi): Promise<void> {
         registry.pollerToken = null;
       }
       if (!registry.pollerToken) startPoller();
+      maybePostFocus();
 
       const signature = `${native.rev}|${native.error ? 1 : 0}|${localSig()}`;
       if (signature !== lastFrame) {
@@ -1128,7 +1196,10 @@ export default async function (cmd: ModApi): Promise<void> {
   cmd.hooks({
     onSessionStart: (info: any) => {
       const id = String(info?.sessionId || "");
-      if (id) sessionId = id;
+      if (id) {
+        sessionId = id;
+        claimFocus();
+      }
       bindUsage();
       // The host clears every status segment when it rebinds; without this write the
       // new chat's row is blank until the next data change.
@@ -1147,7 +1218,9 @@ export default async function (cmd: ModApi): Promise<void> {
       writeLog(`SESSION inst=${token} source=${String(info?.source || "?")} has_id=${id ? "yes" : "no"}`);
     },
     onSessionEnd: ({ reason }: any) => {
-      // `replaced` is a chat switch on a live host: the carrier must keep polling.
+      // `replaced` is a chat switch on a live host: the carrier must keep polling, and the
+      // new chat's session start claims the HUD. Any other end means this chat is gone.
+      if (reason !== "replaced") releaseFocus();
       if (reason === "reload" || reason === "shutdown") {
         stopSurfaceWatch();
         stopPoller();

@@ -398,6 +398,18 @@ def main(*, host: str = "127.0.0.1", port: int = 18927, open_window: bool = True
     if not open_window:
         return 0
 
+    # The native mod only exists once a conversation starts, so the companion window is
+    # what makes the readout present in a restored thread. One call here covers every
+    # launcher path (exe, --panel, open-panel.ps1); the HUD owns its own single-instance
+    # guard, and COMMANDCODE_QUOTA_HUD=0 turns it off.
+    if setting("COMMANDCODE_QUOTA_HUD", "1") != "0":
+        try:
+            from .hud import ensure_running
+
+            log(f"hud: {ensure_running(host, port)}")
+        except Exception as exc:  # noqa: BLE001 - a companion must not block the panel
+            log(f"hud start failed: {type(exc).__name__}: {exc}")
+
     if not acquire_single_instance():
         for _ in range(2):
             if focus_existing_window():
