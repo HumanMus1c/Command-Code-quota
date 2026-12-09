@@ -2324,7 +2324,7 @@ utility process，0.1.x 的"主进程 + `executeJavaScript`"投递腿失效；�
 
 **依据**：随包 `@commandcode/harness` 的 `ModApi`/`createModUiBridge` 源码、0.2.0 安装目录与
 `resources/app/package.json` [静态 2026-12-06]。真机渲染已在发出一条消息后的会话确认（2026-12-09，
-§22.7 第 1–2 项）；历史对话的会话级加载限制与伴生 HUD 见 N-17。
+§22.7 第 1–2 项）；历史对话的会话级加载限制见 N-12a。
 
 ### 22.2 现行约束（N-9 … N-16）
 
@@ -2351,7 +2351,8 @@ utility process，0.1.x 的"主进程 + `executeJavaScript`"投递腿失效；�
   Command Code。`/mods reload [name]` 是 harness/TUI 的热重载命令；桌面版 `out/main` 未注册
   `agent-reload-mods` 处理器（preload 仍暴露 `reloadMods`），所以桌面里不能靠它换代码。新实例能
   保证的是：宿主一旦为对话创建会话（`turn.start`），factory 或 `onSessionStart` 就会注册，三行在该轮
-  之后出现，不需要第二条消息。仅显示一条尚未启动会话的历史对话不在这个保证里，由 N-17 的 HUD 覆盖。
+  之后出现，不需要第二条消息。仅显示一条尚未启动会话的历史对话不在这个保证里，当前接受发下一条
+  消息后才出现；不采用注入/CDP 或宿主补丁去补这段空白。
 - **N-13 缺失值是破折号，不是 0**。载荷只做字段形状检查与逐项降级：旧服务没有 `windows` 时用
   `monthly` 兜底，仍没有就显示 `—`；**不按 `payload.version` 丢弃整份数据**。所有百分比、费用、
   token 计数都要区分"未知"与"零"。
@@ -2367,13 +2368,6 @@ utility process，0.1.x 的"主进程 + `executeJavaScript`"投递腿失效；�
   `version` 即 `mod_version`）+ `manifest.json`（`entry_sha256`/`package_sha256`）。
   `widget.js` 与 `payload.js` 都不再安装；升级时主动删除旧 `payload.js`。入口与 package 以 LF
   规范化后逐字节比较，避免 Windows 编辑器写入 CRLF 让"与 git 一致"永远失败。
-- **N-17 伴生 HUD 只读同一份 payload**。宿主按会话加载 mod，历史对话在第一条消息前没有读数条；
-  `app/hud.py` 用独立 `pywebview` 窗口加载服务同源的 `/hud.html`，固定 `470×138`、置顶、不占
-  任务栏，每 2.5 秒读 `/api/payload` 与 `/api/theme`，不复制额度计算、不注入宿主。默认定位在
-  Command Code 右上角，拖动后写 `hud-position.json`；`panel.main()` 在服务可达时自动拉起，
-  `entry.py --hud` 可单独打开，`COMMANDCODE_QUOTA_HUD=0` 关闭自动启动。`ctx` 与本对话依赖
-  `POST /api/focus`：mod 以进程级 `focusToken` 每 20 秒上报聚焦会话与 `getContextUsage()`，服务
-  仅在内存保存并在 5 分钟无心跳后停止返回；没有 focus 时 HUD 显示 `—`，不猜对话，也不写 0。
 
 ### 22.3 数据流
 
@@ -2397,8 +2391,7 @@ engine process
 那一份就被绘制，切换对话后新 host 也能立即显示，不需要等该轮 run 完成。仅显示一条尚未创建会话的
 历史对话不会加载 mod，见 N-17。已经打开、仍跑安装前旧代码的对话不在这个保证里，见 N-12a。除
 poller 外，usage 监听也按 host 生命周期管理，但计数与队列按进程汇总，`mod.lock` 的 `rows` 是这台
-机器最后一次读到的上报数。伴生 HUD 不经过 engine：它直接轮询同一个 `/api/payload`，并用
-`POST /api/focus` 补上“宿主当前看的是哪条对话”。
+机器最后一次读到的上报数。
 
 ### 22.4 字段与显示
 
@@ -2426,13 +2419,11 @@ poller 外，usage 监听也按 host 生命周期管理，但计数与队列按�
 
 ### 22.6 验证记录
 
-- `node tools/check_mod_native.mjs`：**43/43** [实测 2026-12-09]。夹具加载真实 `mod/index.ts`，
+- `node tools/check_mod_native.mjs`：**42/42** [实测 2026-12-09]。夹具加载真实 `mod/index.ts`，
   桩掉 `cmd`/`fetch`/`clock`，覆盖三行 80 列、打开对话但未 run 时即注册、两个会话共享一个 poller、
-  第二个进程接管锁、surface 晚到后启动、headless 不 fetch、usage 监听跨 rebind、焦点心跳携带
-  `session_id` 与 `context`。
-- `python -m unittest`：**392 OK** [实测 2026-12-09]；`tests.test_mod_carrier` 25 条、
-  `tests.test_service_health` 含 native 分支，`tests.test_focus` 覆盖 `/api/focus` 的合法/非法/
-  clear/过期，`tests.test_hud` 覆盖窗口选项、定位、单实例、主题与启动参数。
+  第二个进程接管锁、surface 晚到后启动、headless 不 fetch、usage 监听跨 rebind。
+- `python -m unittest`：**365 OK** [实测 2026-12-09]；`tests.test_mod_carrier` 25 条、
+  `tests.test_service_health` 含 native 分支。
 - 旧夹具 `tools/check_mod_carrier.mjs` 已删除；它断言的是 `executeJavaScript` 注入路径。
 
 ### 22.7 真机验收清单
@@ -2442,24 +2433,12 @@ poller 外，usage 监听也按 host 生命周期管理，但计数与队列按�
    [2026-12-09 已确认，`mod.log` 有 `LOAD ... surface=native`、`SESSION source=startup`、
    `POLL-RECOVERED`、`USAGE_POSTED`]
 3. 打开一条安装/重载之前就存在的对话：仅显示时宿主不创建会话，**三行不会出现**；发出下一条消息后
-   出现。[2026-12-09 确认宿主限制] 打开即见的场景改由第 10 项的伴生 HUD 承担，不再要求 mod 覆盖。
+   出现。[2026-12-09 确认宿主限制] 当前接受这一行为；不采用注入/CDP 或宿主补丁，也不另起常驻窗口。
 4. `/ccq` 打开 pane，四个分区有值；关闭后再次打开仍然可重绘。
 5. 停掉本机服务：widget 的 `svc` 变 `down`、数字变 `—`；服务恢复后自动回到 `ok`。
 6. 同时开两个对话：两边都显示；`mod.log` 只有一个 `POLLER`，心跳没有因第二个会话翻倍。
 7. headless/无 UI 会话：30 秒后 `mod.log` 有 `HEADLESS`，没有 `/api/payload` 请求；usage 仍上报。
 8. 80 列终端的 widget 不换行、不超宽；缩窄时自行裁剪而不是被宿主截断。
 9. 重装插件后旧 `payload.js` 消失；健康卡从"已安装 v0.2.0"开始，不再拿 v22 比较。
-10. 伴生 HUD：`python entry.py --hud --port 18927` 以固定 `470×138` 置顶打开，不占任务栏；
-    默认在 Command Code 右上角；拖动后重启位置保持；跟随服务亮/暗主题（含标题栏）；
-    `COMMANDCODE_QUOTA_HUD=0` 时面板启动不再拉起。焦点：真实会话里 `mod.log` 出现 `FOCUS`，
-    HUD 显示 `ctx` 与本对话费用；停掉心跳 5 分钟后回到 `—`。
-    [2026-12-09 已确认窗口、定位、主题与 HTTP 焦点链路；mod 侧 `FOCUS` 日志待重启宿主后复核]
 
-以上 1–10 未在 0.2.0 真机上逐条确认前，不得在 README 或提交信息里写成"真机通过"。
-
-### 22.8 伴生 HUD 的边界
-
-- 不注入 Command Code、不依赖 Electron 主进程 / DevTools / CDP，也不修改宿主安装目录。
-- 只读 loopback `127.0.0.1:18927`；额度、费用、速率仍由服务计算，HUD 只格式化与排版。
-- 缺数据时保留 `—`；不把“没有 focus”解释成“新对话”或“0 元”。
-- 单实例命名互斥量 `Local\CommandCodeQuotaHud`，再次启动只聚焦已有窗口；崩溃栈写 `hud.log`。
+以上 1–9 未在 0.2.0 真机上逐条确认前，不得在 README 或提交信息里写成"真机通过"。

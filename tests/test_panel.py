@@ -192,29 +192,6 @@ class ExitCodeTests(IsolatedDataTests):
             self.assertEqual(panel.main(port=18927, open_window=False), 0)
         claim.assert_not_called()
 
-    def test_a_panel_launch_also_asks_for_the_companion(self) -> None:
-        # The native mod is loaded per conversation; opening the dashboard is the one
-        # launch path that can make the readout exist before the first message.
-        with mock.patch.object(panel, "import_webview", return_value=object()), \
-                mock.patch.object(panel, "webview2_runtime_version", return_value="120.0.0.0"), \
-                mock.patch.object(panel, "service_reachable", return_value=True), \
-                mock.patch("app.hud.ensure_running", return_value={"ok": True}) as ensure, \
-                mock.patch.object(panel, "acquire_single_instance", return_value=False), \
-                mock.patch.object(panel, "focus_existing_window", return_value=True):
-            self.assertEqual(panel.main(port=18927), 0)
-        ensure.assert_called_once_with("127.0.0.1", 18927)
-
-    def test_the_operator_can_keep_the_companion_off(self) -> None:
-        with mock.patch.dict(os.environ, {"COMMANDCODE_QUOTA_HUD": "0"}), \
-                mock.patch.object(panel, "import_webview", return_value=object()), \
-                mock.patch.object(panel, "webview2_runtime_version", return_value="120.0.0.0"), \
-                mock.patch.object(panel, "service_reachable", return_value=True), \
-                mock.patch("app.hud.ensure_running") as ensure, \
-                mock.patch.object(panel, "acquire_single_instance", return_value=False), \
-                mock.patch.object(panel, "focus_existing_window", return_value=True):
-            self.assertEqual(panel.main(port=18927), 0)
-        ensure.assert_not_called()
-
 
 class SingleInstanceTests(IsolatedDataTests):
     def test_the_mutex_is_claimed_once_per_process(self) -> None:

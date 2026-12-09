@@ -64,7 +64,6 @@ def selftest(report_path: str | None = None) -> int:
         "web_app": _resource("app/web/app.js"),
         "web_styles": _resource("app/web/styles.css"),
         "widget": _resource("app/web/widget.js"),
-        "hud_html": _resource("app/web/hud.html"),
         "mod_source": _resource("mod/index.ts"),
         "mod_package": _resource("mod/package.json"),
         "icon": _resource("assets/command-code-quota.ico"),
@@ -123,16 +122,6 @@ def service_main(argv: list[str]) -> int:
 
     run_foreground(host=DEFAULT_HOST, port=args.port, demo=args.demo)
     return 0
-
-
-def hud_main(argv: list[str]) -> int:
-    """--hud from the GUI-subsystem exe: no console, no attach, just the window."""
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    args, _unknown = parser.parse_known_args(argv)
-    from .hud import main as run_hud
-
-    return run_hud(port=args.port)
 
 
 def restart_helper(argv: list[str]) -> int:
@@ -213,10 +202,6 @@ def frozen_main(argv: list[str]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    if args and args[0] == "--hud":
-        # Branch before frozen_main: --hud is a window, and a console flash would be
-        # the one thing a companion window must never cause.
-        return hud_main(args[1:])
     if args and args[0] == "--service":
         return service_main(args[1:])
     if args and args[0] == "--restart-helper":

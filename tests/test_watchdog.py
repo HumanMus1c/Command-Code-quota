@@ -184,7 +184,7 @@ class EntryCLITests(unittest.TestCase):
             return entry.parse_args()
 
     def test_every_mode_flag_parses(self) -> None:
-        for argv in (["--status"], ["--serve"], ["--chrome"], ["--panel"], ["--hud"],
+        for argv in (["--status"], ["--serve"], ["--chrome"], ["--panel"],
                      ["--install-mod"], ["--uninstall-mod"], ["--mod-status"],
                      ["--uninstall-shortcut"]):
             flag = argv[0].lstrip("-").replace("-", "_")
@@ -230,19 +230,6 @@ class EntryCLITests(unittest.TestCase):
         ):
             entry.main()
         self.assertEqual(captured, {"host": "127.0.0.1", "port": 0, "demo": False})
-
-    def test_hud_reaches_the_companion_with_the_same_host_and_port(self) -> None:
-        import entry
-
-        captured: dict = {}
-        with (
-            mock.patch.object(sys, "argv", ["entry.py", "--hud", "--port", "18928"]),
-            mock.patch("app.hud.main", lambda **kwargs: captured.update(kwargs) or 0),
-        ):
-            with self.assertRaises(SystemExit) as raised:
-                entry.main()
-        self.assertEqual(raised.exception.code, 0)
-        self.assertEqual(captured, {"host": "127.0.0.1", "port": 18928})
 
     def test_uninstall_shortcut_reports_and_exits_with_its_own_code(self) -> None:
         import entry
@@ -485,7 +472,7 @@ class ServiceIdentityTests(unittest.TestCase):
             set(payload),
             {
                 "version", "mode", "server_time", "host", "rates", "projections", "monthly",
-                "windows", "fresh", "conversations", "focus",
+                "windows", "fresh", "conversations",
             },
         )
 
