@@ -40,7 +40,6 @@ $ProjectDir = $PSScriptRoot
 $Port       = 18927
 $Url        = "http://127.0.0.1:$Port"
 $VenvPy     = Join-Path $ProjectDir '.venv\Scripts\python.exe'
-$VenvPyw    = Join-Path $ProjectDir '.venv\Scripts\pythonw.exe'
 $EntryPy    = Join-Path $ProjectDir 'entry.py'
 
 function Get-WindowlessPython {
@@ -55,7 +54,9 @@ function Get-WindowlessPython {
             if (Test-Path -LiteralPath $base) { return $base }
         }
     }
-    return $VenvPyw   # 退路：可能仍会弹控制台，但服务起得来
+    # 不退回 .venv\Scripts\pythonw.exe：它会把基座 python.exe 重新执行成控制台进程，
+    # 正好制造本函数要避免的终端窗口。宁可报错，也不静默换成会弹窗的解释器。
+    return $null
 }
 
 function Get-ServiceLogDir {
@@ -139,6 +140,11 @@ function Start-WindowlessEntry {
         # *not visible* - the panel would load its page into a window nobody can see.
         [ValidateSet('Hidden', 'Normal')][string]$Style = 'Hidden'
     )
+    $pythonw = Get-WindowlessPython
+    if (-not $pythonw) {
+        Write-Host "[×] .venv 的 pyvenv.cfg 里找不到基座 pythonw.exe；为免弹出终端，未启动 $Tag。" -ForegroundColor Red
+        return $null
+    }
     $logDir = Get-ServiceLogDir
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
     $sitePackages = Join-Path $ProjectDir '.venv\Lib\site-packages'
@@ -149,7 +155,7 @@ function Start-WindowlessEntry {
         # 不要给这条调用套管道（`| Out-Null` 之类）：Start-Process 起的进程会继承写端句柄，
         # 管道就永远等不到 EOF —— 这条链会表现为"双击了没反应"。调用方只做赋值。
         # -PassThru 拿回进程对象，是为了看出窗的那一份是否立刻就退出了，不等它结束。
-        Start-Process -FilePath (Get-WindowlessPython) `
+        Start-Process -FilePath $pythonw `
             -ArgumentList ((@("`"$EntryPy`"")) + $Mode) `
             -WorkingDirectory $ProjectDir -WindowStyle $Style -PassThru `
             -RedirectStandardOutput (Join-Path $logDir "$Tag.out.log") `
@@ -180,6 +186,10 @@ function Ensure-Backend {
     }
 
     $pythonw = Get-WindowlessPython
+    if (-not $pythonw) {
+        Write-Host "[×] 找不到无窗口的基座 pythonw.exe；为免弹出终端，未启动服务。请重跑 install.ps1 修复 .venv。" -ForegroundColor Red
+        return $false
+    }
     $started = Start-WindowlessEntry -Mode @('--serve') -Tag 'service'
     if (-not $started) {
         Write-Host "[×] 起进程失败（$pythonw $EntryPy --serve）。" -ForegroundColor Red
@@ -204,7 +214,7 @@ function Ensure-Backend {
         $colour = if ($windowed) { 'Yellow' } else { 'Green' }
         Write-Host "[OK] 本地服务已在运行（PID $owner，解释器 $interpreter）。" -ForegroundColor $colour
         if ($windowed) {
-            Write-Host "[!] 解释器是 python.exe（控制台子系统）⇒ 会带一个终端窗口。用的不是基座 pythonw：$pythonw" -ForegroundColor Yellow
+            Write-Host "[!] 解释器是 python.exe（控制台子系统）⇒ 会带一个终端窗口。运行 .\open-panel.ps1 -Restart 可换成无窗口实例。" -ForegroundColor Yellow
         }
         # 版本漂移与原生插件状态由面板顶部的「服务与插件」卡片报告；这里不再为一次
         # 启动额外起一个 entry.py 子进程去读诊断。

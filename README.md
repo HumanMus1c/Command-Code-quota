@@ -206,14 +206,14 @@ Details go to `%LOCALAPPDATA%\CommandCodeQuota\panel.log`, `watchdog.log`, or `s
 git clone https://github.com/HumanMus1c/Command-Code-quota.git
 cd Command-Code-quota
 python -m pip install -r requirements.txt
-python entry.py --serve --port 18927
+.\open-panel.ps1 -BackendOnly
 ```
 
-Then open <http://127.0.0.1:18927>. Useful source-side commands:
+`open-panel.ps1` resolves the base `pythonw.exe` from `.venv\pyvenv.cfg`, so the service starts without a console window. Do not start it through `.venv\Scripts\pythonw.exe`: that shim re-execs the console interpreter and creates a terminal. Then open <http://127.0.0.1:18927>. Useful source-side commands:
 
 ```powershell
-python entry.py --panel --port 18927           # panel window only, against a running service
-.\open-panel.ps1 -BackendOnly                  # start a windowless source backend
+python entry.py --serve --port 18927           # foreground service, logs stay in this terminal
+.\open-panel.ps1 -BackendOnly                  # windowless background service (normal)
 .\open-panel.ps1 -Restart                      # replace a stale source instance
 .\install.ps1                                  # create .venv, install dependencies, start once
 ```

@@ -389,8 +389,8 @@ def main(*, host: str = "127.0.0.1", port: int = 18927, open_window: bool = True
     if not service_reachable(url):
         _notify(
             "Command Code Quota 面板",
-            f"{url} 上没有人应答。先双击 CommandCodeQuota.exe，或 "
-            r'& ".venv\Scripts\pythonw.exe" entry.py --serve。',
+            f"{url} 上没有服务应答。先运行 .\\open-panel.ps1 -BackendOnly"
+            "（无窗口后台服务），或双击 CommandCodeQuota.exe。",
         )
         return 4
     log(f"service reachable at {since()}")

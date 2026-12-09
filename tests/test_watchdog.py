@@ -330,9 +330,16 @@ class PanelStarterTests(unittest.TestCase):
         # workaround exists once.
         self.assertIn("pyvenv.cfg", self.starter)
         self.assertIn("pythonw.exe", self.starter)
-        self.assertIn("-FilePath (Get-WindowlessPython)", self.starter)
+        self.assertIn("Start-Process -FilePath $pythonw", self.starter)
         self.assertNotIn("-FilePath $VenvPyw", self.starter)
         self.assertEqual(self.starter.count("Start-Process -FilePath"), 1)
+
+    def test_the_starter_refuses_a_console_fallback(self) -> None:
+        # If pyvenv.cfg cannot name a base pythonw.exe, the venv redirector would
+        # recreate the exact terminal this helper exists to avoid. Refuse, do not launch.
+        self.assertIn("if (-not $pythonw)", self.starter)
+        self.assertIn("return $null", self.starter)
+        self.assertNotIn("return $VenvPyw", self.starter)
 
     def test_the_starter_opens_the_panel_window_and_reads_its_exit(self) -> None:
         # A panel process that exits at once never showed a window; the launcher has to

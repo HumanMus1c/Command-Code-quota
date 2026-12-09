@@ -193,6 +193,15 @@ class ExitCodeTests(IsolatedDataTests):
         claim.assert_not_called()
 
 
+class StartupHintTests(IsolatedDataTests):
+    def test_the_missing_service_hint_points_at_the_windowless_starter(self) -> None:
+        # The old hint named .venv\Scripts\pythonw.exe, the PEP 733 shim that re-execs
+        # the console interpreter and opens the very terminal the starter avoids.
+        source = (REPO / "app" / "panel.py").read_text(encoding="utf-8")
+        self.assertIn("open-panel.ps1 -BackendOnly", source)
+        self.assertNotIn('pythonw.exe" entry.py --serve', source)
+
+
 class SingleInstanceTests(IsolatedDataTests):
     def test_the_mutex_is_claimed_once_per_process(self) -> None:
         # Second double-click must focus the window that exists, not stack another shell.

@@ -206,14 +206,14 @@ python tools\build_exe.py
 git clone https://github.com/HumanMus1c/Command-Code-quota.git
 cd Command-Code-quota
 python -m pip install -r requirements.txt
-python entry.py --serve --port 18927
+.\open-panel.ps1 -BackendOnly
 ```
 
-然后打开 <http://127.0.0.1:18927>。常用源码侧命令：
+`open-panel.ps1` 从 `.venv\pyvenv.cfg` 解析基座 `pythonw.exe`，服务不会带控制台窗口。不要用 `.venv\Scripts\pythonw.exe` 启动：它会把基座控制台解释器重新执行一遍，正好弹出终端。然后打开 <http://127.0.0.1:18927>。常用源码侧命令：
 
 ```powershell
-python entry.py --panel --port 18927           # 只开面板窗口，连接已运行的服务
-.\open-panel.ps1 -BackendOnly                  # 启动无窗口源码后端
+python entry.py --serve --port 18927           # 前台服务，日志留在当前终端
+.\open-panel.ps1 -BackendOnly                  # 无窗口后台服务（日常用法）
 .\open-panel.ps1 -Restart                      # 替换残留的源码实例
 .\install.ps1                                  # 建 .venv、装依赖并启动一次
 ```
